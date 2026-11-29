@@ -377,8 +377,23 @@ async function validationLimitReport(call){
   };
   // Both POSTs start before either receives a response. Custom HTTPS handlers
   // do not forward headers, so replay them on the actual session callback.
-  const waiting=new Map();
-  profile.protocol.handle('https',request=>{
+  let arrived=0,notifyBoth,headersDelivered;
+  const bothStarted=new Promise(resolve=>{notifyBoth=resolve;});
+  async function deliverHeaders(){
+   await bothStarted;
+   // Chromium delivers DevTools messages asynchronously. Wait for the
+   // diagnostic candidate from the real script before replaying headers.
+   await until(async()=>{
+    const snapshot=JSON.parse((await call('previewReport()')).text);
+    return snapshot.docpleValidationTraffic?.initiatorCandidates?.some(row=>row.operation==='other_api');
+   });
+   const contents=BrowserWindow.getAllWindows().find(w=>w.webContents.session===profile).webContents;
+   for(const target of [unknown,refresh]){
+    receiveHeaders({url:origin+target,method:'POST',resourceType:'xhr',webContentsId:contents.id,
+     statusCode:429,responseHeaders:{'Retry-After':['60']}},()=>{});
+   }
+  }
+  profile.protocol.handle('https',async request=>{
    const path=request.url.slice(origin.length);
    requests.push(request.method+' '+path);
    if(path==='/auth/login')return html('<main>합성 로그인 준비</main><script src="'+chunk+'"></script>');
@@ -389,16 +404,10 @@ async function validationLimitReport(call){
     return new Response(script,{headers:{'Content-Type':'text/javascript'}});
    }
    if(![unknown,refresh].includes(path))return html('<main>합성 화면</main>');
-   return new Promise(resolve=>{
-    waiting.set(path,resolve);
-    if(waiting.size!==2)return;
-    const contents=BrowserWindow.getAllWindows().find(w=>w.webContents.session===profile).webContents;
-    for(const target of [unknown,refresh]){
-     receiveHeaders({url:origin+target,method:'POST',resourceType:'xhr',webContentsId:contents.id,
-      statusCode:429,responseHeaders:{'Retry-After':['60']}},()=>{});
-     waiting.get(target)(new Response('wait',{status:429,headers:{'Retry-After':'60'}}));
-    }
-   });
+   if(++arrived===2)notifyBoth();
+   headersDelivered??=deliverHeaders();
+   await headersDelivered;
+   return new Response('wait',{status:429,headers:{'Retry-After':'60'}});
   });
  }
  // Linux has no Windows DPAPI. Enable entering validation only. No
