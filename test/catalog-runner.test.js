@@ -85,3 +85,18 @@ test('entry preemption can resume only the sites not yet processed',async()=>{
  assert.deepEqual(remaining,['keymedi','medigate']);
  assert.deepEqual(s.runner.remainingSites(),[]);
 });
+
+test('entry preemption resumes the interrupted quick catalog without repeating its credential check',async()=>{
+ const s=setup([{status:'login',done:true,events:[]},{status:'ok',done:true,events:[]}]);
+ const ids=['whodadoc','ckd'],prepared=[];let resume,extraRecoveries=0;
+ s.runner.prepareCollection=async(id,_signal,{userInitiated})=>{
+  assert.equal(userInitiated,true);prepared.push(id);
+  if(!resume){resume=s.runner.quickResumeOptions();s.runner.cancel('entry_priority');}
+  return {recoveryHandled:true};
+ };
+ s.runner.recoverLogin=async()=>{extraRecoveries++;return false;};
+ await s.runner.start(date,ids,{quickRecoverySites:ids});
+ assert.deepEqual(resume,{quickRecoverySites:ids,observedQuickSites:['whodadoc']});
+ await s.runner.start(date,ids,resume);
+ assert.deepEqual(prepared,ids);assert.equal(extraRecoveries,0);
+});

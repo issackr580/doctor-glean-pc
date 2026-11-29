@@ -8,6 +8,17 @@ export function credentialPageState(input){
    if(!node?.isConnected||!node.getClientRects().length||node.closest('[hidden],[aria-hidden="true"],[inert]'))return false;
    for(let at=node;at;at=at.parentElement){const s=getComputedStyle(at);if(s.display==='none'||s.visibility==='hidden'||s.visibility==='collapse')return false;}return true;
   };
+  if(input.site==='whodadoc'){
+   if(input.backgroundSubmitted!==true||location.origin!=='https://hcp.whodadoc.com'||location.pathname==='/auth/login'||!document.body)return {status:'unknown'};
+   for(const field of document.querySelectorAll('form input[type="password"][autocomplete="new-password"]')){
+    if(visible(field)&&[...field.form.querySelectorAll('h1,h2,h3,label,button,p')].some(node=>visible(node)&&/비밀번호\s*(?:변경|재설정)/.test(node.innerText)))return {status:'manual',detail:'post_login_password_change'};
+   }
+   if([...document.querySelectorAll('input[type="password"]')].some(visible))return {status:'manual',detail:'post_login_password_form'};
+   if(location.search||location.hash)return {status:'unknown'};
+   // A painted widget, an iframe or even an unlabelled form is not a blank result.
+   const blank=document.body.children.length===0&&!document.body.innerText.trim()&&!document.querySelector('script,meta[http-equiv="refresh" i],body[onload]');
+   return {status:'unknown',evidence:{whodadocEmptyResult:blank}};
+  }
   if(input.site==='hmp'){
    if(location.origin!=='https://www.hmp.co.kr'||location.search||location.hash||!['/login/loginProcess.hm','/main/main.hm','/symposium/schedulerequest/scheduleList.hm'].includes(location.pathname))return {status:'unknown'};
    const forms=[...document.querySelectorAll('form')].filter(form=>[...form.querySelectorAll('input[type="password"]')].some(visible));

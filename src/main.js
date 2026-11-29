@@ -39,7 +39,7 @@ import {watchManualEntry} from './manual-entry-watch.js';
 import {automaticEntrySite} from './entry-support.js';
 import {DoctorvilleApplicationNotices,doctorvilleApplicationTargets} from './doctorville-applications.js';
 import {CredentialManager} from './credential-manager.js';
-import {credentialSite,safeCredentialStatus,docpleAuthOperation,docplePageViewRequest,allowedCredentialPage} from './credential-policy.js';
+import {credentialSite,credentialDetail,safeCredentialStatus,docpleAuthOperation,docplePageViewRequest,allowedCredentialPage} from './credential-policy.js';
 import {credentialPageState} from './credential-page-state.js';
 import {manualLoadRecovery} from './site-load-policy.js';
 import {RuntimeFaults,faultNotice} from './runtime-faults.js';
@@ -631,7 +631,7 @@ function ipc(){
   registerIPC('pc:set-entry-sites',ids=>{automation.setEntrySites(ids);return {ok:true,state:buildState()};});
   registerIPC('pc:daily',readOnly=>{if(typeof readOnly!=='boolean')return {ok:false,reason:'invalid_setting'};return automation.requestDaily({readOnly});});
   registerIPC('pc:quick-run',()=>automation.quick());
-  const credentialReply=(result,kind)=>({ok:['saved','authenticated'].includes(result.status),status:safeCredentialStatus(result.status),kind,submitted:result.submitted===true,attempted:result.attempted===true,...(result.detail==='input_format'?{detail:'input_format'}:{}),...(Number.isSafeInteger(result.retryAt)?{retryAt:result.retryAt}:{})});
+  const credentialReply=(result,kind)=>({ok:['saved','authenticated'].includes(result.status),status:safeCredentialStatus(result.status),kind,submitted:result.submitted===true,attempted:result.attempted===true,...credentialDetail(result.detail),...(Number.isSafeInteger(result.retryAt)?{retryAt:result.retryAt}:{})});
   const refreshCredentialProfile=async(site,result)=>{
    if(result.status!=='authenticated')return;
    sessionChange(site,{login:'authenticated',authSource:'verified_profile',checkedAt:Date.now(),lastError:''});
@@ -769,10 +769,21 @@ else{
        },onChange:()=>{notify();if(!credentials?.busy)queueMicrotask(()=>{catalogQueue?.pump();automation?.tick();});}});
       const nativeCatalog=new NativeCatalogRead({gate:siteWait,sessionOwner:id=>session.fromPartition(prepareSession(id).partition),accountEpoch:id=>credentials.vault.epoch(id),profileEpoch:id=>profileEpochs.get(id)??0});
       collector=new CatalogRunner({online:()=>net.isOnline(),context:id=>credentials.vault.epoch(id)+':'+(profileEpochs.get(id)??0),gate:siteWait,store:catalog,createPage:(profile,signal)=>electronCatalogPage(profile,signal,prepareSession(profile.id),workerTraffic(profile.id,signal)),
-        prepareCollection:async(id,signal)=>{const admission=await credentials.prepareCollection(id,signal);if(id==='ckd')nativeCatalog.admitCkd(admission);},nativeRead:(...args)=>nativeCatalog.read(...args),
+        prepareCollection:async(id,signal,options)=>{
+         const prepared=await credentials.prepareCatalogSession(id,signal,options);
+         if(signal.aborted)return;
+         if(id==='ckd')nativeCatalog.admitCkd(prepared);
+         const verified=()=>sessionChange(id,{login:'authenticated',authSource:'verified_profile',checkedAt:Date.now(),lastError:''});
+         if(prepared?.recoveryHandled&&prepared.status==='authenticated')verified();
+         if(prepared?.confirmCatalogSession){
+          const confirm=prepared.confirmCatalogSession;
+          return {...prepared,confirmCatalogSession:()=>{if(confirm())verified();}};
+         }
+         return prepared;
+        },nativeRead:(...args)=>nativeCatalog.read(...args),
         recoverLogin:async(id,signal)=>(await credentials.recover(id,{automatic:true,signal})).status==='authenticated',onResult:notifyDoctorvilleApplications,
         isManualOpen:id=>[...manualOwners.values()].includes(id)||credentials.active?.site===id,onChange:snapshot=>{developerTools.observe(snapshot);notify();if(!snapshot.running)queueMicrotask(()=>catalogQueue?.pump());}});
-      catalogQueue=new CatalogQueue({context:id=>credentials.vault.epoch(id)+':'+(profileEpochs.get(id)??0),resultValid:(date,id)=>{const row=catalog.view(date).results[id];return row?.coverage===true&&!row.stale&&row.status==='ok';},start:async(date,ids,morningAt,options)=>{const run=collector.start(date,ids,options);if(collector.snapshot().running)automation?.catalogStarted(date,morningAt);await run;automation?.catalogFinished(date,ids,collector.snapshot(),morningAt);},busy:()=>!dataAccess.allowed()||updater.guarded||collector.sleeping||collector.snapshot().running||!!automation?.busy||credentials.busy,validDate:validQueryDate,onChange:notify});
+      catalogQueue=new CatalogQueue({accountContext:id=>credentials.vault.epoch(id),context:id=>credentials.vault.epoch(id)+':'+(profileEpochs.get(id)??0),resultValid:(date,id)=>{const row=catalog.view(date).results[id];return row?.coverage===true&&!row.stale&&row.status==='ok';},start:async(date,ids,morningAt,options)=>{const run=collector.start(date,ids,options);if(collector.snapshot().running)automation?.catalogStarted(date,morningAt);await run;automation?.catalogFinished(date,ids,collector.snapshot(),morningAt);},busy:()=>!dataAccess.allowed()||updater.guarded||collector.sleeping||collector.snapshot().running||!!automation?.busy||credentials.busy,validDate:validQueryDate,onChange:notify});
       medigateCountPages=new MedigateCountPages(join(dataDirectory,'medigate-counter-pages-v1.json'));
       automation=new AutomationController({file:join(dataDirectory,'workflows-v1.json'),dataEnabledAt:()=>dataAccess.enabledAt??0,options:pcOptions,followupAllowed:()=>net.isOnline()&&siteWait.allowed('intermd')&&!credentials.busy&&![...manualOwners.values()].includes('intermd'),ledger:state,executionAllowed:()=>dataAccess.allowed()&&!updater.guarded,
        surveyAllowed:()=>net.isOnline()&&Notification.isSupported()&&!credentials.busy&&!registration?.active&&siteWait.allowed('doctorville'),surveyContext,notifySurvey,
@@ -782,12 +793,12 @@ else{
        },createPage:(site,signal,options)=>credentials.wrapPage(site,new AutomationPage(site,signal,prepareSession(site),{...options,traffic:workerTraffic(site,signal),externalEntryAllowed:(id,url)=>pcOptions.allowsEntry(id,url)}),options),
        createInspectionPage:(site,signal,options)=>new AutomationPage(site,signal,prepareSession(site),{...options,traffic:workerTraffic(site,signal),externalEntryAllowed:(id,url)=>pcOptions.allowsEntry(id,url)}),onEvent:event=>developerTools.event(event),traceEntry:(job,kind)=>developerTools.traceEntry(job,kind),observeEntry:(...args)=>developerTools.observeEntry(...args),
        isManualOpen:id=>[...manualOwners.values()].includes(id)||credentials.active?.site===id,catalog:date=>catalog.view(date).results,catalogBusy:()=>collector.snapshot().running||credentials.busy,
-       queueCatalog:(date,morningAt)=>{
-        viewDate=date;const ids=catalog.selected(),queued=catalogQueue.request(date,ids,{automatic:true,morningAt});
+       queueCatalog:(date,morningAt,{userInitiated=false}={})=>{
+        viewDate=date;const ids=catalog.selected(),queued=catalogQueue.request(date,ids,{automatic:true,morningAt,userInitiated});
         const row=automation.store.day(date).morning;
         if(!queued&&morningAt&&row?.catalogRequestedAt===morningAt)automation.store.record(date,'morning',{...row,status:ids.length?'unknown':'none',reason:ids.length?'collection_in_progress_or_cached':'no_target'});
        },
-       yieldCatalog:()=>{const current=collector.snapshot();if(current.running){catalogQueue.request(current.date,collector.remainingSites(),{fullDoctorvilleApplications:collector.fullDoctorvilleApplications});collector.cancel('entry_priority');}},
+       yieldCatalog:()=>{const current=collector.snapshot();if(current.running){catalogQueue.request(current.date,collector.remainingSites(),{fullDoctorvilleApplications:collector.fullDoctorvilleApplications,...collector.quickResumeOptions()});collector.cancel('entry_priority');}},
        onChange:()=>{notify();if(!automation?.busy)queueMicrotask(()=>catalogQueue?.pump());},onError:operationError});
       automation.daily.readDocpleAttendance=(date,signal,options)=>{
        if(!dataAccess.allowed()||updater.guarded||!net.isOnline())return {abandoned:true};

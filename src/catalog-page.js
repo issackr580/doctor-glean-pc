@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {resourceCount} from './resource-use.js';
 import {readFileSync} from 'node:fs';
 import {allowedNavigation,siteById} from './security.js';
@@ -66,6 +67,23 @@ export class CatalogPage{
  async canContinue(mark){
   const s=this.checkpoint();if(!s||!mark||s.version!==mark.version||s.url!==mark.url)return false;
   return await this.#evaluate("document.readyState==='complete'&&!document.querySelector('input[type=password]')")===true;
+ }
+ async whodadocSessionAuthenticated(){
+  if(this.profile.id!=='whodadoc'||this.closed||this.signal.aborted)return false;
+  const entry=siteById('whodadoc').url;
+  const current=s=>s.url===entry&&!s.loading&&!s.crashed&&!s.failure&&!s.notice&&!s.loginPopup;
+  const before=this.#current();
+  if(!current(before))return false;
+  const key='credentials/credential-login.js';
+  if(!ASSETS.has(key))ASSETS.set(key,readFileSync(new URL('../vendor/'+key,import.meta.url),'utf8'));
+  const input={mode:'verify',site:'whodadoc',diagnostics:true,nonce:randomUUID(),expectedUrl:entry,pageTag:'1:'+Math.max(1,before.version)};
+  try{
+   const result=await this.#evaluate(`(${ASSETS.get(key)})(${JSON.stringify(input)})`);
+   const after=this.#current(),evidence=result?.evidence;
+   return after.version===before.version&&current(after)&&result?.status==='authenticated'&&evidence?.observed===true&&
+    evidence.authEvidenceSource==='visible_logout'&&evidence.logoutActionReason==='same_origin'&&evidence.logoutSameOrigin===true&&
+    evidence.loginShown===false&&evidence.passwordShown===false&&!evidence.barrierReason;
+  }catch{return false;}
  }
  async open(){
   this.#current();

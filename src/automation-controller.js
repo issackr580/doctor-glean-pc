@@ -72,7 +72,7 @@ export class AutomationController{
   if(!readOnly&&this.pendingDaily.length&&this.pendingReadOnly){this.followupReads=[...new Set([...this.followupReads,...this.pendingDaily])];this.pendingDaily=[];}
   this.pendingDaily=[...new Set([...this.pendingDaily,...keys])];this.pendingReadOnly=readOnly;this.onChange();this.tick();return {ok:true};
  }
- quick(morningAt){if(!this.allowed())return {ok:false,reason:'paused'};this.requestDaily();this.queueCatalog(kstDate(this.now()),morningAt);return {ok:true};}
+ quick(morningAt){if(!this.allowed())return {ok:false,reason:'paused'};this.requestDaily();this.queueCatalog(kstDate(this.now()),morningAt,{userInitiated:morningAt===undefined});return {ok:true};}
  catalogStarted(date,requestedAt){
   const row=this.store.day(date).morning;
   if(requestedAt&&row?.status==='running'&&row.catalogRequestedAt===requestedAt&&!row.catalogStartedAt)this.store.record(date,'morning',{...row,catalogStartedAt:this.now()});

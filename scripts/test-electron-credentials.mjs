@@ -15,6 +15,7 @@ import {electronCatalogPage} from '../src/electron-catalog-page.js';
 import {CatalogRunner} from '../src/catalog-runner.js';
 import {initialSettings} from '../vendor/engine/core.js';
 import {kstDate} from '../src/schedule.js';
+app.commandLine.appendSwitch('host-resolver-rules','MAP * ~NOTFOUND, EXCLUDE 127.0.0.1');
 app.on('window-all-closed',()=>{});
 const root=mkdtempSync(join(tmpdir(),'pc-credential-electron-'));app.setPath('userData',root);app.setPath('sessionData',join(root,'browser'));
 const checks=[],check=(name,value)=>{assert.ok(value,name);checks.push(name);},attempts=new CredentialAttempts(join(root,'attempts.json')),posts=[];
@@ -177,7 +178,15 @@ async function run(){
   }finally{page.close();}
  }
 
- for(const scenario of ['authenticated','anonymous','challenge']){
+ const whoResultScenarios={
+  empty:{html:'',status:'authenticated',entries:1},
+  password:{html:'<label>확인<input type="password"></label>',status:'manual',entries:0},
+  passwordChange:{html:'<form><label>비밀번호 변경<input type="password" autocomplete="new-password"></label></form>',status:'manual',detail:'post_login_password_change',entries:0},
+  challengeAfterRedirect:{html:'<p>인증번호를 입력해 주세요</p><input name="otp">',status:'challenge',entries:0},
+  delayedForm:{html:'<script>setTimeout(()=>document.body.innerHTML="<input type=password>",1800)</script>',status:'manual',entries:0}
+ };
+ for(const scenario of ['authenticated','anonymous','challenge',...Object.keys(whoResultScenarios)]){
+  const landing=whoResultScenarios[scenario];
   const partition='whodadoc-blocked-'+randomUUID(),profile=session.fromPartition(partition),file=join(root,'whodadoc-'+scenario+'.json');let sent=0,entries=0;
   await profile.protocol.handle('https',request=>{
    const u=new URL(request.url),headers={'content-type':'text/html; charset=utf-8'};
@@ -185,17 +194,60 @@ async function run(){
     assert.equal(u.pathname,'/auth/login');assert.equal(JSON.parse(readFileSync(file)).sites.whodadoc.status,'submitted');sent++;
     return new Response('{}',{headers:{'content-type':'application/json'}});
    }
-   if(u.pathname==='/hcp/main'){entries++;if(scenario==='authenticated'&&sent)return new Response(shell('<a href="/auth/logout">로그아웃</a>'),{headers});}
-   const script=`document.querySelector('#login').onclick=async()=>{await fetch('/auth/login',{method:'POST'});${scenario==='challenge'?"document.body.innerHTML='<p>인증번호를 입력해 주세요</p><input name=otp>';":"location.href='https://blocked-login.example.invalid/';"}};`;
+   if(landing&&u.pathname==='/synthetic/result')return new Response(shell(landing.html),{headers});
+   if(u.pathname==='/hcp/main'){entries++;if((scenario==='authenticated'||landing?.status==='authenticated')&&sent)return new Response(shell('<a href="/auth/logout">로그아웃</a>'),{headers});}
+   const script=`document.querySelector('#login').onclick=async()=>{await fetch('/auth/login',{method:'POST'});${landing?"location.href='/synthetic/result';":scenario==='challenge'?"document.body.innerHTML='<p>인증번호를 입력해 주세요</p><input name=otp>';":"location.href='https://blocked-login.example.invalid/';"}};`;
    return new Response(shell(inputs.whodadoc+'<script>'+script+'</script>'),{headers});
   });
   const page=new AutomationPage('whodadoc',new AbortController().signal,{...remotePreferences('whodadoc'),partition});
   try{
    const result=await new CredentialRunner({attempts:new CredentialAttempts(file)}).run('whodadoc',page,{signal:page.signal,readCredentials:()=>({id:'SYNTHETIC_USER',password:'SYNTHETIC_PASSWORD'})});
-   check('Whodadoc '+scenario+' submits once and preserves navigation isolation',sent===1&&(scenario==='challenge'||page.diagnostics().navigationBlocked===1));
-   check('Whodadoc '+scenario+' requires the protected PC session after the real auth response',result.status===(scenario==='authenticated'?'authenticated':scenario==='challenge'?'challenge':'login_required')&&entries===(scenario==='challenge'?0:1));
+   check('Whodadoc '+scenario+' submits once and preserves navigation isolation',sent===1&&page.diagnostics().navigationBlocked===(landing||scenario==='challenge'?0:1));
+   check('Whodadoc '+scenario+' requires the protected PC session after the real auth response',result.status===(landing?.status??(scenario==='authenticated'?'authenticated':scenario==='challenge'?'challenge':'login_required'))&&entries===(landing?.entries??(scenario==='challenge'?0:1)));
+   if(landing?.status==='manual'){
+    check('Whodadoc '+scenario+' reports the visible post-login password step without navigating away',result.detail===(landing.detail??'post_login_password_form')&&page.url==='https://hcp.whodadoc.com/synthetic/result');
+    check('Whodadoc '+scenario+' does not fill the post-login password field',(await page.current.webContents.executeJavaScript("document.querySelector('input[type=password]').value"))==='');
+    check('Whodadoc '+scenario+' prevents another automatic submission',new CredentialAttempts(file).decision('whodadoc',Date.now()+60001,false,true)==='disabled');
+   }
    check('Whodadoc '+scenario+' exports counters without a blocked URL or account value',!/SYNTHETIC_|https:|blocked-login/.test(JSON.stringify(result)));
   }finally{page.close();}
+ }
+
+ const whoLogout='<a href="/auth/logout">로그아웃</a>';
+ const whoCatalogCases=[
+  ['member',whoLogout,true],
+  ['public','<main>강의 일정</main>',false],
+  ['password',whoLogout+'<input type="password">',false],
+  ['conflict',whoLogout+'<button>로그인</button>',false],
+  ['challenge',whoLogout+'<label>인증번호<input name="otp"></label>',false],
+  ['external','<a href="https://other.example.invalid/logout">로그아웃</a>',false],
+  ['placeholder','<a href="#">로그아웃</a>',false],
+  ['other_document',whoLogout,false],
+ ];
+ for(const [scenario,body,expected] of whoCatalogCases){
+  const partition='whodadoc-catalog-proof-'+randomUUID(),profile=session.fromPartition(partition),requests=[];
+  await profile.protocol.handle('https',request=>{
+   const u=new URL(request.url);requests.push(request.method+' '+u.pathname);
+   if(scenario==='other_document'&&u.pathname==='/hcp/main')return Response.redirect('https://hcp.whodadoc.com/synthetic/catalog');
+   return new Response(shell(body),{headers:{'Content-Type':'text/html; charset=utf-8'}});
+  });
+  const catalog=electronCatalogPage(initialSettings().profiles.whodadoc,new AbortController().signal,{...remotePreferences('whodadoc'),partition});
+  try{
+   await catalog.open();
+   // The catalog loop already waits for its first settled read. Chromium can
+   // still be finishing the main-frame load when loadURL initially resolves.
+   const deadline=Date.now()+3000;
+   let row,documentReady;
+   do{
+    row=await catalog.read(kstDate(),row?.state);
+    documentReady=catalog.checkpoint();
+    if(!documentReady)await new Promise(resolve=>setTimeout(resolve,50));
+   }while(!documentReady&&Date.now()<deadline);
+   check('Whodadoc current catalog session '+scenario+' reads a settled document',!!documentReady);
+   const before=[...requests];
+   check('Whodadoc current catalog session '+scenario+' returns only authenticated member evidence',(await catalog.whodadocSessionAuthenticated())===expected);
+   check('Whodadoc current catalog session '+scenario+' performs no network or navigation',before.length>0&&requests.length===before.length&&requests.every(item=>item.startsWith('GET ')));
+  }finally{catalog.close();}
  }
 
  for(const authenticated of [true,false]){

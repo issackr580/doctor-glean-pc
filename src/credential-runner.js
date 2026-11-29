@@ -1,6 +1,6 @@
 import {kstDate} from './schedule.js';
 import {randomUUID} from 'node:crypto';
-import {credentialSite,allowedCredentialPage,safeCredentialStatus,bareDoctorvilleProvider,settlingDoctorvilleProvider} from './credential-policy.js';
+import {credentialSite,quickCredentialSite,allowedCredentialPage,safeCredentialStatus,bareDoctorvilleProvider,settlingDoctorvilleProvider} from './credential-policy.js';
 import {waitFor} from './async-work.js';
 import {credentialObservation,recordCredentialObservation} from './credential-diagnostics.js';
 import {inspectDocpleSession} from './credential-session.js';
@@ -8,9 +8,10 @@ import {siteById} from './security.js';
 const terminal=new Set(['challenge','rejected','blocked','stale']);
 export class CredentialRunner{
  constructor({attempts,now=Date.now,sleep=waitFor}){Object.assign(this,{attempts,now,sleep});}
- async run(site,page,{candidate,readCredentials,validation=false,automatic=false,freshCollection=false,signal,allowed=()=>true,onChange=()=>{}}){
+ async run(site,page,{candidate,readCredentials,validation=false,automatic=false,freshCollection=false,userInitiated=false,beforeSubmit,signal,allowed=()=>true,onChange=()=>{}}){
   const policy=credentialSite(site),nonce=randomUUID().replace(/-/g,''),began=this.now();let attempted=false,submitted=false,at=0,usedProbe=false,reads=0,ready=0,lastVersion=-1,status='unknown',manualSince=0,submittedVersion=-1,refreshed=false,settledReads=0;
-  let freshLogout=false;
+  const quickSession=userInitiated&&automatic&&!validation&&quickCredentialSite(site);
+  let freshLogout=false,whodadocResultChecked=false,resultDetail;
   let failureCode,providerRead=false,providerWaits=0,lastUrl='',docpleHomeChecked=false;
   const trace=[],observe=(phase,reply)=>recordCredentialObservation(trace,credentialObservation(site,page,phase,reply,this.now()-began));
   const live=()=>!signal.aborted&&(!freshCollection||kstDate(this.now())===kstDate(began))&&allowed()&&!page.closed&&this.now()-began<90000&&(!attempted||this.now()-at<(validation?45000:20000));
@@ -54,7 +55,21 @@ export class CredentialRunner{
    if(!policy||!live())return {status:'cancelled',attempted:false,submitted:false};
    // Use the same reviewed, encoded provider entry as the working manual
    // login window. The snapshot route/query and all credential checks remain.
-   await page.load(site==='doctorville'?siteById(site).loginUrl:policy.url);await page.enableCredentialDiagnostics?.();observe('open',{status:'ready'});
+   await page.load(quickSession?policy.entry:site==='doctorville'?siteById(site).loginUrl:policy.url);
+   await page.enableCredentialDiagnostics?.();observe('open',{status:'ready'});
+   if(quickSession&&!allowedCredentialPage(site,page.url)){
+    const existing=await verify();
+    if(page.dialogResult)return {status:safeCredentialStatus(page.dialogResult.status),attempted,submitted,reads,trace};
+    if(!live())return {status:'cancelled',attempted,submitted,reads,trace};
+    if(existing.status==='authenticated')return {status:'authenticated',attempted,submitted,reads,trace,elapsedMs:this.now()-began};
+    if(!['unknown','login_required'].includes(existing.status)||existing.evidence?.barrierReason||
+       page.url!==policy.entry||existing.evidence?.passwordShown===true){
+     return {status:safeCredentialStatus(existing.status),attempted,submitted,reads,trace};
+    }
+    const permit=this.attempts.decision(site,this.now(),false,true,true);
+    if(permit!=='ready')return {status:permit,attempted,submitted,reads,trace};
+    await page.load(policy.url);
+   }
    while(live()){
     await page.ready?.();if(!live())break;
     if(page.dialogResult){status=safeCredentialStatus(page.dialogResult.status);break;}
@@ -124,8 +139,27 @@ export class CredentialRunner{
      if(site==='hmp'&&submitted&&!refreshed&&['unknown','login_required'].includes(status)&&evidence?.observed===true&&!evidence.barrierReason&&evidence.hmpLoginResult===true&&evidence.hmpAdditionalStep===false&&evidence.logoutSameOrigin===true&&evidence.loginShown===false&&page.version!==submittedVersion&&native?.credentialNetworkEnabled===true&&native.credentialRequests===1&&native.credentialResponses>0&&native.credentialHttpStatus>=200&&native.credentialHttpStatus<400){
       refreshed=true;observe('refresh',{status:'loading'});await page.load(policy.entry);continue;
      }
-     if(site==='whodadoc'&&submitted&&!refreshed&&['unknown','login_required'].includes(status)&&evidence?.observed===true&&!evidence.barrierReason&&native?.navigationBlocked>0&&native.credentialNetworkEnabled===true&&native.credentialRequests===1&&native.credentialResponses>0&&native.credentialHttpStatus>=200&&native.credentialHttpStatus<400&&this.now()-at>=1200){
-      refreshed=true;observe('refresh',{status:'loading'});await page.load(policy.entry);continue;
+     if(site==='whodadoc'&&submitted&&!refreshed&&['unknown','login_required'].includes(status)&&evidence?.observed===true&&!evidence.barrierReason&&native?.credentialNetworkEnabled===true&&native.credentialRequests===1&&native.credentialResponses>0&&native.credentialHttpStatus>=200&&native.credentialHttpStatus<400&&this.now()-at>=1200){
+      let readEntry=native.navigationBlocked>0;
+      const changedResult=!validation&&page.version!==submittedVersion&&page.url.startsWith('https://hcp.whodadoc.com/')&&!allowedCredentialPage(site,page.url);
+      if(changedResult&&evidence.passwordShown===true){
+       // A different document can ask for a password or another account step.
+       // Leave it alone and let a transient rendering settle as before.
+       readEntry=false;
+       if(this.now()-at>4000){
+        const form=await page.call('credential-page-state.js',[request('verify')]);
+        if(!live()||page.dialogResult)continue;
+        if(form.status!=='manual'){await this.sleep(350,signal);continue;}
+        status='manual';
+        resultDetail=form.detail==='post_login_password_change'?form.detail:'post_login_password_form';
+        break;
+       }
+      }else if(changedResult&&!readEntry&&!whodadocResultChecked&&status==='unknown'&&evidence.passwordShown===false&&evidence.loginShown===false&&evidence.logoutShown===false&&page.url!==policy.entry){
+       whodadocResultChecked=true;
+       const result=await page.call('credential-page-state.js',[request('verify')]);
+       readEntry=result.evidence?.whodadocEmptyResult===true;
+      }
+      if(readEntry&&live()&&!page.dialogResult){refreshed=true;observe('refresh',{status:'loading'});await page.load(policy.entry);continue;}
      }
      if(site==='docple'&&submitted&&!refreshed&&status==='unknown'&&evidence?.observed===true&&evidence.loginShown===false&&evidence.passwordShown===false&&this.now()-at>=1200){
       refreshed=true;observe('refresh',{status:'loading'});await page.load(policy.entry);continue;
@@ -140,7 +174,12 @@ export class CredentialRunner{
      ready=lastVersion===page.version&&lastUrl===page.url?ready+1:1;lastVersion=page.version;lastUrl=page.url;
      if(ready<2){await this.sleep(250,signal);continue;}
      if(!live()){status='cancelled';break;}
-     const permit=this.attempts.reserve(site,this.now(),{validation,automatic});if(permit!=='ready'){status=permit;break;}
+     if(beforeSubmit){
+      const decision=this.attempts.decision(site,this.now(),validation,automatic,userInitiated);
+      if(decision!=='ready'){status=decision;break;}
+      const checked=beforeSubmit();if(checked!==true){status=safeCredentialStatus(checked);break;}
+     }
+     const permit=this.attempts.reserve(site,this.now(),{validation,automatic,userInitiated});if(permit!=='ready'){status=permit;break;}
      page.waitingForLoginForm=false;attempted=true;at=this.now();submittedVersion=page.version;onChange('submitted');
      page.allowPopups?.(true);
      // Secrets are decrypted only after a current ready probe and durable lease.
@@ -171,6 +210,7 @@ export class CredentialRunner{
    if(attempted)this.attempts.finish(site,validation&&status==='authenticated'?'pending':status,this.now());
    observe('finish',{status,failure:failureCode});
   }
-  return {status,attempted,submitted,...(trace.some(row=>row.clientValidationError)?{detail:'input_format'}:{}),reads,trace,elapsedMs:Math.max(0,this.now()-began)};
+  if(trace.some(row=>row.clientValidationError))resultDetail='input_format';
+  return {status,attempted,submitted,...(resultDetail?{detail:resultDetail}:{}),reads,trace,elapsedMs:Math.max(0,this.now()-began)};
  }
 }
