@@ -22,7 +22,7 @@ import {SITES} from './sites.js';
 import {siteById,allowedNavigation,allowedPopup,remotePreferences,trustedControl} from './security.js';
 import {kstDate} from './schedule.js';
 import {kstInstant} from './schedule.js';
-import {CatalogStore} from './catalog-store.js';
+import {CatalogStore,unfinishedMorningCatalog} from './catalog-store.js';
 import {CatalogRunner} from './catalog-runner.js';
 import {electronCatalogPage} from './electron-catalog-page.js';
 import {BUILD_INFO} from './build-info.js';
@@ -344,8 +344,8 @@ async function finishSiteLogin(id){
 function updateTray(){
   tray.setContextMenu(Menu.buildFromTemplate([
     {label:EDITION.name+' 열기',click:showControl},
-    {label:state.snapshot().paused?'자동 실행 허용':'자동 실행 중지',click:()=>{try{const paused=!state.snapshot().paused;if(paused){catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();}state.setPaused(paused);automation?.resumed();updateTray();notify();}catch(error){operationError(error,'control');}}},
-    {label:'전체 중지',click:()=>{try{catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();state.setPaused(true);updateTray();notify();}catch(error){operationError(error,'control');}}},
+    {label:state.snapshot().paused?'자동 실행 허용':'자동 실행 중지',click:()=>{try{const paused=!state.snapshot().paused;if(paused){automation?.cancelMorningCatalog();catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();}state.setPaused(paused);automation?.resumed();updateTray();notify();}catch(error){operationError(error,'control');}}},
+    {label:'전체 중지',click:()=>{try{automation?.cancelMorningCatalog();catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();state.setPaused(true);updateTray();notify();}catch(error){operationError(error,'control');}}},
     {type:'separator'},
     {label:'프로그램 종료',click:()=>app.quit()},
   ]));
@@ -594,10 +594,10 @@ function ipc(){
   registerIPC('pc:state',()=>buildState());
   registerIPC('pc:set-date',date=>{
     if(!validQueryDate(date))return {ok:false,reason:'invalid_date'};
-    catalogSelectionEpoch++;catalogQueue.clear();collector.cancel();viewDate=date;notify();return {ok:true,state:buildState()};
+    catalogSelectionEpoch++;if(viewDate!==date)automation.cancelMorningCatalog();catalogQueue.clear();collector.cancel();viewDate=date;notify();return {ok:true,state:buildState()};
   });
   registerIPC('pc:select-sites',ids=>{
-    catalogSelectionEpoch++;catalogQueue.clear();collector.cancel();catalog.select(ids);notify();return {ok:true,state:buildState()};
+    catalogSelectionEpoch++;automation.cancelMorningCatalog();catalogQueue.clear();collector.cancel();catalog.select(ids);notify();return {ok:true,state:buildState()};
   });
   registerIPC('pc:collect',()=>{
     if(!validQueryDate(viewDate))return {ok:false,reason:'invalid_date'};
@@ -612,8 +612,8 @@ function ipc(){
     if(!validQueryDate(viewDate))return {ok:false,reason:'invalid_date'};
     catalogQueue.request(viewDate,[id],{joinRunning:true});return {ok:true};
   });
-  registerIPC('pc:cancel-collection',()=>{catalogQueue.clear();collector.cancel();return {ok:true};});
-  registerIPC('pc:daily-selection',keys=>{attendanceSelectionEpoch++;catalogQueue.invalidateAutomatic();automation.daily.cancel();pcOptions.selectDaily(keys);notify();return {ok:true};});
+  registerIPC('pc:cancel-collection',()=>{automation.cancelMorningCatalog();catalogQueue.clear();collector.cancel();return {ok:true};});
+  registerIPC('pc:daily-selection',keys=>{attendanceSelectionEpoch++;catalogQueue.invalidateAutomatic({keepMorning:true});automation.daily.cancel();pcOptions.selectDaily(keys);notify();return {ok:true};});
   registerIPC('pc:memo',(date,text)=>{if(!validQueryDate(date))return {ok:false};pcOptions.memo(date,text);notify();return {ok:true};});
   registerIPC('pc:medigate-counter-page',url=>{
     medigateCountPages.set(kstDate().slice(0,7),url);automation.manualOpened('medigate');notify();return {ok:true};
@@ -625,9 +625,9 @@ function ipc(){
   registerIPC('pc:copy-schedule',async()=>{await clipboard.writeText(formatPcSchedule(viewDate,catalog.selected(),catalog.view(viewDate).results)+(pcOptions.snapshot().memos[viewDate]?'\n\n메모: '+pcOptions.snapshot().memos[viewDate]:''));return {ok:true};});
   registerIPC('pc:pause',value=>{
     if(typeof value!=='boolean')return {ok:false,reason:'invalid_setting'};
-    if(value){catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();}state.setPaused(value);if(!value)automation?.resumed();updateTray();notify();return {ok:true,state:buildState()};
+    if(value){automation.cancelMorningCatalog();catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();}state.setPaused(value);if(!value)automation?.resumed();updateTray();notify();return {ok:true,state:buildState()};
   });
-  registerIPC('pc:set-feature',(key,value)=>{automation.setFeature(key,value);if(!value&&['morning','dailyClaim'].includes(key))catalogQueue.invalidateAutomatic();return {ok:true,state:buildState()};});
+  registerIPC('pc:set-feature',(key,value)=>{automation.setFeature(key,value);if(!value&&['morning','dailyClaim'].includes(key))catalogQueue.invalidateAutomatic({keepMorning:key==='dailyClaim'});return {ok:true,state:buildState()};});
   registerIPC('pc:set-entry-sites',ids=>{automation.setEntrySites(ids);return {ok:true,state:buildState()};});
   registerIPC('pc:daily',readOnly=>{if(typeof readOnly!=='boolean')return {ok:false,reason:'invalid_setting'};return automation.requestDaily({readOnly});});
   registerIPC('pc:quick-run',()=>automation.quick());
@@ -697,7 +697,7 @@ function ipc(){
 if(!app.requestSingleInstanceLock())app.quit();
 else{
   app.on('second-instance',()=>{if(state)showControl();});
-  app.on('before-quit',()=>{quitting=true;try{flushUsage();developerTools?.event({area:'process',phase:'quit',site:''});registration?.cancel();catalogQueue?.close();automation?.close();credentials?.cancel();collector?.cancel();developerTools?.close();}catch{}});
+  app.on('before-quit',()=>{quitting=true;try{flushUsage();developerTools?.event({area:'process',phase:'quit',site:''});registration?.cancel();catalogQueue?.close();automation?.close();credentials?.cancel();collector?.cancel('application_exit');developerTools?.close();}catch{}});
   app.on('window-all-closed',()=>{});
   app.on('quit',()=>runtimeFaults.close());
   app.whenReady().then(()=>{
@@ -783,7 +783,7 @@ else{
         },nativeRead:(...args)=>nativeCatalog.read(...args),
         recoverLogin:async(id,signal)=>(await credentials.recover(id,{automatic:true,signal})).status==='authenticated',onResult:notifyDoctorvilleApplications,
         isManualOpen:id=>[...manualOwners.values()].includes(id)||credentials.active?.site===id,onChange:snapshot=>{developerTools.observe(snapshot);notify();if(!snapshot.running)queueMicrotask(()=>catalogQueue?.pump());}});
-      catalogQueue=new CatalogQueue({accountContext:id=>credentials.vault.epoch(id),context:id=>credentials.vault.epoch(id)+':'+(profileEpochs.get(id)??0),resultValid:(date,id)=>{const row=catalog.view(date).results[id];return row?.coverage===true&&!row.stale&&row.status==='ok';},start:async(date,ids,morningAt,options)=>{const run=collector.start(date,ids,options);if(collector.snapshot().running)automation?.catalogStarted(date,morningAt);await run;automation?.catalogFinished(date,ids,collector.snapshot(),morningAt);},busy:()=>!dataAccess.allowed()||updater.guarded||collector.sleeping||collector.snapshot().running||!!automation?.busy||credentials.busy,validDate:validQueryDate,onChange:notify});
+      catalogQueue=new CatalogQueue({accountContext:id=>credentials.vault.epoch(id),context:id=>credentials.vault.epoch(id)+':'+(profileEpochs.get(id)??0),resultValid:(date,id)=>{const row=catalog.view(date).results[id];return row?.coverage===true&&!row.stale&&row.status==='ok';},start:async(date,ids,morningAt,options)=>{const run=collector.start(date,ids,options);if(collector.snapshot().running)automation?.catalogStarted(date,morningAt,{morningRecovery:options.morningRecoverySites.length>0});await run;automation?.catalogFinished(date,ids,collector.snapshot(),morningAt,{morningRecovery:options.morningRecoverySites.length>0});},busy:()=>!dataAccess.allowed()||updater.guarded||collector.sleeping||collector.snapshot().running||!!automation?.busy||credentials.busy,validDate:validQueryDate,onChange:notify});
       medigateCountPages=new MedigateCountPages(join(dataDirectory,'medigate-counter-pages-v1.json'));
       automation=new AutomationController({file:join(dataDirectory,'workflows-v1.json'),dataEnabledAt:()=>dataAccess.enabledAt??0,options:pcOptions,followupAllowed:()=>net.isOnline()&&siteWait.allowed('intermd')&&!credentials.busy&&![...manualOwners.values()].includes('intermd'),ledger:state,executionAllowed:()=>dataAccess.allowed()&&!updater.guarded,
        surveyAllowed:()=>net.isOnline()&&Notification.isSupported()&&!credentials.busy&&!registration?.active&&siteWait.allowed('doctorville'),surveyContext,notifySurvey,
@@ -793,12 +793,28 @@ else{
        },createPage:(site,signal,options)=>credentials.wrapPage(site,new AutomationPage(site,signal,prepareSession(site),{...options,traffic:workerTraffic(site,signal),externalEntryAllowed:(id,url)=>pcOptions.allowsEntry(id,url)}),options),
        createInspectionPage:(site,signal,options)=>new AutomationPage(site,signal,prepareSession(site),{...options,traffic:workerTraffic(site,signal),externalEntryAllowed:(id,url)=>pcOptions.allowsEntry(id,url)}),onEvent:event=>developerTools.event(event),traceEntry:(job,kind)=>developerTools.traceEntry(job,kind),observeEntry:(...args)=>developerTools.observeEntry(...args),
        isManualOpen:id=>[...manualOwners.values()].includes(id)||credentials.active?.site===id,catalog:date=>catalog.view(date).results,catalogBusy:()=>collector.snapshot().running||credentials.busy,
-       queueCatalog:(date,morningAt,{userInitiated=false}={})=>{
-        viewDate=date;const ids=catalog.selected(),queued=catalogQueue.request(date,ids,{automatic:true,morningAt,userInitiated});
+       queueCatalog:(date,morningAt,{userInitiated=false,morningRecovery=false,ids}={})=>{
+        if(!morningRecovery)viewDate=date;
+        const selected=ids??catalog.selected(),queued=catalogQueue.request(date,selected,{automatic:true,morningAt,userInitiated,morningRecovery});
         const row=automation.store.day(date).morning;
-        if(!queued&&morningAt&&row?.catalogRequestedAt===morningAt)automation.store.record(date,'morning',{...row,status:ids.length?'unknown':'none',reason:ids.length?'collection_in_progress_or_cached':'no_target'});
+        if(!queued&&morningAt&&!morningRecovery&&row?.catalogRequestedAt===morningAt){
+         const checked=selected.length>0&&!unfinishedMorningCatalog(date,selected,catalog.view(date).results,morningAt).length;
+         if(checked)automation.store.record(date,'morning',{...row,catalogChecked:true,catalogFinishedAt:Date.now(),reason:'finished'});
+        }
+        return queued;
        },
-       yieldCatalog:()=>{const current=collector.snapshot();if(current.running){catalogQueue.request(current.date,collector.remainingSites(),{fullDoctorvilleApplications:collector.fullDoctorvilleApplications,...collector.quickResumeOptions()});collector.cancel('entry_priority');}},
+       networkOnline:()=>net.isOnline()&&!credentials.busy,
+       morningCatalogQueued:(date,at)=>catalogQueue.hasMorning(date,at),
+       morningRecoverySites:(date,morning)=>unfinishedMorningCatalog(date,catalog.selected(),catalog.view(date).results,morning.catalogRequestedAt),
+       yieldCatalog:()=>{
+        const current=collector.snapshot();if(!current.running)return;
+        const {morningAt,morningRecoverySites}=catalogQueue.morningWork(current.date);
+        const remaining=collector.remainingSites();
+        const options={morningAt,fullDoctorvilleApplications:collector.fullDoctorvilleApplications,...collector.quickResumeOptions()};
+        catalogQueue.request(current.date,remaining.filter(id=>!morningRecoverySites.includes(id)),options);
+        catalogQueue.request(current.date,remaining.filter(id=>morningRecoverySites.includes(id)),{...options,morningRecovery:true});
+        collector.cancel('entry_priority');
+       },
        onChange:()=>{notify();if(!automation?.busy)queueMicrotask(()=>catalogQueue?.pump());},onError:operationError});
       automation.daily.readDocpleAttendance=(date,signal,options)=>{
        if(!dataAccess.allowed()||updater.guarded||!net.isOnline())return {abandoned:true};
@@ -826,7 +842,7 @@ else{
       app.quit();return;
     }
     ipc();
-    bindPowerEvents(powerMonitor,{collector,automation,onSuspend:()=>{developerTools.event({area:'process',phase:'suspend',site:''});registration.cancel();catalogQueue.clear({keepRunning:true});credentials.cancel();},onResume:()=>{catalogQueue.pump();developerTools.event({area:'process',phase:'resume',site:''});}});
+    bindPowerEvents(powerMonitor,{collector,automation,onSuspend:()=>{developerTools.event({area:'process',phase:'suspend',site:''});registration.cancel();catalogQueue.clear({keepRunning:true,keepMorning:true});credentials.cancel();},onResume:()=>{catalogQueue.pump();developerTools.event({area:'process',phase:'resume',site:''});}});
     tray=new Tray(nativeImage.createFromPath(fileURLToPath(new URL('../ui/tray.png',import.meta.url))));
     tray.setToolTip(EDITION.name);tray.on('double-click',showControl);updateTray();showControl();
   }).catch(()=>app.quit());

@@ -1,5 +1,5 @@
 'use strict';
-import {reasonLabels,siteLabel,collectionSummary} from '../src/catalog-presentation.js';
+import {reasonLabels,siteLabel,collectionSummary,resultGroup} from '../src/catalog-presentation.js';
 import {renderAutomation} from './automation-view.js';
 import {registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
 import {setupCredentials,renderCredentials,openCredential,credentialLabel,resultLabel,siteWaitLabel} from './credential-view.js';
@@ -111,8 +111,17 @@ function renderAgenda(state,events){
  }
  if(!slots.length){
   const empty=node('div',undefined,'agenda-empty');
-  empty.append(node('p',state.collection.running?'강의를 조회하고 있어요.':'확인된 강의가 없어요.'),
-   node('p',state.collection.running?'':'「강의 조회」를 누르거나 「사이트·계정」에서 조회 상태를 확인하세요.','muted'));
+  const pending=state.pendingQueries?.some(job=>job.date===state.date);
+  const running=state.collection.running&&state.collection.date===state.date;
+  const morning=isToday&&state.automation?.today?.morning;
+  const checked=state.sites.filter(site=>site.selected).every(site=>{
+   const result=state.results[site.id];
+   return ['complete','read'].includes(resultGroup(result));
+  });
+  const text=running?'강의를 조회하고 있어요.':pending?'강의 조회가 대기 중이에요.':checked?'선택한 사이트에 이 날짜의 강의가 없어요.':
+   morning?.catalogRequestedAt?'오전 조회에서 강의 일정을 확인하지 못했어요.':'확인된 강의가 없어요.';
+  empty.append(node('p',text));
+  if(!running&&!pending&&!checked)empty.append(node('p','「사이트·계정」에서 사이트별 조회 상태를 확인하세요.','muted'));
   slots.push(empty);
  }
  document.getElementById('lectures').replaceChildren(...slots);
@@ -182,7 +191,7 @@ async function refresh(){
   renderDoctorvilleApplications(state);
   const progress=document.getElementById('progress');
   progress.textContent=state.collection.running?`조회 ${state.collection.completed}/${state.collection.total} · ${state.sites.find(site=>site.id===state.collection.site)?.name??''}`:state.collection.reason==='finished'?'조회 종료 · '+collectionSummary(state.results,selected.map(site=>site.id)):reasonLabels[state.collection.reason]??'';
-  if(state.pendingQueries?.length)progress.textContent+=' · 로그인 후 조회 대기 '+state.pendingQueries.length+'곳';
+  if(state.pendingQueries?.length)progress.textContent+=(progress.textContent?' · ':'')+'강의 조회 대기 '+state.pendingQueries.length+'곳';
   renderAutomation(state,api,perform);renderPortOptions(state);
   renderCredentials(state);
   if(!updateReadySent){updateReadySent=true;api.updateReady().catch(()=>{updateReadySent=false;});}

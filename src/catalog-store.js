@@ -10,7 +10,7 @@ import {officialIdentity,identityInvalid} from './entry-identity.js';
 
 const IDS=new Set(SITES.map(s=>s.id));
 const STATUSES=new Set(['ok','review','login','blocked','error','cancelled','busy']);
-const REASONS=new Set(['redirect_limit','connection_context_changed','site_wait','list_read','list_unconfirmed','login_required','security_check','network_error','time_limit','cancelled','manual_view_open','invalid_response','date_mismatch','navigation_changed','action_rejected','storage_error','suspended','entry_priority']);
+const REASONS=new Set(['redirect_limit','connection_context_changed','site_wait','list_read','list_unconfirmed','login_required','security_check','network_error','time_limit','cancelled','manual_view_open','invalid_response','date_mismatch','navigation_changed','action_rejected','storage_error','suspended','entry_priority','application_exit']);
 const MAX_BYTES=4_194_304;
 const STOP_REASONS=new Set(['bluepharm_active_lists_read','bluepharm_active_lists_unconfirmed','doctorville_list_exhausted','hmp_list_exhausted','after_target_date','past_target_date','current_list_only','whodadoc_date_checked','selected_month_calendar','docple_list_exhausted']);
 function inspectResult(raw){
@@ -111,6 +111,18 @@ function validate(data){
  return true;
 }
 
+export function unfinishedMorningCatalog(date,ids,results,requestedAt){
+ return ids.filter(id=>{
+  const row=results[id];
+  if(!row||row.date!==date)return true;
+  const recent=row.status==='ok'&&row.coverage&&!row.stale&&row.checkedAt>=requestedAt-60000;
+  if(recent)return false;
+  return row.checkedAt<requestedAt||
+   ['suspended','entry_priority','connection_context_changed','application_exit'].includes(row.reason)||
+   row.reason==='network_error'&&row.inspection?.failure==='offline';
+ });
+}
+
 export class CatalogStore{
  #file;#commit;#data;
  constructor(file,{commit=persist}={}){
@@ -163,6 +175,21 @@ export class CatalogStore{
      fresh.stale=true;fresh.previousCheckedAt=old.previousCheckedAt??old.checkedAt;
      fresh.coverage=false;fresh.scope='unconfirmed';
     }
+   }
+  }
+  // An interrupted read may contain just the first page. Keep unobserved
+  // same-day rows for display while treating the combined list as stale.
+  const interrupted=['cancelled','login','blocked'].includes(fresh.status)||
+   ['network_error','connection_context_changed','time_limit','navigation_changed','application_exit'].includes(fresh.reason);
+  if(interrupted&&fresh.events.length&&old?.events.length&&!fresh.stale){
+   const identity=event=>event.lectureIdentity?JSON.stringify(event.lectureIdentity):event.id;
+   const seen=new Set(fresh.events.map(identity));
+   const retained=old.events.filter(event=>!seen.has(identity(event)));
+   if(retained.length){
+    const combined=[...fresh.events,...clone(retained)];
+    fresh.events=(combined.length<=500?combined:clone(old.events)).sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
+    fresh.stale=true;fresh.previousCheckedAt=old.previousCheckedAt??old.checkedAt;
+    fresh.coverage=false;fresh.scope='unconfirmed';
    }
   }
   const verifiedEmpty=fresh.events.length===0&&(fresh.scope==='ongoing_recruiting'||fresh.coverage&&(fresh.status==='ok'||fresh.status==='review'&&['list_checked','date_range_checked','calendar_checked'].includes(fresh.scope)));
