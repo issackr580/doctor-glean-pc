@@ -207,9 +207,10 @@ async function mainIpc(){
   equal(requests,after429);report.network.persisted429={additionalReads:requests-after429,status:429};
   const evaluate=code=>control.webContents.executeJavaScript(code);
   await until(()=>evaluate('document.querySelectorAll("#sites .site-name").length===10'));
-  await evaluate(`document.getElementById('tab-sites').click();
+  const openDocpleAccount=()=>evaluate(`(()=>{document.getElementById('tab-sites').click();
    const row=[...document.querySelectorAll('#sites .site')].find(el=>el.querySelector('.site-name').textContent.includes('닥플 플러스'));
-   [...row.querySelectorAll('button')].find(button=>button.textContent==='계정 저장·복구').click();`);
+   [...row.querySelectorAll('button')].find(button=>button.textContent==='계정 저장·복구').click();})()`);
+  await openDocpleAccount();
   equal(await evaluate(`(()=>{const button=document.getElementById('credential-manual-login');button.click();return [button.hidden,button.disabled];})()`),[false,true]);
   equal(docpleRequests.length,0);
   await until(()=>evaluate(`!document.getElementById('credential-manual-login').disabled`));
@@ -220,6 +221,12 @@ async function mainIpc(){
   try{
    await until(()=>evaluate("!document.getElementById('credential-dialog').open"));
    await until(()=>manual.webContents.executeJavaScript("document.readyState==='complete' && !!document.querySelector('input[type=password]')"));
+   equal(docpleRequests,['GET /auth/login']);
+   await openDocpleAccount();
+   equal(await evaluate("document.getElementById('credential-manual-login').hidden"),false);
+   await evaluate("document.getElementById('credential-manual-login').click()");
+   await until(()=>evaluate("!document.getElementById('credential-dialog').open"));
+   equal(BrowserWindow.getAllWindows().filter(w=>w.webContents.session===docpleProfile).map(w=>w.id),[manual.id]);
    equal(docpleRequests,['GET /auth/login']);
    equal((await call("selectSites(['docple'])")).ok,true);
    equal(await call("finishLogin('docple')"),{ok:false,reason:'login_required'});
@@ -297,8 +304,93 @@ async function mainIpc(){
    equal((await call("saveCredential('doctorville','synthetic','synthetic',true)")).profileStatus,'not_saved');
    equal(recoveries,1);
   }finally{proto.save=save;proto.recover=recover;await call('setPaused(true)');}
+  equal((await evaluate("window.doctorGleanDeveloper.setEnabled(true)")).ok,true);
+  await validationLimitReport(call);
  }
 }
+
+async function validationLimitReport(call){
+ const origin='https://docple-plus.com';
+ const unknown='/api/config/synthetic-private-bootstrap?session=private-query-fixture';
+ const chunk='/_next/static/chunks/123-ab12cd34.js';
+ const refresh='/api/season2/auth/token/refresh';
+ const pageView='/api/log/pageLogInsert';
+ const requests=[];
+ let profile,receiveHeaders,original,webRequests;
+ const {CredentialVault}=await load('credential-vault');
+ const available=CredentialVault.prototype.available;
+ function install(created){
+  profile=created;
+  webRequests=profile.webRequest;
+  original=webRequests.onHeadersReceived;
+  webRequests.onHeadersReceived=function(listener){
+   receiveHeaders=listener;
+   return original.call(this,listener);
+  };
+  // Both POSTs start before either receives a response. Custom HTTPS handlers
+  // do not forward headers, so replay them on the actual session callback.
+  const waiting=new Map();
+  profile.protocol.handle('https',request=>{
+   const path=request.url.slice(origin.length);
+   requests.push(request.method+' '+path);
+   if(path==='/auth/login')return html('<main>합성 로그인 준비</main><script src="'+chunk+'"></script>');
+   if(path===chunk){
+    const script=`fetch(${JSON.stringify(pageView)},{method:'POST'}).catch(()=>{}).then(()=>{
+      for(const url of ${JSON.stringify([unknown,refresh])})fetch(url,{method:'POST'}).catch(()=>{});
+     });`;
+    return new Response(script,{headers:{'Content-Type':'text/javascript'}});
+   }
+   if(![unknown,refresh].includes(path))return html('<main>합성 화면</main>');
+   return new Promise(resolve=>{
+    waiting.set(path,resolve);
+    if(waiting.size!==2)return;
+    const contents=BrowserWindow.getAllWindows().find(w=>w.webContents.session===profile).webContents;
+    for(const target of [unknown,refresh]){
+     receiveHeaders({url:origin+target,method:'POST',resourceType:'xhr',webContentsId:contents.id,
+      statusCode:429,responseHeaders:{'Retry-After':['60']}},()=>{});
+     waiting.get(target)(new Response('wait',{status:429,headers:{'Retry-After':'60'}}));
+    }
+   });
+  });
+ }
+ // Linux has no Windows DPAPI. Enable entering validation only. No
+ // credential reaches the fixture, and the original vault save stays intact.
+ CredentialVault.prototype.available=()=>true;
+ app.prependOnceListener('session-created',install);
+ try{
+  const action="saveCredential('docple','synthetic','synthetic',false)";
+  const result=await call(action);
+  equal([result.status,result.attempted,result.submitted],['site_wait',false,false]);
+  equal(requests.slice().sort(),['GET /auth/login','GET '+chunk,'POST '+unknown,'POST '+refresh].sort());
+  const saved=JSON.parse((await call('previewReport()')).text);
+  const traffic=saved.docpleValidationTraffic;
+  equal(traffic.omittedPageViews,1);
+  equal(traffic.completedResponses>=2,true);
+  const first=traffic.first429;
+  equal([first.operation,first.status,first.method,first.retryAfterPresent],['other_api',429,'POST',true]);
+  equal(['opening','probe'].includes(first.phase),true);
+  equal(first.at>=traffic.startedAt,true);
+  equal(/^v1-[a-f0-9]{16}$/.test(first.routeCode),true);
+  const initiating=traffic.initiatorCandidates?.find(row=>row.operation==='other_api');
+  equal(initiating?.routeCode,first.routeCode);
+  equal(/^js1-[a-f0-9]{16}$/.test(initiating?.scriptCode),true);
+  equal(traffic.lastResponses.filter(x=>x.status===429).map(x=>x.operation),['other_api','session_refresh']);
+  const latest=saved.serverWait.find(x=>x.site==='docple');
+  equal([latest.status,latest.operation,latest.active],[429,'session_refresh',true]);
+  equal(/synthetic-private-bootstrap|private-query-fixture|123-ab12cd34/.test(JSON.stringify(saved)),false);
+  const count=requests.length;
+  equal((await call(action)).status,'site_wait');
+  equal((await call("openLogin('docple')")).reason,'site_wait');
+  equal(requests.length,count);
+  const after=JSON.parse((await call('previewReport()')).text);
+  equal(after.docpleValidationTraffic,traffic);
+ }finally{
+  app.removeListener('session-created',install);
+  CredentialVault.prototype.available=available;
+  if(profile){webRequests.onHeadersReceived=original;await profile.protocol.unhandle('https');}
+ }
+}
+
 app.on('window-all-closed',()=>{});
 async function run(){
  try{

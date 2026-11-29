@@ -44,6 +44,7 @@ preview.12의 예약 검증은 [PC 검증 방법](ENTRY_VALIDATION.md)을 따른
 | `currentState.serverWait` | 사이트 제한 상태·시각, 고정 요청 분류, 수동 창·작업 창·읽기 API 구분과 HTTP 메서드. 요청 주소·헤더·본문은 제외 |
 | `currentState.docpleManualAuthResponses` | 닥플 수동 창의 통합회원 로그인과 세션 갱신 각각에 대해 현재 실행에서 관측한 최근 HTTP 상태와 시각. 2xx 응답만으로 로그인 성공을 기록하지 않음 |
 | `currentState.docpleValidationPageViewsOmitted` | 현재 실행에서 닥플 계정 저장용 임시 로그인 창의 방문 기록 요청을 보내지 않은 횟수. 인증 시도 횟수와 별개 |
+| `currentState.docpleValidationTraffic` | 이번 실행에서 마지막으로 연 닥플 계정 저장용 창. 첫 429의 응답 시각·메서드·호스트 구분·작업·당시 검증 단계·Retry-After 헤더 유무와 방문 기록 생략 수를 표시한다. 개발자판에는 최근 응답 최대 12개가 포함된다. |
 | `status`, `events` | 기록 동의 기간, 수집/창/제어 단계, 고정 사이트 코드·시각·수치 |
 | `currentState.collection`, `sites`, `pendingQueries` | 선택 날짜·진행·판독 개수·종료 범위·대기열 |
 | `currentState.siteSessions`, `browserEvents` | 로그인 관찰과 세션 보관 요청, 차단·로드 실패. 세션 저장 요청은 로그인 성공과 다름 |
@@ -55,6 +56,15 @@ preview.12의 예약 검증은 [PC 검증 방법](ENTRY_VALIDATION.md)을 따른
 원시 URL·HTML·콘솔 원문·네트워크 요청 본문·비밀번호·정답·쿠키·토큰을 수집하지 않는다. OS sandbox 상태, 실제 계정 인증 성공, 포인트 적립을 관찰 없이 추정하지 않는다.
 
 v8부터 검토한 닥터빌·디톡스 인증 경로의 실제 요청/응답 개수, HTTP 상태, 콘솔 오류 개수와 입력 형식 안내 여부도 고정 수치·boolean으로 내보낸다. credentialNetworkEnabled가 false이면 요청 개수0을 미전송 증거로 해석하지 않는다. HTTP200이나 버튼 클릭을 인증 성공으로 바꾸지 않는다. 본문·헤더·쿠키·토큰·콘솔 원문은 수집하지 않는다.
+
+## 닥플 계정 저장 429
+
+대기 만료 후 계정 저장을 한 번 시도하고, 제한이 표시되면 앱을 종료하기 전에 **오류보고 저장**을 누른다. 파일 전체를 공유하기 어려우면 `docpleValidationTraffic`과 닥플의 `serverWait`만으로도 첫 응답과 적용된 대기 기한을 대조할 수 있다. 세션 이용만 필요한 사용자는 계정 화면의 직접 로그인 또는 열린 닥플 창을 이용할 수 있다.
+
+- `first429`는 해당 검증 창에서 캐시를 제외하고 처음 관측한 대상 문서·XHR·Fetch의 429 응답이다. `phase`는 응답 시점의 작업 단계이며, 실제 로그인 제출 여부는 `credentials.results`의 `attempted`와 `submitted`에서 확인한다. `completedResponses`는 대상 응답 헤더를 관측한 횟수다.
+- 알려진 요청은 로그인·세션 갱신·방문 기록·강의 목록·출석 달력 등으로 구분한다. 분류 사전의 단어와 자리 표시자로 경로 형태를 표현할 수 있으면 `routeCode`가 나온다. 여러 경로가 같은 형태를 가질 수 있다. 공개 클라이언트 코드에서 찾은 후보는 소스의 `describeDocpleRequest`로 오프라인 대조할 수 있다.
+- 개발자 진단을 켠 상태에서 검증을 시작하면 `initiatorCandidates`에 공식 정적 스크립트에서 관측한 POST 호출 위치가 최대 6개 남을 수 있다. `firstConfirmedInitiator`는 Chromium이 같은 요청 ID의 429까지 관측한 첫 호출 위치다. 동시에 전송된 요청이 있으면 `first429`와 다른 요청일 수 있다. 응답 취소 또는 스크립트 위치 미제공 시 이 필드는 생략된다. 공개 빌드의 스크립트 origin과 경로를 이은 문자열의 SHA-256 앞 16자리와 0부터 세는 줄·열을 대조한다.
+- 후보 목록이나 HTTP 상태만으로 서버 내부의 제한 기준 또는 비밀번호 유효성을 판정할 수 없다. 진단은 현재 프로세스 메모리에 보관하며 전체 주소·쿼리·계정 값·쿠키·본문은 보고서에 넣지 않는다.
 
 ## 보관과 실패 처리
 

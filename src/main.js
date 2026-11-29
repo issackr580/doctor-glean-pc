@@ -3,6 +3,7 @@ import {bindPowerEvents} from './power-events.js';
 import {guardSession} from './hidden-resources.js';
 import {dailyTicket} from './task-ticket.js';
 import {docpleTodayReceipt} from './docple-receipt.js';
+import {describeDocpleRequest} from './docple-request-diagnostics.js';
 import {DataAccess} from './data-access.js';
 import {SiteWait,workerWait,observeSiteResponse} from './site-wait.js';
 import {updateBrowserPage} from './update-policy.js';
@@ -73,7 +74,7 @@ const networkSessions=new Set(),registeredSessions=new WeakSet();
 function* liveNetworkSessions(){
  for(const ref of networkSessions){const profile=ref.deref();if(profile)yield profile;else networkSessions.delete(ref);}
 }
-const configureNetwork=(profile,id,{omitDocplePageView=false}={})=>{
+const configureNetwork=(profile,id,{omitDocplePageView=false,validationTrace,signal}={})=>{
  if(!registeredSessions.has(profile)){registeredSessions.add(profile);networkSessions.add(new WeakRef(profile));}
  guardSession(profile,{
   allowed:request=>{
@@ -89,6 +90,7 @@ const configureNetwork=(profile,id,{omitDocplePageView=false}={})=>{
     const contents=webContents.fromId(request.webContentsId);
     if(contents?.session===profile&&allowedCredentialPage('docple',contents.getURL())&&
       (!request.frame||request.frame===contents.mainFrame)){
+     if(validationTrace&&!signal.aborted&&!validationTrace.closedAt)validationTrace.omittedPageViews++;
      docpleValidationPageViewsOmitted=Math.min(10000,docpleValidationPageViewsOmitted+1);
      return false;
     }
@@ -96,6 +98,9 @@ const configureNetwork=(profile,id,{omitDocplePageView=false}={})=>{
    return true;
   },
   response:(details,worker)=>{
+   if(validationTrace&&!signal.aborted&&!validationTrace.closedAt&&details.webContentsId>0&&!details.fromCache){
+    observeDocpleValidationResponse(validationTrace,details);
+   }
    const site=requestSite(details.url)??id;
    if(!site||!siteWait||!(details.webContentsId>0)||worker&&site===id||details.fromCache)return;
    const {statusCode:status}=details;
@@ -123,6 +128,24 @@ const manualOwners=new Map();
 const siteSessions=new Map(),navigationVersions=new WeakMap(),loadRequests=new WeakMap(),closingWindows=new WeakSet(),flushingSessions=new Map();
 const docpleManualAuthResponses=new Map();
 let docpleValidationPageViewsOmitted=0;
+let docpleValidationTraffic=null;
+function observeDocpleValidationResponse(trace,details){
+ const status=details.statusCode;
+ if(!Number.isInteger(status)||status<100||status>599)return;
+ const description=describeDocpleRequest(details.url,details.method,details.resourceType);
+ if(!description)return;
+ const method=['GET','POST','HEAD','OPTIONS'].includes(details.method)?details.method:'other';
+ const row={...description,method,status,at:Date.now(),phase:trace.phase};
+ trace.completedResponses=Math.min(10000,trace.completedResponses+1);
+ if(status===429&&!trace.first429){
+  const retryAfterPresent=Object.keys(details.responseHeaders??{}).some(key=>key.toLowerCase()==='retry-after');
+  trace.first429={...row,retryAfterPresent};
+ }
+ if(EDITION.developer){
+  trace.lastResponses.push(row);
+  if(trace.lastResponses.length>12)trace.lastResponses.shift();
+ }
+}
 const sessionState=id=>siteSessions.get(id)??{load:'not_opened',login:'not_confirmed',save:'not_requested',route:'other',checkedAt:0,lastError:''};
 const runtimeFaults=new RuntimeFaults({onFault:fault=>{
  try{developerTools?.event({area:'process',phase:'fault',site:'',...fault,appVersion:VERSION,sourceCommit:BUILD_INFO.sourceCommit});}catch{}
@@ -148,7 +171,7 @@ const buildState=()=>({
   collection:collector.snapshot(),results:catalog.view(validQueryDate(viewDate)?viewDate:kstDate()).results,
   doctorvilleApplications:doctorvilleApplicationOffers().map(({id,date,time,title})=>({id,date,time,title})),
   doctorvilleApplicationsCheckedAt:doctorvilleOffersOwner===doctorvilleCatalogOwner()?doctorvilleApplicationsCheckedAt:0,
-  pendingQueries:catalogQueue?.snapshot()??[],
+  pendingQueries:catalogQueue?.snapshot()??[],docpleValidationLimit:docpleValidationTraffic?.first429??null,
   siteWaitUntrusted:!!siteWait&&!siteWait.clockTrusted(Date.now()),dataAccess:dataAccess.snapshot(),usage:resourceUse(),options:pcOptions?.snapshot(),credentials:credentials?.snapshot(),update:updater?.snapshot(),
   medigateCounterPage:medigateCountPages?.get(kstDate().slice(0,7)),automationAvailable:true,automation:automation?.snapshot(),registration:registrationState(),dailyTasks:DAILY_TASKS.map(({key,label,site})=>({key,label,site})),
 });
@@ -166,7 +189,7 @@ function diagnosticSnapshot(){
    return active||wait.at>=dayStart&&wait.at<=now?[{site:id,status:wait.status,manual:wait.manual,until:wait.until,observedAt:wait.at,source:wait.source??'unknown',context:wait.context,method:wait.method,operation:wait.operation,active}]:[];
   }),
   docpleManualAuthResponses:[...docpleManualAuthResponses.values()],
-  docpleValidationPageViewsOmitted,
+  docpleValidationPageViewsOmitted,docpleValidationTraffic,
   recentActivity:recentDiagnostics(now,{catalog,workflows:automation.store,survey:automation.survey}),
   siteSessions:SITES.map(({id})=>({site:id,open:[...manualOwners.values()].includes(id),...effectiveSession(id)})),credentials:credentials?.snapshot(),registration:registration?.store.snapshot(),browserEvents:[...browserEvents],developerDiagnostics:developerTools?.status(),
   attempts:Object.values(snapshot.jobs).map(({site,kind,date,slot,state,updatedAt})=>({site,kind,date,slot,state,updatedAt}))};
@@ -444,10 +467,14 @@ function hardenSiteWindow(window,id){
 function openSite(id,login=false,{surveyKey,url:targetUrl}={}){
   dataAccess.require();if(siteWait.status(id)?.until>Date.now())throw Error('site_wait');
   const site=siteById(id);if(!site)throw Error('invalid_site');
+  const existing=siteWindows.get(id);
+  if(id==='docple'&&!login&&!targetUrl&&existing&&!existing.isDestroyed()){
+    if(existing.isMinimized())existing.restore();
+    existing.show();existing.focus();return;
+  }
   if(collector.snapshot().running&&collector.snapshot().site===id)collector.cancel();
   automation?.manualOpened(id);
   credentials?.cancel(id);registration?.cancel(id);
-  const existing=siteWindows.get(id);
   if(existing&&!existing.isDestroyed()){
     if(existing.isMinimized())existing.restore();existing.show();existing.focus();
     if(targetUrl){if(surveyKey)manualSurveyKeys.set(existing,surveyKey);else manualSurveyKeys.delete(existing);navigateSite(existing,id,targetUrl);}
@@ -687,9 +714,44 @@ else{
        siteAvailable:id=>siteWait.allowed(id),automaticAllowed:id=>dataAccess.allowed()&&(!id||siteWait.allowed(id))&&!state.snapshot().paused&&!updater.guarded,isManualOpen:id=>[...manualOwners.values()].includes(id),
        createPage:async(id,signal,{validation,partition}={})=>{
         dataAccess.require();const prefs=validation?{...remotePreferences(id,EDITION.id),partition}:prepareSession(id);
-        if(validation){const profile=session.fromPartition(partition);configureNetwork(profile,id,{omitDocplePageView:id==='docple'});profile.setPermissionRequestHandler((_c,_p,callback)=>callback(false));profile.setPermissionCheckHandler(()=>false);profile.on('will-download',event=>event.preventDefault());}
-        const page=new AutomationPage(id,signal,{...prefs,disableDialogs:true},{traffic:workerTraffic(id,signal)});
-        if(validation){const close=page.close.bind(page),profile=session.fromPartition(partition);let cleaned=false;page.close=()=>{close();if(!cleaned){cleaned=true;profile.clearStorageData().catch(()=>{});profile.clearCache().catch(()=>{});}};}
+        const traffic=workerTraffic(id,signal);
+        let validationTrace=null,validationProfile;
+        if(validation){
+         validationProfile=session.fromPartition(partition);
+         if(id==='docple'){
+          validationTrace={startedAt:Date.now(),closedAt:0,phase:'opening',completedResponses:0,
+           omittedPageViews:0,first429:null,...(EDITION.developer?{lastResponses:[]}:{})};
+          docpleValidationTraffic=validationTrace;
+         }
+         configureNetwork(validationProfile,id,{omitDocplePageView:id==='docple',validationTrace,signal});
+         validationProfile.setPermissionRequestHandler((_c,_p,callback)=>callback(false));
+         validationProfile.setPermissionCheckHandler(()=>false);
+         validationProfile.on('will-download',event=>event.preventDefault());
+        }
+        const onDocple429Initiator=validationTrace&&EDITION.developer&&developerTools?.status()?.enabled?event=>{
+         if(signal.aborted||validationTrace.closedAt||!developerTools.status().enabled)return;
+         if(event.kind==='response_429'){
+          validationTrace.firstConfirmedInitiator??=event;
+         }else{
+          const candidates=validationTrace.initiatorCandidates??=[];
+          candidates.push(event);
+          if(candidates.length>6)candidates.shift();
+         }
+        }:undefined;
+        const page=new AutomationPage(id,signal,{...prefs,disableDialogs:true},{traffic,onDocple429Initiator});
+        if(validationTrace)page.setValidationPhase=phase=>{validationTrace.phase=phase;};
+        if(validationProfile){
+         const close=page.close.bind(page);
+         let cleaned=false;
+         page.close=()=>{
+          if(validationTrace&&!validationTrace.closedAt)validationTrace.closedAt=Date.now();
+          close();
+          if(cleaned)return;
+          cleaned=true;
+          validationProfile.clearStorageData().catch(()=>{});
+          validationProfile.clearCache().catch(()=>{});
+         };
+        }
         return page;
        },onChange:()=>{notify();if(!credentials?.busy)queueMicrotask(()=>{catalogQueue?.pump();automation?.tick();});}});
       const nativeCatalog=new NativeCatalogRead({gate:siteWait,sessionOwner:id=>session.fromPartition(prepareSession(id).partition),accountEpoch:id=>credentials.vault.epoch(id),profileEpoch:id=>profileEpochs.get(id)??0});
