@@ -4,8 +4,9 @@ import {guardSession} from './hidden-resources.js';
 import {dailyTicket} from './task-ticket.js';
 import {docpleTodayReceipt} from './docple-receipt.js';
 import {describeDocpleRequest} from './docple-request-diagnostics.js';
+import {isDocpleMonitoringUrl,isDocpleMonitoringRequest} from './docple-monitoring-quota.js';
 import {DataAccess} from './data-access.js';
-import {SiteWait,workerWait,observeSiteResponse} from './site-wait.js';
+import {SiteWait,workerWait,observeSiteResponse,docple429Scope} from './site-wait.js';
 import {updateBrowserPage} from './update-policy.js';
 import {NativeCatalogRead} from './native-catalog.js';
 import {configureUsage,changeUsage,flushUsage,resourceUse,trackPage} from './resource-use.js';
@@ -80,12 +81,14 @@ const configureNetwork=(profile,id,{omitDocplePageView=false,validationTrace,sig
   allowed:request=>{
    if(!dataAccess.allowed())return false;
    if(!siteWait)return true;
-   const allowed=[id,requestSite(request.url)].every(site=>{
+   const destinationSite=requestSite(request.url);
+   const allowed=[id,destinationSite].every(site=>{
     if(!site||siteWait.allowed(site))return true;
     const hold=siteWait.status(site);
     return hold?.manual===true&&siteWait.clockTrusted(Date.now())&&Date.now()>=hold.until&&[...manualOwners].some(([w,owner])=>owner===site&&!w.isDestroyed()&&w.webContents.id===request.webContentsId);
    });
    if(!allowed)return false;
+   if(destinationSite==='docple'&&isDocpleMonitoringUrl(request.url)&&!siteWait.monitoringAllowed())return false;
    if(omitDocplePageView&&request.webContentsId>0&&docplePageViewRequest(request.url,request.method)&&['xhr','fetch'].includes(request.resourceType)){
     const contents=webContents.fromId(request.webContentsId);
     if(contents?.session===profile&&allowedCredentialPage('docple',contents.getURL())&&
@@ -102,7 +105,8 @@ const configureNetwork=(profile,id,{omitDocplePageView=false,validationTrace,sig
     observeDocpleValidationResponse(validationTrace,details);
    }
    const site=requestSite(details.url)??id;
-   if(!site||!siteWait||!(details.webContentsId>0)||worker&&site===id||details.fromCache)return;
+   if(!site||!siteWait||worker&&site===id||details.fromCache)return;
+   if(!(details.webContentsId>0)&&!(site==='docple'&&details.statusCode===429&&isDocpleMonitoringUrl(details.url)))return;
    const {statusCode:status}=details;
    const limited=[403,429,503].includes(status),operation=site==='docple'&&docpleAuthOperation(details.url,details.method);
    if(!limited&&!operation)return;
@@ -137,9 +141,17 @@ function observeDocpleValidationResponse(trace,details){
  const method=['GET','POST','HEAD','OPTIONS'].includes(details.method)?details.method:'other';
  const row={...description,method,status,at:Date.now(),phase:trace.phase};
  trace.completedResponses=Math.min(10000,trace.completedResponses+1);
- if(status===429&&!trace.first429){
-  const retryAfterPresent=Object.keys(details.responseHeaders??{}).some(key=>key.toLowerCase()==='retry-after');
-  trace.first429={...row,retryAfterPresent};
+ if(status===429){
+  row.scope=docple429Scope(details,row.at);
+  const headerNames=Object.keys(details.responseHeaders??{}).map(key=>key.toLowerCase());
+  if(description.operation==='monitoring'){
+   row.monitoringTransportMatched=isDocpleMonitoringRequest(details);
+   row.sentryQuotaHeaderPresent=headerNames.includes('x-sentry-rate-limits');
+  }
+  const retryAfterPresent=headerNames.includes('retry-after');
+  const limit={...row,retryAfterPresent};
+  trace.first429??=limit;
+  if(row.scope==='site')trace.firstSite429??=limit;
  }
  if(EDITION.developer){
   trace.lastResponses.push(row);
@@ -171,7 +183,7 @@ const buildState=()=>({
   collection:collector.snapshot(),results:catalog.view(validQueryDate(viewDate)?viewDate:kstDate()).results,
   doctorvilleApplications:doctorvilleApplicationOffers().map(({id,date,time,title})=>({id,date,time,title})),
   doctorvilleApplicationsCheckedAt:doctorvilleOffersOwner===doctorvilleCatalogOwner()?doctorvilleApplicationsCheckedAt:0,
-  pendingQueries:catalogQueue?.snapshot()??[],docpleValidationLimit:docpleValidationTraffic?.first429??null,
+  pendingQueries:catalogQueue?.snapshot()??[],docpleValidationLimit:docpleValidationTraffic?.firstSite429??null,
   siteWaitUntrusted:!!siteWait&&!siteWait.clockTrusted(Date.now()),dataAccess:dataAccess.snapshot(),usage:resourceUse(),options:pcOptions?.snapshot(),credentials:credentials?.snapshot(),update:updater?.snapshot(),
   medigateCounterPage:medigateCountPages?.get(kstDate().slice(0,7)),automationAvailable:true,automation:automation?.snapshot(),registration:registrationState(),dailyTasks:DAILY_TASKS.map(({key,label,site})=>({key,label,site})),
 });
@@ -188,6 +200,7 @@ function diagnosticSnapshot(){
    const active=wait.manual||wait.until>now;
    return active||wait.at>=dayStart&&wait.at<=now?[{site:id,status:wait.status,manual:wait.manual,until:wait.until,observedAt:wait.at,source:wait.source??'unknown',context:wait.context,method:wait.method,operation:wait.operation,active}]:[];
   }),
+  docpleMonitoringWait:siteWait?.monitoringStatus()??null,
   docpleManualAuthResponses:[...docpleManualAuthResponses.values()],
   docpleValidationPageViewsOmitted,docpleValidationTraffic,
   recentActivity:recentDiagnostics(now,{catalog,workflows:automation.store,survey:automation.survey}),

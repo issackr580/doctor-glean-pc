@@ -33,6 +33,7 @@ export function describeDocpleRequest(raw,method,resourceType){
   if(resourceType==='mainFrame'){
     return {host,operation:host==='main'&&path==='/auth/login'?'login_document':'other_document'};
   }
+  if(host==='main'&&path==='/monitoring')return {host,operation:'monitoring'};
   if(!path.startsWith('/api/'))return {host,operation:'other_request'};
 
   const pathOnly=url.origin+path;

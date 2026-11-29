@@ -59,6 +59,9 @@ v8부터 검토한 닥터빌·디톡스 인증 경로의 실제 요청/응답 �
 
 ## 닥플 계정 저장 429
 
+preview.50에서 `docpleValidationTraffic.first429.scope`가 `monitoring`이면 공식 오류·성능 보고 경로에만 대기를 적용할 형식을 확인한 것이다. `docpleMonitoringWait.until`은 이 경로의 영속 기한이다. `scope: site`는 사이트 전체 대기 대상으로 판독했음을, `unconfirmed`는 관측만 했음을 나타낸다. 실제 사이트 대기는 `serverWait`에서 확인한다. 모니터링 429의 `monitoringTransportMatched`와 `sentryQuotaHeaderPresent`는 공식 전송 형식과 전용 헤더의 존재 여부를 표시한다. 두 대기가 동시에 있을 수 있다. `firstSite429`는 해당 검증 창에서 관측한 첫 사이트 전체 제한 응답이다. 계정 저장 결과는 닥플의 `credentials.results`에서 확인한다.
+
+
 대기 만료 후 계정 저장을 한 번 시도하고, 제한이 표시되면 앱을 종료하기 전에 **오류보고 저장**을 누른다. 파일 전체를 공유하기 어려우면 `docpleValidationTraffic`과 닥플의 `serverWait`만으로도 첫 응답과 적용된 대기 기한을 대조할 수 있다. 세션 이용만 필요한 사용자는 계정 화면의 직접 로그인 또는 열린 닥플 창을 이용할 수 있다.
 
 - `first429`는 해당 검증 창에서 캐시를 제외하고 처음 관측한 대상 문서·XHR·Fetch의 429 응답이다. `phase`는 응답 시점의 작업 단계이며, 실제 로그인 제출 여부는 `credentials.results`의 `attempted`와 `submitted`에서 확인한다. `completedResponses`는 대상 응답 헤더를 관측한 횟수다.
