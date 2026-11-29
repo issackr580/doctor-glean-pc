@@ -1,6 +1,6 @@
 # PC판 Codex 작업 시작
 
-현재 공개 배포용과 협업자용 Draft는 **0.1.0-preview.51**입니다. 실행 소스는 `1421d07bf8413588a4c66965781712629293ac05`입니다. [배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.51) · [개발자용 Draft](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-e8483c896f172a324003) · [검증 및 게시 기록](releases/0.1.0-preview.51.md)
+현재 공개 배포용과 협업자용 Draft는 **0.1.0-preview.52**입니다. 실행 소스는 `040ac13bcc307b4a2887ad8c750402392e90fdbf`입니다. [배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.52) · [개발자용 Draft](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-f21137ba06f2fa84b417) · [검증 및 게시 기록](releases/0.1.0-preview.52.md)
 
 이 작업은 의사 이삭 줍기 **Windows PC판만** 다룬다. 모바일판은 별도 Codex 작업이다. 사용자 지시가 이 문서보다 우선한다.
 
