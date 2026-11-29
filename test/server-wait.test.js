@@ -63,3 +63,52 @@ test('response scope, revision, stale worker, defaults, restart and storage unce
  const broken=new SiteWait(file,{now:()=>now,write(){throw Error('disk_full');}});broken.observe('docple',{...details,status:429});assert.equal(broken.allowed('docple'),false);assert.equal(new SiteWait(file).allowed('docple'),false);
  writeFileSync(join(path,'corrupt'),'{');assert.equal(new SiteWait(join(path,'corrupt')).allowed('docple'),false);
 });
+
+test('Docple monitoring quota survives restart and coexists with site waits and worker revisions',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'pc-docple-quota-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const file=join(dir,'wait.json'),start=1800000000000;
+ let now=start;
+ const options={now:()=>now};
+ const gate=new SiteWait(file,options);
+ const first=workerWait(gate,'docple',new AbortController().signal,()=>0);
+ const second=workerWait(gate,'docple',new AbortController().signal,()=>0);
+ const quota={url:'https://docple-plus.com/monitoring?o=1&p=2',method:'POST',resourceType:'xhr',statusCode:429,
+  responseHeaders:{'X-Sentry-Rate-Limits':['120:error:organization:quota_exceeded'],'Retry-After':['60']}};
+ first.response(quota);
+ assert.equal(first.allowed(),true);assert.equal(second.allowed(),true);
+ assert.equal(gate.monitoringAllowed(),false);assert.equal(gate.status('docple'),null);
+ now+=5000;
+ second.response({...quota,responseHeaders:{'X-Sentry-Rate-Limits':['20:error:organization']}});
+ assert.equal(gate.monitoringStatus().until,start+120000);
+ const restart=new SiteWait(file,options);
+ assert.equal(restart.allowed('docple'),true);assert.equal(restart.monitoringAllowed(),false);
+ const auth={...quota,url:'https://docple-plus.com/api/season2/auth/login'};
+ assert.equal(observeSiteResponse(restart,'docple',auth,'manual_browser'),true);
+ assert.equal(restart.status('docple').operation,'login');
+ assert.equal(observeSiteResponse(restart,'docple',quota,'manual_browser'),false);
+ const afterBoth=new SiteWait(file,options);
+ assert.equal(afterBoth.allowed('docple'),false);assert.equal(afterBoth.allowed('hmp'),true);
+ now+=60000;
+ assert.equal(afterBoth.allowed('docple'),true);assert.equal(afterBoth.monitoringAllowed(),false);
+ now=start+125000;assert.equal(afterBoth.monitoringAllowed(),true);
+});
+
+test('ambiguous Docple tunnel 429 is site-wide, and a failed quota write stops work across restart',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'pc-docple-wait-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const now=1800000000000,options={now:()=>now};
+ const file=join(dir,'wait.json');
+ const reply={url:'https://docple-plus.com/monitoring?o=1&p=2',method:'POST',resourceType:'xhr',statusCode:429};
+ const gate=new SiteWait(file,options);
+ const active=workerWait(gate,'docple',new AbortController().signal,()=>0);
+ active.response(reply);assert.equal(active.allowed(),false);
+ assert.equal(new SiteWait(file,options).status('docple').until,now+300000);
+ const other=join(dir,'uncertain.json');
+ const broken=new SiteWait(other,{...options,write(){throw Error('disk_full');}});
+ const worker=workerWait(broken,'docple',new AbortController().signal,()=>0);
+ worker.response({...reply,responseHeaders:{'X-Sentry-Rate-Limits':['30:error:project']}});
+ assert.equal(worker.allowed(),false);assert.equal(broken.monitoringAllowed(),false);
+ assert.equal(new SiteWait(other,options).allowed('docple'),false);
+ const corrupt=join(dir,'corrupt.json');
+ writeFileSync(corrupt,JSON.stringify({version:1,observedAt:now,sites:{},docpleMonitoring:{at:now,until:now-1}}));
+ assert.equal(new SiteWait(corrupt,options).allowed('docple'),false);
+});

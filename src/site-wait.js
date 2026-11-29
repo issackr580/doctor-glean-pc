@@ -6,6 +6,7 @@ import {atomicJson,readJson} from './atomic-json.js';
 import {siteById,allowedNavigation} from './security.js';
 import {doctorvilleSurveyId} from './survey-policy.js';
 import {docpleAuthOperation,docplePageViewRequest} from './credential-policy.js';
+import {isDocpleMonitoringUrl,docpleMonitoringQuota,docpleMonitoringFallbackUntil} from './docple-monitoring-quota.js';
 
 const integer=n=>Number.isSafeInteger(n)&&n>=0;
 const max=Number.MAX_SAFE_INTEGER;
@@ -18,6 +19,8 @@ const responseContexts=new Set(['manual_browser','background_browser','native_re
 const requestMethods=new Set(['GET','POST','HEAD']);
 const docpleOperations=new Set(['login','session_refresh','page_view']);
 function valid(data){
+ const monitoring=data?.docpleMonitoring;
+ if(monitoring!==undefined&&(!integer(monitoring?.at)||!integer(monitoring.until)||monitoring.at>monitoring.until||monitoring.at>data.observedAt))return false;
  return data?.version===1&&integer(data.observedAt)&&data.sites&&typeof data.sites==='object'&&!Array.isArray(data.sites)&&Object.entries(data.sites).every(([id,row])=>
   siteById(id)&&row&&integer(row.at)&&integer(row.until)&&integer(row.revision)&&typeof row.manual==='boolean'&&row.at<=data.observedAt&&
   (row.source===undefined||responseSources.has(row.source))&&(row.context===undefined||responseContexts.has(row.context))&&(row.method===undefined||requestMethods.has(row.method))&&
@@ -49,8 +52,32 @@ export class SiteWait{
   const at=this.now();if(!this.clockTrusted(at))return false;
   this.high=at;const row=this.status(site);return !row||(!row.manual&&at>=row.until);
  }
+ monitoringStatus(){
+  const hold=this.data?.docpleMonitoring;
+  return hold?{observedAt:hold.at,until:hold.until,active:this.now()<hold.until}:null;
+ }
+ monitoringAllowed(){
+  const at=this.now();
+  return this.clockTrusted(at)&&at>=(this.data.docpleMonitoring?.until??0);
+ }
+ observeMonitoring(details,context){
+  const now=this.now(),at=Math.max(now,this.high);
+  // Apply a restriction received during a clock rollback from the last trusted instant.
+  if(!this.clockTrusted(now)&&(this.failed||!integer(now)))return true;
+  const quota=docpleMonitoringQuota(details,at);
+  if(quota){
+   const until=Math.max(this.data.docpleMonitoring?.until??0,quota.until);
+   // A scoped quota must not invalidate the worker's site-wide revision.
+   return !this.persist({...this.data,observedAt:at,docpleMonitoring:{at,until}});
+  }
+  const until=docpleMonitoringFallbackUntil(details,at);
+  const method=requestMethods.has(details.method)?details.method:undefined;
+  return this.observeAt('docple',429,undefined,at,{
+   source:'site_api',context:responseContexts.has(context)?context:undefined,method
+  },until);
+ }
  save(site,row){
-  return this.persist({version:1,observedAt:row.at,sites:{...this.data.sites,[site]:row}});
+  return this.persist({...this.data,observedAt:row.at,sites:{...this.data.sites,[site]:row}});
  }
  persist(next){
   try{atomicJson(this.marker,{pending:true});this.write(this.file,next);unlinkSync(this.marker);this.data=next;this.high=next.observedAt;}
@@ -73,10 +100,10 @@ export class SiteWait{
   }
   return this.observeAt(site,status,retryAfter,at,observation);
  }
- observeAt(site,status,retryAfter,at,observation){
+ observeAt(site,status,retryAfter,at,observation,until){
   const old=this.status(site);
   this.save(site,{at,revision:(old?.revision??0)+1,status,...observation,manual:status===403||old?.manual===true,
-   until:Math.max(old?.until??0,status===403?0:waitUntil(retryAfter,at,status===429?300000:60000))});return true;
+   until:Math.max(old?.until??0,until??(status===403?0:waitUntil(retryAfter,at,status===429?300000:60000)))});return true;
  }
  acknowledge(site,at,revision){
   const old=this.status(site),now=this.now();
@@ -100,8 +127,7 @@ export function workerWait(gate,site,signal,epoch){
  };
 }
 
-export function observeSiteResponse(gate,site,details,context){
- if(details.fromCache)return false;
+function responseObservation(site,details,context){
  const retry=Object.entries(details.responseHeaders??{}).find(([name])=>name.toLowerCase()==='retry-after')?.[1];
  const address=new URL(details.url),pathname=address.pathname;
  // A first-party data read may also carry an explicit Retry-After outside
@@ -109,5 +135,17 @@ export function observeSiteResponse(gate,site,details,context){
  const directedRead=['xhr','fetch'].includes(details.resourceType)&&[429,503].includes(details.statusCode)&&!!retry&&!/\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|woff2?|mp[34])$|\/(?:ad[s]?|advertising|analytics|static|assets)\//i.test(pathname);
  const docpleAuthLimited=site==='docple'&&details.statusCode===429&&docpleAuthOperation(address,details.method);
  const api=directedRead||docpleAuthLimited||site==='medigate'&&details.url.split('?')[0]===MEDIGATE_COUNTER_ORIGIN+MEDIGATE_COUNTER_PATH||site==='keymedi'&&details.url==='https://api.keymedi.com/api/drlounge/getMainInfo'||site==='docple'&&docpleApiSources.has(pathname)||site==='ckd'&&['/hcpapp/webinar/webinarCalAjax.do','/hcpapp/webinar/webinarCalDtlAjax.do'].includes(pathname);
- return gate.observe(site,{url:details.url,status:details.statusCode,retryAfter:Array.isArray(retry)?retry[0]:retry,resourceType:details.resourceType,api,context,method:details.method});
+ return {url:details.url,status:details.statusCode,retryAfter:Array.isArray(retry)?retry[0]:retry,resourceType:details.resourceType,api,context,method:details.method};
+}
+
+export function docple429Scope(details,at){
+ if(isDocpleMonitoringUrl(details.url))return docpleMonitoringQuota(details,at)?'monitoring':'site';
+ const observation=responseObservation('docple',details);
+ return observation.api||['mainFrame','subFrame'].includes(observation.resourceType)?'site':'unconfirmed';
+}
+
+export function observeSiteResponse(gate,site,details,context){
+ if(details.fromCache)return false;
+ if(site==='docple'&&details.statusCode===429&&isDocpleMonitoringUrl(details.url))return gate.observeMonitoring(details,context);
+ return gate.observe(site,responseObservation(site,details,context));
 }

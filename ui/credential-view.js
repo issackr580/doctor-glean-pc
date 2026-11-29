@@ -45,7 +45,8 @@ function display(){
  const limit=site.id==='docple'&&state.docpleValidationLimit;
  if(limit&&lastResult?.kind==='save'&&lastResult.status==='site_wait'&&limit.at>=todayStart){
   const phase={opening:'로그인 화면을 여는 중',probe:'로그인 양식을 확인하는 중',dispatch:'로그인 제출 처리 중',verify:'로그인 결과를 확인하는 중'}[limit.phase];
-  const operation={login:'로그인',session_refresh:'세션 갱신',page_view:'방문 기록',catalog:'강의 목록',attendance:'출석 달력',login_document:'로그인 문서'}[limit.operation]??'사이트 요청';
+  const operation={login:'로그인',session_refresh:'세션 갱신',page_view:'방문 기록',monitoring:'사이트 오류·성능 보고',catalog:'강의 목록',attendance:'출석 달력',login_document:'로그인 문서'}[limit.operation]??'사이트 요청';
+  if(limit.operation==='monitoring'&&limit.scope==='site')info.textContent+=(info.textContent?' ':'')+'오류·성능 보고 전용 제한인지 확인할 수 없어 닥플 전체에 대기를 적용했어요.';
   info.textContent+=(info.textContent?' ':'')+`최근 계정 검증에서 ${phase} ${operation} 응답이 429였습니다. 이 상태에서 「오류보고 저장」을 누르면 상세 기록을 확인할 수 있어요.`;
  }
  if(offerDirectLogin){

@@ -164,6 +164,8 @@ async function mainIpc(){
  const profile=session.fromPartition(pref.partition);
  await profile.protocol.handle('https',()=>{requests++;return html('<main>합성 목록</main>');});
  const docpleRequests=[];
+ const monitoringApi='/monitoring?o=123&p=456';
+ const monitoringQuota='60:error:organization:quota_exceeded';
  const loginApi='/api/season2/auth/login',sessionApi='/api/season2/auth/token/refresh',pageViewApi='/api/log/pageLogInsert';
  const docpleProfile=session.fromPartition(remotePreferences('docple',metadata.doctorGleanEdition).partition);
  const docpleWebRequests=docpleProfile.webRequest,installHeaders=docpleWebRequests.onHeadersReceived;
@@ -172,7 +174,7 @@ async function mainIpc(){
  await docpleProfile.protocol.handle('https',request=>{
   const {pathname}=new URL(request.url);
   docpleRequests.push(request.method+' '+pathname);
-  if(pathname===pageViewApi)return new Response('wait',{status:429,headers:{'Retry-After':'2'}});
+  if(pathname===pageViewApi||pathname==='/monitoring')return new Response('wait',{status:429,headers:{'Retry-After':'2'}});
   if(pathname===sessionApi)return new Response(null,{status:204});
   if(pathname===loginApi)return new Response('wait',{status:429,headers:{'Retry-After':'2'}});
   if(pathname==='/auth/login')return html('<form><input type="password"></form><div role="alert">로그인에 실패했습니다</div>');
@@ -240,10 +242,19 @@ async function mainIpc(){
    equal(savedReport.serverWait.find(row=>row.site==='docple').source,'login_document');
    // Custom protocol responses omit Chromium's header callback. Deliver the
    // fixture response through the callback installed on the app's actual session.
-   for(const [path,statusCode] of [[pageViewApi,429],[sessionApi,204],[loginApi,429]]){
+   for(const [path,statusCode] of [[monitoringApi,429],[pageViewApi,429],[sessionApi,204],[loginApi,429]]){
     await manual.webContents.executeJavaScript(`fetch(${JSON.stringify(path)},{method:'POST'}).then(()=>{}).catch(()=>{})`);
     docpleHeaders({url:'https://docple-plus.com'+path,method:'POST',resourceType:'xhr',statusCode,
      responseHeaders:statusCode===429?{'Retry-After':['2']}:undefined,webContentsId:manual.webContents.id},()=>{});
+    if(path===monitoringApi){
+     // A bare Retry-After from the same route is still a site-wide restriction.
+     const snapshot=JSON.parse((await call('previewReport()')).text);
+     const hold=snapshot.serverWait.find(row=>row.site==='docple');
+     equal([hold.status,hold.active],[429,true]);
+     equal(snapshot.docpleMonitoringWait??null,null);
+     equal(await call("finishLogin('docple')"),{ok:false,reason:'site_wait'});
+     await until(()=>Date.now()>=hold.until);
+    }
     if(path===pageViewApi){
      const event=JSON.parse((await call('previewReport()')).text).serverWait.find(row=>row.site==='docple');
      equal([event.operation,event.context,event.status],['page_view','manual_browser',429]);
@@ -253,7 +264,7 @@ async function mainIpc(){
    }
    equal(await call("finishLogin('docple')"),{ok:false,reason:'site_wait'});
    equal(manual.isDestroyed(),false);
-   equal(docpleRequests,['GET /auth/login','POST '+pageViewApi,'POST '+sessionApi,'POST '+loginApi]);
+   equal(docpleRequests,['GET /auth/login','POST /monitoring','POST '+pageViewApi,'POST '+sessionApi,'POST '+loginApi]);
    const loginReport=JSON.parse((await call('previewReport()')).text),waitReport=loginReport.serverWait.find(row=>row.site==='docple');
    equal([waitReport.context,waitReport.method,waitReport.source,waitReport.operation,waitReport.active],['manual_browser','POST','site_api','login',true]);
    equal(loginReport.docpleManualAuthResponses.map(({operation,status})=>[operation,status]),[['session_refresh',204],['login',429]]);
@@ -263,15 +274,26 @@ async function mainIpc(){
    equal(await call("finishLogin('docple')"),{ok:true,queryStarted:true});
    equal(manual.isDestroyed(),true);
    await until(()=>docpleRequests.includes('GET /webinar'));
-   equal(docpleRequests,['GET /auth/login','POST '+pageViewApi,'POST '+sessionApi,'POST '+loginApi,'GET /','GET /webinar']);
+   equal(docpleRequests,['GET /auth/login','POST /monitoring','POST '+pageViewApi,'POST '+sessionApi,'POST '+loginApi,'GET /','GET /webinar']);
   }finally{docpleWebRequests.onHeadersReceived=installHeaders;if(!manual.isDestroyed())manual.destroy();}
   const {CredentialManager}=await load('credential-manager'),proto=CredentialManager.prototype,{save,recover}=proto;
+  let admittedRefresh,admittedLogin,validationRequests;
   proto.save=async function(id){
+   let receiveHeaders;
+   app.prependOnceListener('session-created',fresh=>{
+    const web=fresh.webRequest,original=web.onHeadersReceived;
+    web.onHeadersReceived=function(listener){
+     receiveHeaders=listener;
+     web.onHeadersReceived=original;
+     return original.call(web,listener);
+    };
+   });
    const page=await this.createPage(id,new AbortController().signal,{validation:true,partition:'synthetic-docple-validation'});
    const requests=[];
    const validation=page.root.webContents.session;
    await validation.protocol.handle('https',request=>{
     const url=new URL(request.url);requests.push(request.method+' '+url.pathname);
+    if(url.pathname==='/monitoring')return new Response('quota',{status:429,headers:{'Retry-After':'60','X-Sentry-Rate-Limits':monitoringQuota}});
     if(url.pathname===pageViewApi)return new Response('wait',{status:429,headers:{'Retry-After':'2'}});
     if(url.pathname===loginApi||url.pathname===sessionApi)return new Response(null,{status:204});
     return html('<form><input type="password"></form>');
@@ -280,18 +302,44 @@ async function mainIpc(){
     await page.load('https://docple-plus.com/auth/login');
     const read=path=>page.root.webContents.executeJavaScript(`fetch(${JSON.stringify(path)},{method:'POST'}).then(r=>r.status).catch(()=>0)`);
     equal(await read(pageViewApi),0);
-    equal(await read(sessionApi),204);
-    equal(await read(loginApi),204);
-    equal(requests,['GET /auth/login','POST '+sessionApi,'POST '+loginApi]);
+    equal(await read(monitoringApi),429);
+    receiveHeaders({url:'https://docple-plus.com'+monitoringApi,method:'POST',resourceType:'xhr',statusCode:429,
+     responseHeaders:{'retry-after':['60'],'x-sentry-rate-limits':[monitoringQuota]},webContentsId:page.root.webContents.id},()=>{});
+    equal(await read(monitoringApi),0);
+    admittedRefresh=await read(sessionApi);
+    admittedLogin=await read(loginApi);
+    validationRequests=requests.slice();
+    if(!admittedLogin)return {status:'site_wait'};
     await page.load('https://docple-plus.com/offerwall/attendance');
     equal(await read(pageViewApi),429);
     return {status:'cancelled'};
    }finally{page.close();await validation.protocol.unhandle('https');}
   };
-  try{equal((await call("saveCredential('docple','synthetic','synthetic',false)")).status,'cancelled');}
+  let saveResult;
+  try{saveResult=await call("saveCredential('docple','synthetic','synthetic',false)");}
   finally{proto.save=save;}
+  equal([admittedRefresh,admittedLogin],[204,204],'refresh/login after a scoped monitoring quota');
+  equal(validationRequests,['GET /auth/login','POST /monitoring','POST '+sessionApi,'POST '+loginApi]);
+  equal(saveResult.status,'cancelled');
   const validationReport=JSON.parse((await call('previewReport()')).text);
   equal(validationReport.docpleValidationPageViewsOmitted,1);
+  const first=validationReport.docpleValidationTraffic.first429;
+  equal([first.scope,first.operation,first.status],['monitoring','monitoring',429]);
+  equal(validationReport.docpleMonitoringWait.active,true);
+  equal((await call('state()')).docpleValidationLimit,null);
+  equal(validationReport.serverWait.some(row=>row.site==='docple'&&row.active),false);
+  equal(/o=123|p=456|quota_exceeded/.test(JSON.stringify(validationReport)),false);
+  // The persistent manual partition shares the telemetry deadline with
+  // credential validation even when this window opens after the response.
+  equal((await call("openLogin('docple')")).ok,true);
+  const later=await until(()=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL()==='https://docple-plus.com/auth/login'));
+  try{
+   await until(()=>later.webContents.executeJavaScript("document.readyState==='complete'"));
+   const before=docpleRequests.length;
+   equal(await later.webContents.executeJavaScript(`fetch(${JSON.stringify(monitoringApi)},{method:'POST'}).then(r=>r.status).catch(()=>0)`),0);
+   equal(docpleRequests.length,before);
+  }finally{later.close();}
+  await until(()=>later.isDestroyed());
   let recoveries=0;
   // Substitute the successful save result because Linux does not have DPAPI.
   // The trusted app IPC still owns the post-save decision.
@@ -329,8 +377,23 @@ async function validationLimitReport(call){
   };
   // Both POSTs start before either receives a response. Custom HTTPS handlers
   // do not forward headers, so replay them on the actual session callback.
-  const waiting=new Map();
-  profile.protocol.handle('https',request=>{
+  let arrived=0,notifyBoth,headersDelivered;
+  const bothStarted=new Promise(resolve=>{notifyBoth=resolve;});
+  async function deliverHeaders(){
+   await bothStarted;
+   // Chromium delivers DevTools messages asynchronously. Wait for the
+   // diagnostic candidate from the real script before replaying headers.
+   await until(async()=>{
+    const snapshot=JSON.parse((await call('previewReport()')).text);
+    return snapshot.docpleValidationTraffic?.initiatorCandidates?.some(row=>row.operation==='other_api');
+   });
+   const contents=BrowserWindow.getAllWindows().find(w=>w.webContents.session===profile).webContents;
+   for(const target of [unknown,refresh]){
+    receiveHeaders({url:origin+target,method:'POST',resourceType:'xhr',webContentsId:contents.id,
+     statusCode:429,responseHeaders:{'Retry-After':['60']}},()=>{});
+   }
+  }
+  profile.protocol.handle('https',async request=>{
    const path=request.url.slice(origin.length);
    requests.push(request.method+' '+path);
    if(path==='/auth/login')return html('<main>합성 로그인 준비</main><script src="'+chunk+'"></script>');
@@ -341,16 +404,10 @@ async function validationLimitReport(call){
     return new Response(script,{headers:{'Content-Type':'text/javascript'}});
    }
    if(![unknown,refresh].includes(path))return html('<main>합성 화면</main>');
-   return new Promise(resolve=>{
-    waiting.set(path,resolve);
-    if(waiting.size!==2)return;
-    const contents=BrowserWindow.getAllWindows().find(w=>w.webContents.session===profile).webContents;
-    for(const target of [unknown,refresh]){
-     receiveHeaders({url:origin+target,method:'POST',resourceType:'xhr',webContentsId:contents.id,
-      statusCode:429,responseHeaders:{'Retry-After':['60']}},()=>{});
-     waiting.get(target)(new Response('wait',{status:429,headers:{'Retry-After':'60'}}));
-    }
-   });
+   if(++arrived===2)notifyBoth();
+   headersDelivered??=deliverHeaders();
+   await headersDelivered;
+   return new Response('wait',{status:429,headers:{'Retry-After':'60'}});
   });
  }
  // Linux has no Windows DPAPI. Enable entering validation only. No
@@ -368,6 +425,9 @@ async function validationLimitReport(call){
   equal(traffic.completedResponses>=2,true);
   const first=traffic.first429;
   equal([first.operation,first.status,first.method,first.retryAfterPresent],['other_api',429,'POST',true]);
+  equal(first.scope,'site');
+  equal(traffic.firstSite429,first);
+  equal((await call('state()')).docpleValidationLimit,first);
   equal(['opening','probe'].includes(first.phase),true);
   equal(first.at>=traffic.startedAt,true);
   equal(/^v1-[a-f0-9]{16}$/.test(first.routeCode),true);
