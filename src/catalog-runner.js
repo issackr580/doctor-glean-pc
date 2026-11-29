@@ -4,7 +4,7 @@ import {kstDate,kstInstant} from './schedule.js';
 import {DoctorvilleApplicationRefresh,doctorvilleApplicationPageSignature} from './doctorville-applications.js';
 
 const PROFILES=initialSettings().profiles;
-const REASONS=new Set(['redirect_limit','connection_context_changed','network_error','time_limit','cancelled','invalid_response','date_mismatch','navigation_changed','action_rejected','storage_error','suspended','entry_priority','site_wait']);
+const REASONS=new Set(['redirect_limit','connection_context_changed','network_error','time_limit','cancelled','invalid_response','date_mismatch','navigation_changed','action_rejected','storage_error','suspended','entry_priority','application_exit','site_wait']);
 const boundCatalog=(promise,signal,ms)=>boundedWork(promise,signal,ms,(code,error)=>{
  const safe=code==='network_error'&&REASONS.has(error?.code)?error.code:code;
  return Object.assign(Error(safe),{code:safe,...(['dns_error','offline','time_limit','certificate_error','load_failed','navigation_cancelled'].includes(error?.failure)?{failure:error.failure}:{})});
@@ -50,7 +50,7 @@ export class CatalogRunner{
    this.last={running:false,date:run.date,site:run.site,reason,completed:run.completed,total:run.ids.length};this.onChange(this.snapshot());
   }
  }
- async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],observedQuickSites=[],quickRecoveryCurrent=()=>true}={}){
+ async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],observedQuickSites=[],morningRecoverySites=[],quickRecoveryCurrent=()=>true}={}){
   const today=kstDate(this.now()),max=kstDate(kstInstant(today,'00:00')+7*86_400_000);
   kstInstant(date,'00:00');
   if(date<today||date>max||!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!Object.hasOwn(PROFILES,id))||new Set(ids).size!==ids.length)throw Error('invalid_catalog_request');
@@ -61,7 +61,7 @@ export class CatalogRunner{
    for(const id of run.ids){
     if(!this.#owns(run))return;
     if(kstDate(this.now())!==today){this.cancel('date_mismatch');return;}
-    if(this.now()>=run.deadline||this.elapsed()-run.began>=720_000){this.cancel('time_limit');return;}
+    if(this.now()>=run.deadline||this.elapsed()-run.began>=720_000){this.cancel(this.sleeping?'suspended':!this.online()?'connection_context_changed':'time_limit');return;}
     run.site=id;run.lastRead=null;run.partialRead=null;this.#publish(run);
     if(this.isManualOpen(id)){this.store.record(id,date,{status:'busy',reason:'manual_view_open',events:[]},this.now());run.completed++;continue;}
     const profile={...PROFILES[id],networkPatienceMs:45000},began=this.elapsed();let previous=null,recoveryAttempted=false,timedOut=false;
@@ -107,12 +107,13 @@ export class CatalogRunner{
       if(result?.done===true){this.store.record(id,date,result,this.now());return true;}
       return false;
      };
+     const readOnlyRecovery=morningRecoverySites.includes(id);
      const userInitiated=quickRecoverySites.includes(id);
      const checkQuickOwner=()=>{if(userInitiated&&!quickRecoveryCurrent(id))throw Object.assign(Error(),{code:'cancelled'});};
      await ready();checkQuickOwner();
      const resuming=userInitiated&&run.startedQuick.has(id);
      if(userInitiated)run.startedQuick.add(id);
-     const prepared=resuming?{recoveryHandled:true}:await boundCatalog(this.prepareCollection(id,siteController.signal,{userInitiated}),siteController.signal,remaining());
+     const prepared=readOnlyRecovery||resuming?{recoveryHandled:true}:await boundCatalog(this.prepareCollection(id,siteController.signal,{userInitiated}),siteController.signal,remaining());
      recoveryAttempted=prepared?.recoveryHandled===true;
      await ready();checkQuickOwner();
      if(await readNative()){run.completed++;this.#publish(run);continue;}
@@ -168,10 +169,14 @@ export class CatalogRunner{
         await ready();run.page=await this.createPage(profile,siteController.signal);
         await boundCatalog(run.page.open(),siteController.signal,remaining());previous=null;continue;
        }
-       this.store.record(id,date,reply,this.now());if(id==='doctorville')this.doctorvilleRefresh.invalidate();break;
+       this.store.record(id,date,{...reply,events:reply.events.length?reply.events:run.partialRead?.events??[]},this.now());if(id==='doctorville')this.doctorvilleRefresh.invalidate();break;
       }
       const after=run.page.checkpoint?.();
       checkpoint=reply.state&&!['loading','login','blocked'].includes(reply.status)&&before&&after&&before.url===after.url&&before.version===after.version&&owner===this.context(id)?{document:after,owner}:null;
+      if(['login','blocked'].includes(reply.status)&&!reply.events.length&&run.partialRead?.events.length){
+       this.store.record(id,date,{...reply,events:run.partialRead.events},this.now());
+       break;
+      }
       previous=reply.state??previous;run.lastRead=reply;if(reply.events.length)run.partialRead=reply;
       this.#publish(run,{observed:Math.min(reply.events.length,400)});
       if(reply.done===true){
@@ -195,9 +200,11 @@ export class CatalogRunner{
     }catch(error){
      if(!this.#owns(run))return;
      if(id==='doctorville')this.doctorvilleRefresh.invalidate();
-     const reason=timedOut?'time_limit':REASONS.has(error.code)?error.code:'network_error';
+     const timedOutReason=this.sleeping?'suspended':!this.online()?'network_error':'time_limit';
+     const reason=timedOut||error.code==='time_limit'?timedOutReason:REASONS.has(error.code)?error.code:'network_error';
+     const failure=reason==='network_error'&&!this.online()?'offline':error.failure;
      const partial=run.lastRead?.events?.length?run.lastRead:run.partialRead;
-     this.store.record(id,date,{...partial,status:'review',coverage:false,reason,events:partial?.events??[],diagnostics:{...(partial?.diagnostics??{}),failure:error.failure}},this.now());
+     this.store.record(id,date,{...partial,status:'review',coverage:false,reason,events:partial?.events??[],diagnostics:{...(partial?.diagnostics??{}),failure}},this.now());
     }finally{clearTimeout(siteTimer);run.controller.signal.removeEventListener('abort',abortSite);siteController.abort();try{run.page?.close();}catch{}run.page=null;}
     if(!this.#owns(run))return;
     run.completed++;this.#publish(run);

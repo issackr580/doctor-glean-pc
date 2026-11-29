@@ -18,7 +18,7 @@ export function cleanReceipt(raw,now=Date.now()){
  for(const key of ['slot','due','retryCount','reads','elapsedMs','navigations','candidateCards','titleMatches','scheduleMatches','matchedTargets','entryControls','attemptMask','sentMask','successMask','providerComplete','startedAt','opensAt','firstPageReadyAt','firstMissionReadAt','firstEligibleAt','firstClaimAt','lastClaimAt','finishedAt','alarmDelayMs','observedAt','missionTotal','missionMask'])if(number(raw?.[key]))out[key]=raw[key];
  const first=raw?.firstIssue;
  if(first&&number(first.at)&&number(first.until)&&typeof first.attempted==='boolean')out.firstIssue={at:first.at,until:first.until,attempted:first.attempted,reason:safeReason(first.reason)};
- for(const key of ['catalogRequestedAt','catalogStartedAt','catalogFinishedAt','waitUntil'])if(number(raw?.[key]))out[key]=raw[key];
+ for(const key of ['catalogRequestedAt','catalogStartedAt','catalogFinishedAt','catalogResumeAt','waitUntil'])if(number(raw?.[key]))out[key]=raw[key];
  const observed=raw?.providerObservation;
  if(observed?.status==='observed'&&number(observed.requestAt)&&number(observed.responseAt)&&observed.responseAt>=observed.requestAt){
   const filtered={status:'observed',requestAt:observed.requestAt,responseAt:observed.responseAt};
