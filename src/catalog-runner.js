@@ -120,12 +120,7 @@ export class CatalogRunner{
      await ready();run.page=await this.createPage(profile,siteController.signal);
      if(!this.#owns(run)){run.page?.close();return;}
      await ready();await boundCatalog(run.page.open(),siteController.signal,remaining());
-     if(prepared?.confirmCatalogSession){
-      const owner=this.context(id);
-      const confirmed=await boundCatalog(run.page.whodadocSessionAuthenticated(),siteController.signal,remaining());
-      await ready();checkQuickOwner();
-      if(confirmed&&this.context(id)===owner)prepared.confirmCatalogSession();
-     }
+     let confirmCatalogSession=prepared?.confirmCatalogSession;
      for(let step=0;step<240&&this.#owns(run);step++){
       if(kstDate(this.now())!==today)throw Object.assign(Error(),{code:'date_mismatch'});
       if(this.elapsed()-run.began>720_000||this.elapsed()-began>({keymedi:240_000,hmp:180_000}[id]??150_000))throw Object.assign(Error(),{code:'time_limit'});
@@ -137,6 +132,16 @@ export class CatalogRunner{
       if(!reply||typeof reply!=='object'||!Array.isArray(reply.events))throw Object.assign(Error(),{code:'invalid_response'});
       if(run.interrupted||this.sleeping||!this.online()){await ready();continue;}
       assertCurrent();checkQuickOwner();
+      // The reader can report 'loading' while discovering the webinar menu
+      // on a fully loaded home document. Check before its first navigation.
+      if(confirmCatalogSession&&(reply.status!=='loading'||run.page.checkpoint?.())){
+       if(!['blocked','login'].includes(reply.status)){
+        const confirmed=await boundCatalog(run.page.whodadocSessionAuthenticated(),siteController.signal,remaining());
+        await ready();checkQuickOwner();
+        if(confirmed&&this.context(id)===owner)confirmCatalogSession();
+       }
+       confirmCatalogSession=null;
+      }
       if(id==='doctorville'&&owner===this.context(id)){
        if(applicationOwner!==owner){applicationOwner=owner;applicationPages.clear();applicationSignatures.length=0;}
        const pageIndex=reply.state?.pages;

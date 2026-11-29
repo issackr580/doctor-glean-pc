@@ -234,6 +234,16 @@ async function run(){
   const catalog=electronCatalogPage(initialSettings().profiles.whodadoc,new AbortController().signal,{...remotePreferences('whodadoc'),partition});
   try{
    await catalog.open();
+   // The catalog loop already waits for its first settled read. Chromium can
+   // still be finishing the main-frame load when loadURL initially resolves.
+   const deadline=Date.now()+3000;
+   let row,documentReady;
+   do{
+    row=await catalog.read(kstDate(),row?.state);
+    documentReady=catalog.checkpoint();
+    if(!documentReady)await new Promise(resolve=>setTimeout(resolve,50));
+   }while(!documentReady&&Date.now()<deadline);
+   check('Whodadoc current catalog session '+scenario+' reads a settled document',!!documentReady);
    const before=[...requests];
    check('Whodadoc current catalog session '+scenario+' returns only authenticated member evidence',(await catalog.whodadocSessionAuthenticated())===expected);
    check('Whodadoc current catalog session '+scenario+' performs no network or navigation',before.length>0&&requests.length===before.length&&requests.every(item=>item.startsWith('GET ')));
