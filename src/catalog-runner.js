@@ -26,6 +26,12 @@ export class CatalogRunner{
  resume(){this.sleeping=false;}
  snapshot(){return structuredClone(this.last);}
  remainingSites(){return this.active?.ids.slice(this.active.completed)??[];}
+ quickResumeOptions(){
+  const run=this.active;
+  if(!run)return {};
+  const pending=run.ids.slice(run.completed).filter(id=>run.quickSites.has(id)&&run.quickRecoveryCurrent(id));
+  return {quickRecoverySites:pending,observedQuickSites:pending.filter(id=>run.startedQuick.has(id))};
+ }
  get fullDoctorvilleApplications(){return this.active?.fullDoctorvilleApplications===true;}
  #publish(run,extra={}){
   if(this.active!==run)return;
@@ -44,12 +50,12 @@ export class CatalogRunner{
    this.last={running:false,date:run.date,site:run.site,reason,completed:run.completed,total:run.ids.length};this.onChange(this.snapshot());
   }
  }
- async start(date,ids,{fullDoctorvilleApplications=false}={}){
+ async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],observedQuickSites=[],quickRecoveryCurrent=()=>true}={}){
   const today=kstDate(this.now()),max=kstDate(kstInstant(today,'00:00')+7*86_400_000);
   kstInstant(date,'00:00');
   if(date<today||date>max||!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!Object.hasOwn(PROFILES,id))||new Set(ids).size!==ids.length)throw Error('invalid_catalog_request');
   if(this.active)throw Error('collection_busy');
-  const run={date,ids:[...ids],fullDoctorvilleApplications,controller:new AbortController(),site:'',completed:0,page:null,lastRead:null,began:this.elapsed(),deadline:this.now()+720000};
+  const run={date,ids:[...ids],quickSites:new Set(quickRecoverySites),startedQuick:new Set(observedQuickSites),quickRecoveryCurrent,fullDoctorvilleApplications,controller:new AbortController(),site:'',completed:0,page:null,lastRead:null,began:this.elapsed(),deadline:this.now()+720000};
   this.active=run;this.#publish(run);
   try{
    for(const id of run.ids){
@@ -101,23 +107,36 @@ export class CatalogRunner{
       if(result?.done===true){this.store.record(id,date,result,this.now());return true;}
       return false;
      };
-     await ready();await boundCatalog(this.prepareCollection(id,siteController.signal),siteController.signal,remaining());
+     const userInitiated=quickRecoverySites.includes(id);
+     const checkQuickOwner=()=>{if(userInitiated&&!quickRecoveryCurrent(id))throw Object.assign(Error(),{code:'cancelled'});};
+     await ready();checkQuickOwner();
+     const resuming=userInitiated&&run.startedQuick.has(id);
+     if(userInitiated)run.startedQuick.add(id);
+     const prepared=resuming?{recoveryHandled:true}:await boundCatalog(this.prepareCollection(id,siteController.signal,{userInitiated}),siteController.signal,remaining());
+     recoveryAttempted=prepared?.recoveryHandled===true;
+     await ready();checkQuickOwner();
      if(await readNative()){run.completed++;this.#publish(run);continue;}
      if(remaining()<=0)throw Object.assign(Error(),{code:'time_limit'});
      await ready();run.page=await this.createPage(profile,siteController.signal);
      if(!this.#owns(run)){run.page?.close();return;}
      await ready();await boundCatalog(run.page.open(),siteController.signal,remaining());
+     if(prepared?.confirmCatalogSession){
+      const owner=this.context(id);
+      const confirmed=await boundCatalog(run.page.whodadocSessionAuthenticated(),siteController.signal,remaining());
+      await ready();checkQuickOwner();
+      if(confirmed&&this.context(id)===owner)prepared.confirmCatalogSession();
+     }
      for(let step=0;step<240&&this.#owns(run);step++){
       if(kstDate(this.now())!==today)throw Object.assign(Error(),{code:'date_mismatch'});
       if(this.elapsed()-run.began>720_000||this.elapsed()-began>({keymedi:240_000,hmp:180_000}[id]??150_000))throw Object.assign(Error(),{code:'time_limit'});
       if(this.isManualOpen(id))throw Object.assign(Error(),{code:'cancelled'});
-      await ready();const before=run.page.checkpoint?.(),owner=this.context(id);const reply=await run.page.read(date,previous);
+      await ready();checkQuickOwner();const before=run.page.checkpoint?.(),owner=this.context(id);const reply=await run.page.read(date,previous);
       if(!this.#owns(run))return;
       if(kstDate(this.now())!==today){this.cancel('date_mismatch');return;}
       if(this.elapsed()-run.began>720_000||this.elapsed()-began>({keymedi:240_000,hmp:180_000}[id]??150_000))throw Object.assign(Error(),{code:'time_limit'});
       if(!reply||typeof reply!=='object'||!Array.isArray(reply.events))throw Object.assign(Error(),{code:'invalid_response'});
       if(run.interrupted||this.sleeping||!this.online()){await ready();continue;}
-      assertCurrent();
+      assertCurrent();checkQuickOwner();
       if(id==='doctorville'&&owner===this.context(id)){
        if(applicationOwner!==owner){applicationOwner=owner;applicationPages.clear();applicationSignatures.length=0;}
        const pageIndex=reply.state?.pages;

@@ -101,3 +101,57 @@ test('a Docple calendar result from a replaced document never authenticates the 
  const page={version:1,closed:false,url:credentialSite('docple').entry,async call(){this.version++;return {status:'authenticated',evidence:{authEvidenceSource:'docple_server_calendar'}};}};
  assert.equal((await inspectDocpleSession(page)).status,'stale');
 });
+
+test('explicit CKD collection after a prior-day cancellation verifies a current session or consumes one fresh login',async t=>{
+ for(const alreadyLoggedIn of [true,false]){
+  const clock=setup(t),signal=new AbortController().signal;
+  let logged=alreadyLoggedIn,posts=0,logouts=0;
+  const manager=new CredentialManager({directory:clock.directory,applicationId:'synthetic.pc',protect:protector(),
+   automaticAllowed:()=>true,isManualOpen:()=>false,now:clock.now,createPage:async()=>({
+    url:'',version:0,async load(url){this.url=!logged&&url===credentialSite('ckd').entry?credentialSite('ckd').url:url;this.version++;},async call(_name,[input]){
+     if(input.mode==='ckd_logout'){logouts++;return {status:'manual'};}
+     if(input.mode==='fill'){
+      assert.equal(manager.dailyFuses.summary().ckd?.outcome,'started');
+      assert.equal(manager.attempts.data.sites.ckd.status,'submitted');
+      posts++;logged=true;this.url=credentialSite('ckd').entry;this.version++;return {status:'submitted',submitted:true};
+     }
+     return {status:logged?'authenticated':'ready',evidence:{observed:true,logoutShown:logged,passwordShown:!logged}};
+    },close(){}
+   })});
+  manager.runner.sleep=clock.sleep;
+  manager.vault.save('ckd',{id:'SYNTHETIC',password:'SYNTHETIC'},true,clock.now());
+  const yesterday=clock.now()-86400000;
+  manager.attempts.reserve('ckd',yesterday);manager.attempts.finish('ckd','cancelled',yesterday);
+  assert.equal(await manager.prepareCollection('ckd',signal),undefined);
+  const result=await manager.prepareCollection('ckd',signal,{userInitiated:true});
+  assert.equal(result.recoveryHandled,true);assert.equal(result.status,'authenticated');
+  assert.equal(logouts,0);assert.equal(posts,alreadyLoggedIn?0:1);
+  if(alreadyLoggedIn){
+   assert.equal(manager.dailyFuses.summary().ckd,null);assert.equal(result.authenticated,undefined);
+  }else{
+   assert.equal(result.authenticated,true);assert.equal(result.accountEpoch,manager.vault.epoch('ckd'));
+   assert.equal(manager.dailyFuses.summary().ckd.outcome,'authenticated');
+   await clock.sleep(61001);logged=false;
+   const again=await manager.prepareCollection('ckd',signal,{userInitiated:true});
+   assert.equal(again.recoveryHandled,true);assert.equal(again.status,'daily_limit');assert.equal(posts,1);
+  }
+ }
+});
+
+test('explicit CKD collection does not consume the daily lease for a previous unknown submission',async t=>{
+ const clock=setup(t);let posts=0;
+ const manager=new CredentialManager({directory:clock.directory,applicationId:'synthetic.pc',protect:protector(),
+  automaticAllowed:()=>true,isManualOpen:()=>false,now:clock.now,createPage:async()=>({
+   url:'',version:1,async load(url){this.url=url===credentialSite('ckd').entry?credentialSite('ckd').url:url;},async call(_name,[input]){
+    if(['fill','submit','ckd_logout'].includes(input.mode))posts++;
+    return {status:'ready',evidence:observed};
+   },close(){}
+  })});
+ manager.runner.sleep=clock.sleep;
+ manager.vault.save('ckd',{id:'SYNTHETIC',password:'SYNTHETIC'},true,clock.now());
+ const yesterday=clock.now()-86400000;
+ manager.attempts.reserve('ckd',yesterday);manager.attempts.finish('ckd','unknown',yesterday);
+ const result=await manager.prepareCollection('ckd',new AbortController().signal,{userInitiated:true});
+ assert.equal(result.recoveryHandled,true);assert.equal(result.status,'disabled');
+ assert.equal(manager.dailyFuses.summary().ckd,null);assert.equal(posts,0);
+});

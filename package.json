@@ -1,6 +1,6 @@
 {
   "name": "doctor-glean-pc",
-  "version": "0.1.0-preview.50",
+  "version": "0.1.0-preview.51",
   "doctorGleanEdition": "developer",
   "private": true,
   "type": "module",

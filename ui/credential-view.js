@@ -12,6 +12,9 @@ export function siteWaitLabel(wait,now=Date.now()){
  return timed?status+' · '+(wait.until>8640000000000000?'장기 대기':koreaTime.format(wait.until)+'까지 대기'):status;
 }
 export function resultLabel(result){
+ if(result?.catalogSessionConfirmed===true)return '후다닥 강의 목록에서 현재 작업 계정의 로그인을 확인했어요.';
+ if(result?.detail==='post_login_password_form')return '후다닥 로그인 제출 뒤 다른 화면에 비밀번호 칸이 남아 있어요. 「로그인 화면」에서 사이트 안내를 확인해 주세요.';
+ if(result?.detail==='post_login_password_change')return '후다닥이 로그인 뒤 비밀번호 변경을 안내했어요. 「로그인 화면」에서 직접 확인해 주세요.';
  if(result?.detail==='input_format')return '닥터빌 화면의 비밀번호 형식 안내를 확인해 주세요. 입력한 계정은 저장하지 않았어요.';
  if(result?.status==='saved'&&result.profileStatus==='deferred')return '계정을 저장했어요. 다음 조회나 출석에서 로그인이 필요하면 저장한 계정으로 복구해요.';
  if(result?.status==='saved')return result.profileStatus==='authenticated'?'계정 저장과 작업용 로그인 확인을 마쳤어요. 강의 목록도 다시 확인해요.':'계정은 저장됐어요. 「저장 계정으로 로그인」을 누르면 작업용 로그인과 강의 목록을 확인해요.';
@@ -29,7 +32,7 @@ export function credentialLabel(site,snapshot,wait){
  const saved=snapshot?.vault.sites.find(row=>row.site===site),result=snapshot?.results.find(row=>row.site===site),attempt=snapshot?.attempts.sites.find(row=>row.site===site);
  if(snapshot?.active?.site===site)return snapshot.active.kind==='save'?'계정 로그인 검증 중':'저장 계정으로 로그인 복구 중';
  if(!saved)return result?resultLabel(result):'';
- return '계정 암호화 저장됨 · 자동 복구 '+(saved.automatic?'허용':'꺼짐')+(siteWaitLabel(wait)?' · 사이트 접속 대기':attempt?.disabled?' · 비밀번호 오류로 복구 중단':attempt&&['unknown','time_limit','network_error','manual','challenge','login_required'].includes(attempt.status)?' · 이전 로그인 실패·미확인으로 자동 재시도 중단 · 저장 계정으로 로그인에서 직접 확인':result&&['challenge','manual','storage_error','storage_unavailable'].includes(result.status)?' · '+(labels[result.status]??'직접 확인 필요'):'');
+ return '계정 암호화 저장됨 · 자동 복구 '+(saved.automatic?'허용':'꺼짐')+(siteWaitLabel(wait)?' · 사이트 접속 대기':attempt?.disabled?' · 비밀번호 오류로 복구 중단':result?.detail?.startsWith('post_login_password_')?' · '+resultLabel(result):attempt&&['unknown','time_limit','network_error','manual','challenge','login_required'].includes(attempt.status)?' · 이전 로그인 실패·미확인으로 자동 재시도 중단 · 저장 계정으로 로그인에서 직접 확인':result&&['challenge','manual','storage_error','storage_unavailable'].includes(result.status)?' · '+(labels[result.status]??'직접 확인 필요'):'');
 }
 function display(){
  if(!currentSite||!state)return;const site=state.sites.find(row=>row.id===currentSite),snapshot=state.credentials,saved=snapshot?.vault.sites.find(row=>row.site===currentSite);
