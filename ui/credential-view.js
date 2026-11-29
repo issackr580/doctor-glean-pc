@@ -40,9 +40,16 @@ function display(){
  const manual=document.getElementById('credential-manual-login');
  const todayStart=Date.parse(state.today+'T00:00:00+09:00');
  const recentLimit=wait?.status===429&&wait.at>=todayStart&&wait.at<=now;
- const offerDirectLogin=site.id==='docple'&&(waitLabel||lastResult?.status==='site_wait'||(recentLimit&&!saved&&site.session?.login!=='authenticated'));
+ const offerDirectLogin=site.id==='docple'&&(!saved||site.open||waitLabel||lastResult?.status==='site_wait'||recentLimit);
  info.textContent=waitLabel||(lastResult?.status==='site_wait'?'이전 계정 작업이 사이트 요청 제한으로 보류됐어요.':'');
+ const limit=site.id==='docple'&&state.docpleValidationLimit;
+ if(limit&&lastResult?.kind==='save'&&lastResult.status==='site_wait'&&limit.at>=todayStart){
+  const phase={opening:'로그인 화면을 여는 중',probe:'로그인 양식을 확인하는 중',dispatch:'로그인 제출 처리 중',verify:'로그인 결과를 확인하는 중'}[limit.phase];
+  const operation={login:'로그인',session_refresh:'세션 갱신',page_view:'방문 기록',catalog:'강의 목록',attendance:'출석 달력',login_document:'로그인 문서'}[limit.operation]??'사이트 요청';
+  info.textContent+=(info.textContent?' ':'')+`최근 계정 검증에서 ${phase} ${operation} 응답이 429였습니다. 이 상태에서 「오류보고 저장」을 누르면 상세 기록을 확인할 수 있어요.`;
+ }
  if(offerDirectLogin){
+  manual.textContent=site.open?'열린 닥플 창 이어서 사용':'PC 앱에서 직접 로그인';
   info.textContent+= (info.textContent?' ':'')+'직접 로그인한 뒤 사이트 창의 「로그인 마침」을 누르면 PC판에서 세션을 이어서 사용할 수 있어요.';
  }
  info.hidden=!info.textContent;
@@ -71,7 +78,8 @@ export function setupCredentials(bridge,refreshState){
  manual.onclick=()=>{
   if(manual.hidden||manual.disabled)return;
   const site=currentSite;clear();
-  return perform(()=>api.openLogin(site),result=>{
+  const alreadyOpen=state.sites.find(row=>row.id===site)?.open===true;
+  return perform(()=>alreadyOpen?api.openSite(site):api.openLogin(site),result=>{
    if(result?.ok){if(currentSite===site&&dialog().open)hide();return '';}
    if(result?.reason==='site_wait')return '사이트 대기 기한이 끝나면 로그인 화면을 열 수 있어요.';
    if(result?.reason==='data_blocked')return '앱 데이터 사용 설정으로 로그인 화면을 보류했어요.';

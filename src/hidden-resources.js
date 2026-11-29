@@ -45,6 +45,19 @@ export function hiddenResources(contents,traffic,redirects,survey){
  const close=()=>owners.delete(id);contents.once('destroyed',close);
  owner.controller={entry:allowFrame=>{owner.role='entry';owner.entryFrameAllowed=allowFrame;},close};return owner.controller;
 }
+// These page owners keep the debugger attached for the life of the contents.
+// A rejected enable is discarded so a later observer can still try normally.
+const networkObservation=new WeakMap();
+export function enableObservedNetwork(contents){
+ let pending=networkObservation.get(contents);
+ if(!pending){
+  pending=contents.debugger.sendCommand('Network.enable',{maxPostDataSize:0}).catch(error=>{
+   networkObservation.delete(contents);throw error;
+  });
+  networkObservation.set(contents,pending);
+ }
+ return pending;
+}
 export function observeResourceBytes(contents,phase){
  if(measured.has(contents))return;measured.add(contents);
  const debug=contents.debugger;
@@ -59,7 +72,7 @@ export function observeResourceBytes(contents,phase){
  let listening=false;
  const unsubscribe=onUsageChange(enabled=>{
   if(enabled===listening)return;listening=enabled;
-  if(enabled){debug.on('message',receive);debug.sendCommand('Network.enable',{maxPostDataSize:0}).catch(()=>{});}
+  if(enabled){debug.on('message',receive);enableObservedNetwork(contents).catch(()=>{});}
   else debug.removeListener('message',receive);
  });
  contents.once('destroyed',()=>{unsubscribe();debug.removeListener('message',receive);});

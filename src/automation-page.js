@@ -1,5 +1,6 @@
+import {DocpleRequestInitiators} from './docple-request-initiator.js';
 import {docpleTodayReceipt} from './docple-receipt.js';
-import {hiddenResources,observeResourceBytes} from './hidden-resources.js';
+import {hiddenResources,observeResourceBytes,enableObservedNetwork} from './hidden-resources.js';
 import {resourceCount} from './resource-use.js';
 import {hmpEntrySource} from './hmp-browser.js';
 import {automaticEntrySite} from './entry-support.js';
@@ -27,9 +28,9 @@ const destinationKind=raw=>{try{const u=new URL(raw);return u.protocol==='http:'
 const networkKind=code=>code===-105?'dns':code===-7||code===-118?'timeout':code<=-200&&code>=-299?'tls':[-100,-101,-102,-106,-109,-111,-130].includes(code)?'connection':'other';
 const dtalksLoginRedirect=raw=>{try{const u=new URL(raw);return u.origin==='http://www.dtalks.kr'&&!u.username&&!u.password&&!u.port&&!u.hash&&u.pathname==='/login.do'&&u.searchParams.getAll('backUrl').length<=1&&[...u.searchParams.keys()].every(k=>k==='backUrl');}catch{return false;}};
 export class AutomationPage{
- constructor(site,signal,preferences,{traffic,surveyRead,onDialog=()=>({accept:false,status:'unknown',reason:'manual_confirmation'}),onDiagnostic=()=>{},externalEntryAllowed=()=>false}={}){
+ constructor(site,signal,preferences,{traffic,surveyRead,onDocple429Initiator,onDialog=()=>({accept:false,status:'unknown',reason:'manual_confirmation'}),onDiagnostic=()=>{},externalEntryAllowed=()=>false}={}){
   if(surveyRead&&(site!=='doctorville'||!['survey','survey_reminder'].includes(surveyRead.phase)||typeof surveyRead.id!=='string'||!/^[1-9]\d{0,9}$/.test(surveyRead.id)))throw failure('policy_rejected');
-  Object.assign(this,{site,signal,preferences,traffic,surveyRead,onDialog,onDiagnostic,externalEntryAllowed});this.navigationBlocks=new WeakMap();this.pendingLoads=new WeakMap();this.secureLoginFallbackUsed=false;this.entryDispatchArmed=false;this.windows=[];this.generation=0;this.popupAllowed=false;this.focusPopup=false;this.closed=false;this.dialogResult=null;this.dialogs=0;
+  Object.assign(this,{site,signal,preferences,traffic,surveyRead,onDialog,onDiagnostic,externalEntryAllowed});this.onDocple429Initiator=site==='docple'?onDocple429Initiator:undefined;this.navigationBlocks=new WeakMap();this.pendingLoads=new WeakMap();this.secureLoginFallbackUsed=false;this.entryDispatchArmed=false;this.windows=[];this.generation=0;this.popupAllowed=false;this.focusPopup=false;this.closed=false;this.dialogResult=null;this.dialogs=0;
   this.runtime={navigationBlocked:0,popupDenied:0,mainFrameFailures:0,consoleErrors:0,credentialRequestObservationSupported:['doctorville','dtalks','whodadoc','hmp','docple'].includes(site),credentialNetworkEnabled:false,credentialRequests:0,credentialResponses:0,credentialHttpStatus:0,credentialNetworkFailures:0};this.root=this.#create();this.current=this.root;this.abort=()=>this.close();signal.addEventListener('abort',this.abort,{once:true});
  }
  #diagnostic(stage,detail={}){if(!this.closed&&!this.signal.aborted)try{this.onDiagnostic(stage,{...detail,pageGeneration:this.generation});}catch{}}
@@ -62,10 +63,15 @@ export class AutomationPage{
   // Unknown confirmations are dismissed; only a task-specific original claim
   // confirmation can be accepted by the host's callback.
   contents.debugger.attach('1.3');contents.debugger.sendCommand('Page.enable').catch(()=>{});observeResourceBytes(contents,survey?.phase);
-  if(this.credentialNetwork)contents.debugger.sendCommand('Network.enable',{maxPostDataSize:0}).catch(()=>{this.runtime.credentialNetworkEnabled=false;});
+  if(this.credentialNetwork||this.onDocple429Initiator)enableObservedNetwork(contents).catch(()=>{this.runtime.credentialNetworkEnabled=false;});
   let topFrame='';
   const requests=new Set(),response=status=>{this.runtime.credentialResponses=Math.min(1000,this.runtime.credentialResponses+1);if(Number.isInteger(status)&&status>=100&&status<=599)this.runtime.credentialHttpStatus=status;};
+  const initiators=this.onDocple429Initiator?new DocpleRequestInitiators():null;
   contents.debugger.on('message',(_event,method,params)=>{
+   if(initiators&&!this.closed&&!this.signal.aborted){
+    const detail=initiators.observe(method,params);
+    if(detail)this.onDocple429Initiator(detail);
+   }
    if(this.credentialDialog&&this.credentialNetwork){
     if(method==='Network.requestWillBeSent'){
      if(requests.has(params.requestId)&&params.redirectResponse){response(params.redirectResponse.status);requests.delete(params.requestId);}
@@ -94,7 +100,7 @@ export class AutomationPage{
  entryObstacle(){const d=this.lastEntryDialog;return !this.entryDispatchArmed&&d?.generation===this.generation&&['login','not_registered'].includes(d.status)?{status:d.status,reason:d.reason}:null;}
  async enableCredentialDiagnostics(){
   this.credentialNetwork=true;
-  await Promise.all(this.windows.map(async window=>{try{await bounded(window.webContents.debugger.sendCommand('Network.enable',{maxPostDataSize:0}),this.signal,5000);this.runtime.credentialNetworkEnabled=true;}catch{this.runtime.credentialNetworkEnabled=false;}}));
+  await Promise.all(this.windows.map(async window=>{try{await bounded(enableObservedNetwork(window.webContents),this.signal,5000);this.runtime.credentialNetworkEnabled=true;}catch{this.runtime.credentialNetworkEnabled=false;}}));
  }
  #alive(){if(this.traffic&&!this.traffic.allowed())throw failure('site_wait');if(this.closed||this.signal.aborted||!this.current||this.current.isDestroyed()||this.surveyRead&&!this.surveyRead.current())throw failure('cancelled');}
  async load(url){

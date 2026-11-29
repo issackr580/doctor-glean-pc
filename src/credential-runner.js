@@ -18,6 +18,7 @@ export class CredentialRunner{
   // validation:false. Keep candidate validation and saved recovery distinct.
   const request=mode=>({site,mode,nonce,pageTag:'1:'+Math.max(1,page.version),expectedUrl:page.url,diagnostics:true,...(validation?{validation:true,validationSubmitted:submitted}:{backgroundRecovery:true,backgroundSubmitted:submitted,...(freshCollection?{ckdFreshCollection:true}:{})})});
   const verify=async()=>{
+   page.setValidationPhase?.('verify');
    await page.ready?.();
    const input={...request('verify'),revealCkdMenu:submitted};let reply=await page.call('credential-login.js',[input]),phase='verify';reads++;
    if(site==='keymedi'&&submitted&&reply.status==='unknown'){
@@ -82,7 +83,7 @@ export class CredentialRunner{
      reply=await verify();
      if(!attempted&&reply.status!=='authenticated'){status=safeCredentialStatus(reply.status);break;}
     }
-    else{reply=await page.call('credential-login.js',[request('probe')]);reads++;observe('probe',reply);}
+    else{page.setValidationPhase?.('probe');reply=await page.call('credential-login.js',[request('probe')]);reads++;observe('probe',reply);}
     if(!attempted&&!validation&&site==='dtalks'&&['unknown','manual'].includes(reply.status)&&!reply.evidence?.barrierReason){
      const supplement=await page.call('credential-page-state.js',[{...request('verify'),validation:false}]);
      if(supplement.status==='authenticated')reply=supplement;observe('provider',supplement);
@@ -146,6 +147,7 @@ export class CredentialRunner{
      let credentials=null;
      try{
       credentials=candidate??readCredentials();if(!credentials||!live()){status='cancelled';break;}
+      page.setValidationPhase?.('dispatch');
       reply=await page.call('credential-login.js',[{...request('fill'),id:credentials.id,password:credentials.password}],{navigation:true});
       submitted=reply.submitted===true;observe('fill',reply);
      }finally{if(credentials&&credentials!==candidate){credentials.id='';credentials.password='';}credentials=null;}
