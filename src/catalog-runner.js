@@ -4,6 +4,17 @@ import {kstDate,kstInstant} from './schedule.js';
 import {DoctorvilleApplicationRefresh,doctorvilleApplicationPageSignature} from './doctorville-applications.js';
 
 const PROFILES=initialSettings().profiles;
+const LOGIN_OUTCOMES={
+ not_saved:['login','credential_not_saved'],disabled:['login','credential_disabled'],
+ already_submitted:['login','credential_unconfirmed'],unknown:['login','credential_unconfirmed'],
+ login_required:['login','credential_unconfirmed'],pending:['login','credential_unconfirmed'],stale:['login','credential_unconfirmed'],
+ probe_unready:['login','credential_unconfirmed'],busy:['login','credential_wait'],
+ cooldown:['login','credential_wait'],daily_limit:['login','credential_wait'],
+ manual:['blocked','credential_confirmation'],challenge:['blocked','credential_confirmation'],
+ blocked:['blocked','credential_confirmation'],rejected:['blocked','credential_rejected'],
+ storage_error:['review','storage_error'],storage_unavailable:['review','storage_error'],
+ network_error:['review','network_error'],time_limit:['review','time_limit'],cancelled:['review','cancelled'],
+};
 const REASONS=new Set(['redirect_limit','connection_context_changed','network_error','time_limit','cancelled','invalid_response','date_mismatch','navigation_changed','action_rejected','storage_error','suspended','entry_priority','application_exit','site_wait']);
 const boundCatalog=(promise,signal,ms)=>boundedWork(promise,signal,ms,(code,error)=>{
  const safe=code==='network_error'&&REASONS.has(error?.code)?error.code:code;
@@ -29,8 +40,11 @@ export class CatalogRunner{
  quickResumeOptions(){
   const run=this.active;
   if(!run)return {};
-  const pending=run.ids.slice(run.completed).filter(id=>run.quickSites.has(id)&&run.quickRecoveryCurrent(id));
-  return {quickRecoverySites:pending,observedQuickSites:pending.filter(id=>run.startedQuick.has(id))};
+  const remaining=run.ids.slice(run.completed).filter(id=>run.quickRecoveryCurrent(id));
+  const quickRecoverySites=remaining.filter(id=>run.quickSites.has(id));
+  const userInitiatedSites=remaining.filter(id=>run.userSites.has(id));
+  return {quickRecoverySites,...(userInitiatedSites.length?{userInitiatedSites}:{}),
+   observedQuickSites:remaining.filter(id=>run.startedQuick.has(id))};
  }
  get fullDoctorvilleApplications(){return this.active?.fullDoctorvilleApplications===true;}
  #publish(run,extra={}){
@@ -50,12 +64,12 @@ export class CatalogRunner{
    this.last={running:false,date:run.date,site:run.site,reason,completed:run.completed,total:run.ids.length};this.onChange(this.snapshot());
   }
  }
- async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],observedQuickSites=[],morningRecoverySites=[],quickRecoveryCurrent=()=>true}={}){
+ async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],userInitiatedSites=[],observedQuickSites=[],morningRecoverySites=[],morningLoginTimes={},quickRecoveryCurrent=()=>true}={}){
   const today=kstDate(this.now()),max=kstDate(kstInstant(today,'00:00')+7*86_400_000);
   kstInstant(date,'00:00');
   if(date<today||date>max||!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!Object.hasOwn(PROFILES,id))||new Set(ids).size!==ids.length)throw Error('invalid_catalog_request');
   if(this.active)throw Error('collection_busy');
-  const run={date,ids:[...ids],quickSites:new Set(quickRecoverySites),startedQuick:new Set(observedQuickSites),quickRecoveryCurrent,fullDoctorvilleApplications,controller:new AbortController(),site:'',completed:0,page:null,lastRead:null,began:this.elapsed(),deadline:this.now()+720000};
+  const run={date,ids:[...ids],quickSites:new Set(quickRecoverySites),userSites:new Set(userInitiatedSites),startedQuick:new Set(observedQuickSites),quickRecoveryCurrent,fullDoctorvilleApplications,controller:new AbortController(),site:'',completed:0,page:null,lastRead:null,began:this.elapsed(),deadline:this.now()+720000};
   this.active=run;this.#publish(run);
   try{
    for(const id of run.ids){
@@ -110,14 +124,18 @@ export class CatalogRunner{
       }
       return false;
      };
-     const readOnlyRecovery=morningRecoverySites.includes(id);
-     const userInitiated=quickRecoverySites.includes(id);
-     const checkQuickOwner=()=>{if(userInitiated&&!quickRecoveryCurrent(id))throw Object.assign(Error(),{code:'cancelled'});};
+     const morningRecovery=morningRecoverySites.includes(id);
+     const since=morningLoginTimes[id];
+     const userInitiated=run.quickSites.has(id),tracked=userInitiated||run.userSites.has(id);
+     const checkQuickOwner=()=>{if(tracked&&!quickRecoveryCurrent(id))throw Object.assign(Error(),{code:'cancelled'});};
      await ready();checkQuickOwner();
-     const resuming=userInitiated&&run.startedQuick.has(id);
+     const resuming=tracked&&run.startedQuick.has(id);
      if(userInitiated)run.startedQuick.add(id);
-     const prepared=readOnlyRecovery||resuming?{recoveryHandled:true}:await boundCatalog(this.prepareCollection(id,siteController.signal,{userInitiated}),siteController.signal,remaining());
-     recoveryAttempted=prepared?.recoveryHandled===true;
+     // A recovered morning list skips proactive login and its native admission.
+     // A real login obstacle can still use a first, durably checked attempt.
+     const prepared=morningRecovery||resuming?null:await boundCatalog(this.prepareCollection(id,siteController.signal,{userInitiated}),siteController.signal,remaining());
+     recoveryAttempted=resuming||prepared?.recoveryHandled===true||morningRecovery&&!Number.isSafeInteger(since);
+     let recoveryOutcome=prepared?.status;
      await ready();checkQuickOwner();
      if(await readNative()){run.completed++;this.#publish(run);continue;}
      if(remaining()<=0)throw Object.assign(Error(),{code:'time_limit'});
@@ -164,20 +182,33 @@ export class CatalogRunner{
         }
        }
       }
-      if(reply.status==='login'&&!recoveryAttempted){
-       recoveryAttempted=true;run.page.close();run.page=null;
-       const recovered=await boundCatalog(this.recoverLogin(id,siteController.signal),siteController.signal,remaining());
-       if(!this.#owns(run))return;
-       if(recovered){
-        if(id==='docple'&&await readNative())break;
-        await ready();run.page=await this.createPage(profile,siteController.signal);
-        await boundCatalog(run.page.open(),siteController.signal,remaining());previous=null;continue;
+      if(reply.status==='login'){
+       if(!recoveryAttempted){
+        recoveryAttempted=true;
+        if(tracked)run.startedQuick.add(id);
+        run.page.close();run.page=null;
+        this.#publish(run,{reason:'recovering_login'});
+        const result=await boundCatalog(this.recoverLogin(id,siteController.signal,{since}),siteController.signal,remaining());
+        if(!this.#owns(run))return;
+        await ready();checkQuickOwner();
+        recoveryOutcome=result?.status;
+        if(result===true||recoveryOutcome==='authenticated'){
+         recoveryOutcome='login_required';
+         if(id==='docple'&&await readNative())break;
+         run.page=await this.createPage(profile,siteController.signal);
+         this.#publish(run);
+         await boundCatalog(run.page.open(),siteController.signal,remaining());previous=null;continue;
+        }
        }
-       this.store.record(id,date,{...reply,events:reply.events.length?reply.events:run.partialRead?.events??[]},this.now());if(id==='doctorville')this.doctorvilleRefresh.invalidate();break;
+       if(recoveryOutcome==='site_wait')throw Object.assign(Error(),{code:'site_wait'});
+       const [status,reason]=Object.hasOwn(LOGIN_OUTCOMES,recoveryOutcome)?LOGIN_OUTCOMES[recoveryOutcome]:['login',reply.reason];
+       this.store.record(id,date,{...reply,status,reason,events:reply.events.length?reply.events:run.partialRead?.events??[]},this.now());
+       if(id==='doctorville')this.doctorvilleRefresh.invalidate();
+       break;
       }
       const after=run.page.checkpoint?.();
       checkpoint=reply.state&&!['loading','login','blocked'].includes(reply.status)&&before&&after&&before.url===after.url&&before.version===after.version&&owner===this.context(id)?{document:after,owner}:null;
-      if(['login','blocked'].includes(reply.status)&&!reply.events.length&&run.partialRead?.events.length){
+      if(reply.status==='blocked'&&!reply.events.length&&run.partialRead?.events.length){
        this.store.record(id,date,{...reply,events:run.partialRead.events},this.now());
        break;
       }

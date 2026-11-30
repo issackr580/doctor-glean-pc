@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {AutomationController} from '../src/automation-controller.js';
 import {CatalogQueue} from '../src/catalog-queue.js';
 import {CatalogRunner} from '../src/catalog-runner.js';
+import {CatalogStore} from '../src/catalog-store.js';
+import {CredentialAttempts} from '../src/credential-attempts.js';
 import {CredentialManager} from '../src/credential-manager.js';
 import {credentialSite} from '../src/credential-policy.js';
 import {LocalState} from '../src/local-state.js';
@@ -15,9 +17,9 @@ const sites=['whodadoc','ckd'];
 const date='2026-11-29';
 const yesterday=kstInstant('2026-11-28','12:00');
 
-function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=false,onProbe,catalogProof}={}){
+function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=false,onProbe,catalogProof,lectureTime,startHeld=false,onCredentialSubmit}={}){
  const directory=mkdtempSync(join(tmpdir(),'pc-quick-sessions-'));
- let time=kstInstant(date,'12:00'),profileGeneration=0,controller;
+ let time=kstInstant(date,'12:00'),profileGeneration=0,controller,held=startHeld;
  const now=()=>time,loggedIn=new Set(),posts=[],opens=[],reads=[],results=[],genericRecoveries=[],catalogOpens=[],proofReads=[];
  const vaultValues=[];
  // Only the keystore and remote document boundary are synthetic.
@@ -42,7 +44,7 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
      if(input.mode==='fill'){
       assert.equal(signal.aborted,false);assert.equal(credentials.attempts.data.sites[site]?.status,'submitted');
       if(site==='ckd')assert.equal(credentials.dailyFuses.summary().ckd?.outcome,'started');
-      posts.push(site);submitted=true;
+      posts.push(site);submitted=true;onCredentialSubmit?.(site);
       if(!ambiguous||catalogProof)loggedIn.add(site);
       this.url=ambiguous?'https://hcp.whodadoc.com/synthetic/result':policy.entry;this.version++;
       return {status:'submitted',submitted:true};
@@ -56,16 +58,18 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
   }});
  credentials.runner.sleep=async ms=>{time+=ms;};
  for(const site of selected)credentials.vault.save(site,{id:'fixture',password:'fixture'},consent,now());
+ const store=new CatalogStore(join(directory,'catalog.json'));
  const catalog=new CatalogRunner({now,gate:{allowed:site=>site!==waitForSite},
-  store:{record(site,day,row){results.push({site,day,status:row.status,reason:row.reason});return row;}},
+  store:{record(site,day,row){results.push({site,day,status:row.status,reason:row.reason});return store.record(site,day,row,now());}},
+  onStoredResult:result=>controller.catalogSiteFinished(result),
   prepareCollection:(...args)=>credentials.prepareCatalogSession(...args),
-  recoverLogin:async(site,signal)=>{genericRecoveries.push(site);return (await credentials.recover(site,{automatic:true,signal})).status==='authenticated';},
+  recoverLogin:async(site,signal,options)=>{genericRecoveries.push(site);return credentials.recoverCatalog(site,signal,options);},
   createPage:async profile=>({open(){catalogOpens.push(profile.id);},
-   whodadocSessionAuthenticated(){proofReads.push(profile.id);return catalogProof===true;},read(day){const site=profile.id;reads.push({site,day,member:loggedIn.has(site)});const canRead=!privateList||loggedIn.has(site);return {status:canRead?'ok':'login',done:true,coverage:canRead,events:[]};},close(){}})});
+   whodadocSessionAuthenticated(){proofReads.push(profile.id);return catalogProof===true;},read(day){const site=profile.id;reads.push({site,day,member:loggedIn.has(site)});const canRead=!privateList||loggedIn.has(site);return {status:canRead?'ok':'login',done:true,coverage:canRead,events:canRead&&lectureTime?[{site,date:day,time:lectureTime,title:'합성 강의',registrationStatus:'registered'}]:[]};},close(){}})});
  const queue=new CatalogQueue({now,context:site=>credentials.vault.epoch(site)+':'+profileGeneration,
   accountContext:site=>credentials.vault.epoch(site),resultValid:(day,site)=>results.findLast(row=>row.day===day&&row.site===site)?.status==='ok',
   validDate:day=>day===date,
-  busy:()=>controller.busy||catalog.snapshot().running||credentials.busy,
+  busy:()=>held||controller.busy||catalog.snapshot().running||credentials.busy,
   start:(day,ids,_morningAt,options)=>catalog.start(day,ids,options)});
  const ledger=new LocalState(join(directory,'state.json'));ledger.setPaused(false);
  controller=new AutomationController({file:join(directory,'workflow.json'),ledger,now,isManualOpen:()=>false,
@@ -81,7 +85,7 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
   }
   assert.fail('quick run did not finish');
  };
- return {credentials,controller,queue,opens,posts,reads,results,genericRecoveries,catalogOpens,proofReads,loggedIn,settle,now,rotateProfile:()=>profileGeneration++};
+ return {credentials,controller,queue,opens,posts,reads,results,genericRecoveries,catalogOpens,proofReads,loggedIn,settle,now,rotateProfile:()=>profileGeneration++,releaseCatalog:()=>{held=false;queue.pump();},catalog,reloadAttempts(){credentials.attempts=new CredentialAttempts(join(directory,'credential-attempts-v1.json'));credentials.runner.attempts=credentials.attempts;}};
 }
 
 function previousAttempt(credentials,site,at,status){
@@ -170,4 +174,40 @@ test('replacing the second saved account during a quick batch never dispatches f
  s.controller.quick();await s.settle();
  assert.ok(replaced);assert.deepEqual(s.posts,['whodadoc']);assert.deepEqual(s.opens,['whodadoc']);
  assert.deepEqual(s.catalogOpens,['whodadoc']);assert.equal(s.results.find(row=>row.site==='ckd')?.reason,'cancelled');
+});
+
+test('one click keeps ordinary sites queued, restores expired sessions and creates their reservations',async t=>{
+ const selected=['keymedi','hmp'];
+ const s=scenario(t,{selected,privateList:true,lectureTime:'13:00',startHeld:true});
+ s.controller.store.setFeature('entry',true);s.controller.store.setEntrySites(selected);
+ s.controller.quick();s.rotateProfile();s.releaseCatalog();await s.settle();
+ assert.deepEqual(s.posts,selected);
+ assert.deepEqual(s.reads.map(row=>[row.site,row.member]),[['keymedi',false],['keymedi',true],['hmp',false],['hmp',true]]);
+ assert.deepEqual(s.controller.store.entries(date).map(row=>[row.site,row.status]),selected.map(site=>[site,'reserved']));
+ assert.equal(Object.keys(s.controller.ledger.snapshot().jobs).length,0);
+});
+
+test('morning restart recovers a confirmed login obstacle only if this morning has no durable credential attempt',async t=>{
+ for(const previous of [false,true]){
+  const s=scenario(t,{selected:['hmp'],privateList:true,lectureTime:'13:00'});
+  const since=s.now()-120_000;
+  if(previous)previousAttempt(s.credentials,'hmp',since+500,'authenticated');
+  s.reloadAttempts();
+  s.controller.store.setFeature('entry',true);s.controller.store.setEntrySites(['hmp']);
+  s.queue.request(date,['hmp'],{automatic:true,morningRecovery:true,morningAt:since});await s.settle();
+  assert.deepEqual(s.posts,previous?[]:['hmp']);
+  assert.equal(s.opens.length,previous?0:1);
+  assert.equal(s.controller.store.entries(date).length,previous?0:1);
+  if(previous)assert.equal(s.results.at(-1).reason,'credential_unconfirmed');
+ }
+});
+
+test('a server wait raised during login is reported without reopening the catalog',async t=>{
+ let waiting=false;
+ const s=scenario(t,{selected:['hmp'],privateList:true,onCredentialSubmit:()=>{waiting=true;}});
+ s.credentials.siteAvailable=()=>!waiting;
+ s.controller.quick();await s.settle();
+ assert.deepEqual(s.posts,['hmp']);
+ assert.deepEqual(s.catalogOpens,['hmp']);
+ assert.equal(s.results.at(-1).reason,'site_wait');
 });

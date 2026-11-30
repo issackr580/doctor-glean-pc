@@ -32,9 +32,9 @@ function setup(t,{sites=ids,day=date}={}){
    app?.close();
    const now=()=>time,files=join(root,'workflows.json');
    const store=new CatalogStore(join(root,'catalog.json'));
-   const report={opened:[],read:[],prepared:[],daily:0,logins:0};
+   const report={opened:[],read:[],prepared:[],daily:0};
    const collector=new CatalogRunner({now,online:()=>online,store,
-    prepareCollection:site=>report.prepared.push(site),recoverLogin:()=>{report.logins++;return false;},
+    prepareCollection:site=>report.prepared.push(site),recoverLogin:()=>({status:'not_saved'}),
     onStoredResult:result=>automation.catalogSiteFinished(result),
     createPage:async profile=>({
      open(){report.opened.push(profile.id);},
@@ -89,7 +89,7 @@ test('restart after the morning handoff opens only the unfinished catalog and do
  const restarted=s.launch(()=>({status:'login',done:true,coverage:false,events:[]}));
  restarted.automation.tick();await flush();
  assert.deepEqual(restarted.report.read,['keymedi']);
- assert.deepEqual(restarted.report.prepared,[]);assert.equal(restarted.report.logins,0);assert.equal(restarted.report.daily,0);
+ assert.deepEqual(restarted.report.prepared,[]);assert.equal(restarted.report.daily,0);
  assert.equal(restarted.store.view(date).results.doctorville.events[0].time,'13:00');
  assert.ok(restarted.automation.store.day(date).morning.catalogResumeAt);
  restarted.automation.tick();await flush();assert.deepEqual(restarted.report.read,['keymedi']);
@@ -129,7 +129,7 @@ test('an older receipt with daily work finished but no catalog start retries onl
  s.at('10:00');const resumed=s.launch();
  resumed.automation.tick();await flush();
  assert.deepEqual(resumed.report.read,ids);
- assert.equal(resumed.report.daily,0);assert.deepEqual(resumed.report.prepared,[]);assert.equal(resumed.report.logins,0);
+ assert.equal(resumed.report.daily,0);assert.deepEqual(resumed.report.prepared,[]);
  const record=resumed.automation.store.day(date).morning;
  assert.equal(record.status,'complete');assert.equal(record.catalogChecked,true);
  assert.ok(record.catalogStartedAt&&record.catalogResumeAt);
@@ -150,7 +150,7 @@ test('preview.52 recovers a legacy morning receipt marked complete after only tw
  s.at('14:19');const reopened=s.launch(site=>done(fresh(site,'18:00')));
  reopened.automation.tick();await flush();
  assert.deepEqual(reopened.report.read,missing);
- assert.equal(reopened.report.daily,0);assert.equal(reopened.report.logins,0);
+ assert.equal(reopened.report.daily,0);
  assert.deepEqual(reopened.automation.store.entries(day).map(row=>[row.site,row.time,row.status]),
   missing.map(site=>[site,'18:00','reserved']));
  assert.equal(Object.keys(reopened.automation.ledger.snapshot().jobs).length,0);

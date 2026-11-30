@@ -40,12 +40,15 @@ export class CredentialManager{
   try{
    if(controller.signal.aborted)return result={status:'cancelled'};
    run.page=await this.createPage(site,controller.signal,{validation:kind==='save',partition:'credential-validation-'+randomUUID()});
-   const current=()=>!controller.signal.aborted&&(!automatic||this.automaticAllowed(site)&&this.vault.enabled(site))&&
-    (!explicitQuick||this.vault.epoch(site)===epoch&&kstDate(this.now())===date&&!this.isManualOpen(site));
+   const current=()=>!controller.signal.aborted&&(!automatic||this.siteAvailable(site)&&this.automaticAllowed(site)&&this.vault.enabled(site)&&
+    this.vault.epoch(site)===epoch&&kstDate(this.now())===date&&!this.isManualOpen(site));
    result=await work(run.page,controller.signal,current);
-   if(explicitQuick&&!current())result={...result,status:this.siteAvailable(site)?'cancelled':'site_wait'};
+   if(automatic&&!current())result={...result,status:this.siteAvailable(site)?'cancelled':'site_wait'};
    if(!controller.signal.aborted&&!['authenticated','saved'].includes(result.status)&&!this.siteAvailable(site))result={...result,status:'site_wait'};
-   if(kind==='recover'&&result.status==='authenticated')await run.page.flushSession?.();
+   if(kind==='recover'&&result.status==='authenticated'){
+    await run.page.flushSession?.();
+    if(automatic&&!current())result={...result,status:this.siteAvailable(site)?'cancelled':'site_wait'};
+   }
   }catch(error){result={status:safeCredentialStatus(controller.signal.aborted?'cancelled':error.code??error.message)};}
   finally{run.page?.close();signal?.removeEventListener('abort',abort);if(this.active===run)this.active=null;this.last.set(site,{status:result.status,at:this.now(),kind,automatic,attempted:result.attempted===true,submitted:result.submitted===true,retryAt:this.attempts.retryAt(site,this.now(),{automatic}),...credentialDetail(result.detail),...(Array.isArray(result.trace)?{trace:result.trace}:{}),...(Number.isSafeInteger(result.reads)?{reads:result.reads,elapsedMs:result.elapsedMs}:{})});this.onChange();}
   return {...result,retryAt:this.attempts.retryAt(site,this.now(),{automatic})};
@@ -113,6 +116,18 @@ export class CredentialManager{
    }
    return prepared;
   }
+ }
+ async recoverCatalog(site,signal,{since}={}){
+  if(!this.vault.has(site))return {status:'not_saved'};
+  if(!this.vault.available())return {status:'storage_unavailable'};
+  if(this.attempts.failed)return {status:'storage_error'};
+  if(!this.siteAvailable(site))return {status:'site_wait'};
+  if(!this.automaticAllowed(site)||!this.vault.enabled(site))return {status:'disabled'};
+  const newAttemptAllowed=()=>since===undefined||
+   Number.isSafeInteger(since)&&since>0&&since<=this.now()&&kstDate(since)===kstDate(this.now())&&!this.attempts.reservedSince(site,since);
+  if(!newAttemptAllowed())return {status:'already_submitted'};
+  const result=await this.recover(site,{automatic:true,signal,beforeSubmit:()=>newAttemptAllowed()||'already_submitted'});
+  return result.status==='disabled'&&this.vault.enabled(site)?{...result,status:'already_submitted'}:result;
  }
  async recover(site,options={}){
   if(!this.vault.has(site))return {status:'not_saved'};
