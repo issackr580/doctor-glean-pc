@@ -18,8 +18,8 @@ function wait(ms,signal){return new Promise(resolve=>{
 
 /** Host-owned bounded collection. No page result may schedule a submit task. */
 export class CatalogRunner{
- constructor({online=()=>true,context=()=>0,gate,store,createPage,isManualOpen=()=>false,recoverLogin=async()=>false,prepareCollection=async()=>{},nativeRead=async()=>null,onResult=()=>{},onChange=()=>{},now=Date.now,sleep=wait,elapsed=()=>performance.now()}){
-  Object.assign(this,{online,context,gate,store,createPage,isManualOpen,recoverLogin,prepareCollection,nativeRead,onResult,onChange,now,sleep,elapsed});this.active=null;this.last={running:false,date:kstDate(now()),site:'',reason:'idle'};
+ constructor({online=()=>true,context=()=>0,gate,store,createPage,isManualOpen=()=>false,recoverLogin=async()=>false,prepareCollection=async()=>{},nativeRead=async()=>null,onResult=()=>{},onStoredResult=()=>{},onChange=()=>{},now=Date.now,sleep=wait,elapsed=()=>performance.now()}){
+  Object.assign(this,{online,context,gate,store,createPage,isManualOpen,recoverLogin,prepareCollection,nativeRead,onResult,onStoredResult,onChange,now,sleep,elapsed});this.active=null;this.last={running:false,date:kstDate(now()),site:'',reason:'idle'};
   this.doctorvilleRefresh=new DoctorvilleApplicationRefresh();
  }
  suspend(){this.sleeping=true;if(this.active)this.active.interrupted=true;}
@@ -64,7 +64,7 @@ export class CatalogRunner{
     if(this.now()>=run.deadline||this.elapsed()-run.began>=720_000){this.cancel(this.sleeping?'suspended':!this.online()?'connection_context_changed':'time_limit');return;}
     run.site=id;run.lastRead=null;run.partialRead=null;this.#publish(run);
     if(this.isManualOpen(id)){this.store.record(id,date,{status:'busy',reason:'manual_view_open',events:[]},this.now());run.completed++;continue;}
-    const profile={...PROFILES[id],networkPatienceMs:45000},began=this.elapsed();let previous=null,recoveryAttempted=false,timedOut=false;
+    const profile={...PROFILES[id],networkPatienceMs:45000},began=this.elapsed();let previous=null,recoveryAttempted=false,timedOut=false,partialOwner;
     const wallDeadline=this.now()+Math.min(720000-(this.elapsed()-run.began),({keymedi:240000,hmp:180000}[id]??150000));
     const remaining=()=>Math.min(run.deadline-this.now(),wallDeadline-this.now(),720000-(this.elapsed()-run.began),({keymedi:240000,hmp:180000}[id]??150000)-(this.elapsed()-began));
     const siteController=new AbortController(),abortSite=()=>siteController.abort(),siteTimer=setTimeout(()=>{timedOut=true;siteController.abort();},Math.max(1,remaining()));
@@ -104,7 +104,10 @@ export class CatalogRunner{
       await ready();
       if(result?.restricted)throw Object.assign(Error(),{code:'site_wait'});
       if(result?.abandoned||interrupted||!current())throw Object.assign(Error(),{code:'cancelled'});
-      if(result?.done===true){this.store.record(id,date,result,this.now());return true;}
+      if(result?.done===true){
+       const saved=this.store.record(id,date,result,this.now());
+       this.onStoredResult(saved);return true;
+      }
       return false;
      };
      const readOnlyRecovery=morningRecoverySites.includes(id);
@@ -155,6 +158,7 @@ export class CatalogRunner{
         if(boundary){
          const diagnostics={...reply.diagnostics,stopReason:boundary,dateBoundary:boundary,currentListRead:true};
          const saved=this.store.record(id,date,{...reply,status:'review',done:true,coverage:true,diagnostics},this.now());
+         this.onStoredResult(saved);
          this.onResult(saved,[],{reused:true});
          break;
         }
@@ -177,11 +181,13 @@ export class CatalogRunner{
        this.store.record(id,date,{...reply,events:run.partialRead.events},this.now());
        break;
       }
-      previous=reply.state??previous;run.lastRead=reply;if(reply.events.length)run.partialRead=reply;
+      previous=reply.state??previous;run.lastRead=reply;
+      if(reply.events.length){run.partialRead=reply;partialOwner=owner;}
       this.#publish(run,{observed:Math.min(reply.events.length,400)});
       if(reply.done===true){
        const saved=this.store.record(id,date,reply,this.now());
        if(owner===this.context(id)){
+        this.onStoredResult(saved);
         const pageCount=reply.state?.pages;
         const pages=Array.isArray(reply.applicationRows)&&applicationOwner===owner?Array.from(applicationPages.values()):[];
         const complete=id==='doctorville'&&saved?.coverage===true&&!saved.stale&&saved.scope==='list_checked'&&
@@ -204,7 +210,8 @@ export class CatalogRunner{
      const reason=timedOut||error.code==='time_limit'?timedOutReason:REASONS.has(error.code)?error.code:'network_error';
      const failure=reason==='network_error'&&!this.online()?'offline':error.failure;
      const partial=run.lastRead?.events?.length?run.lastRead:run.partialRead;
-     this.store.record(id,date,{...partial,status:'review',coverage:false,reason,events:partial?.events??[],diagnostics:{...(partial?.diagnostics??{}),failure}},this.now());
+     const saved=this.store.record(id,date,{...partial,status:'review',coverage:false,reason,events:partial?.events??[],diagnostics:{...(partial?.diagnostics??{}),failure}},this.now());
+     if(partial?.events?.length&&partialOwner===this.context(id))this.onStoredResult(saved);
     }finally{clearTimeout(siteTimer);run.controller.signal.removeEventListener('abort',abortSite);siteController.abort();try{run.page?.close();}catch{}run.page=null;}
     if(!this.#owns(run))return;
     run.completed++;this.#publish(run);
