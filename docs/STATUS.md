@@ -22,7 +22,7 @@
 
 후다닥은 로그인 응답 뒤 다른 문서에 남은 비밀번호 칸, 명시적인 변경 안내, 빈 결과 문서를 구분한다. 빈 문서의 고정 목록 재확인과 정상 조회 중의 로그아웃 근거만 사용한다. 제출 결과가 불확실하면 자동 재전송하지 않는다. 공개 목록의 강의 수와 HTTP 성공 코드는 인증 증거에서 제외한다. Windows 실계정에서 변경 후의 결과는 별도 확인 대상이다.
 
-현재 공개 배포용과 협업자용 Draft는 **0.1.0-preview.53**입니다. 실행 소스는 `9cbe6c30601a5e440ba66b8a87bce828353e9422`입니다. [배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.53) · [개발자용 Draft](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-d4d69773d0fd4c706110) · [검증 및 게시 기록](releases/0.1.0-preview.53.md)
+현재 공개 배포용과 협업자용 Draft는 **0.1.0-preview.54**입니다. 실행 소스는 `c6ee61f354373b657dc52e8fb958b73bb67b590a`입니다. [배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.54) · [개발자용 Draft](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-89369baa61b6134ade9f) · [검증 및 게시 기록](releases/0.1.0-preview.54.md)
 
 preview.47은 닥플 로그인 후속 조회와 개발자용 Google 로그인 안내를 반영했다. 배포용을 공개하고 개발자용은 협업자 Draft로 제공한다. [게시 및 검사 기록](releases/0.1.0-preview.47.md)
 
