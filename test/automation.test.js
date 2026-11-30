@@ -13,6 +13,7 @@ import {actionAllowed,DAILY_TASKS,dailyDialog} from '../src/automation-policy.js
 import {kstDate,kstInstant} from '../src/schedule.js';
 import {atomicJson} from '../src/atomic-json.js';
 import {AutomationController} from '../src/automation-controller.js';
+import {CredentialManager} from '../src/credential-manager.js';
 const date=kstDate(),at=time=>kstInstant(date,time);
 function setup(t,time='12:00'){
  const root=mkdtempSync(join(tmpdir(),'pc-automation-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -124,6 +125,83 @@ test('lounge never claims before opening and durably reserves all seven categori
  });p.load=async()=>{loads++;p.url='https://www.keymedi.com/drlounge';p.route='lounge';p.version++;};
  const runner=new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep});await runner.run(date,at('00:00:02'));assert.equal(sent,1);assert.ok(loads>=2);assert.equal(store.day(date).lounge.status,'complete');
  await runner.run(date,at('00:00:02'));assert.equal(sent,1);
+});
+test('lounge recovers a saved session once and still requires a fresh opening page',async t=>{
+ const {clock,ledger,store,root}=setup(t,'00:00:04');store.setFeature('lounge',true);
+ let signedIn=false,logins=0,claims=0,fresh=false;const loads=[];
+ const manager=new CredentialManager({directory:root,applicationId:'lounge-fixture',now:clock.now,
+  protect:{available:()=>true,encrypt:value=>Buffer.from(value),decrypt:bytes=>bytes.toString()},
+  automaticAllowed:()=>true,isManualOpen:()=>false,
+  createPage:async()=>page(async(name,[input])=>{
+   assert.equal(name,'credential-login.js');
+   if(input.mode==='fill'){
+    assert.equal(manager.attempts.data.sites.keymedi.status,'submitted');
+    logins++;signedIn=true;return {status:'submitted',submitted:true};
+   }
+   return {status:signedIn?'authenticated':'ready'};
+  })});
+ manager.vault.save('keymedi',{id:'fixture',password:'fixture'},true,clock.now());manager.runner.sleep=clock.sleep;
+ const make=async(site,signal,options)=>{
+  const p=page(async(name,[input])=>{
+   if(name==='credential-login.js')return {status:'unknown'};
+   assert.equal(name,'keymedi-lounge.js');
+   if(input.mode==='claim'){
+    assert.ok(fresh&&clock.now()>=at('00:01:04'));
+    const saved=JSON.parse(readFileSync(join(root,'state.json'),'utf8'));
+    assert.equal(Object.values(saved.jobs).filter(j=>j.state==='attempting').length,6);
+    claims++;return {sentMask:95};
+   }
+   const complete=!fresh||claims>0;
+   return {status:'ready',total:6,missionMask:95,current:complete?6:0,successMask:complete?95:0,eligibleMask:complete?0:95};
+  });
+  p.signal=signal;
+  p.load=async url=>{
+   loads.push(clock.now());fresh=clock.now()>=at('00:01:04');
+   p.url=signedIn?url:'https://www.keymedi.com/login';p.route=signedIn?'lounge':'login';p.version++;
+  };
+  return manager.wrapPage(site,p,options);
+ };
+ const runner=new LoungeRunner({ledger,store,createPage:make,now:clock.now,sleep:clock.sleep});
+ await runner.run(date,clock.now());
+ const restarted=new WorkflowStore(join(root,'workflows.json'));
+ assert.equal(restarted.day(date).lounge.status,'complete');assert.equal(restarted.day(date).lounge.providerComplete,6);
+ await new LoungeRunner({ledger:new LocalState(join(root,'state.json')),store:restarted,createPage:make,now:clock.now,sleep:clock.sleep}).run(date,clock.now());
+ assert.equal(loads.length,3);assert.equal(loads[0],at('00:00:04'));assert.ok(loads[1]<at('00:01:04'));
+ assert.equal(loads[2],at('00:01:04'));
+ assert.equal(logins,1);assert.equal(claims,1);
+});
+test('lounge reports server wait without opening a login worker or claiming',async t=>{
+ const {clock,ledger,store,root}=setup(t,'00:00:04');store.setFeature('lounge',true);
+ const manager=new CredentialManager({directory:root,applicationId:'lounge-wait-fixture',now:clock.now,
+  protect:{available:()=>true,encrypt:value=>Buffer.from(value)},automaticAllowed:()=>true,isManualOpen:()=>false,
+  siteAvailable:()=>false,createPage:async()=>assert.fail('unexpected login worker')});
+ manager.vault.save('keymedi',{id:'fixture',password:'fixture'},true,clock.now());
+ const createPage=async(site,signal,options)=>{
+  const p=page(async()=>assert.fail('unexpected lounge action'));p.signal=signal;
+  p.load=async()=>{p.url='https://www.keymedi.com/login';p.route='login';p.version++;};
+  return manager.wrapPage(site,p,options);
+ };
+ await new LoungeRunner({ledger,store,createPage,now:clock.now,sleep:clock.sleep}).run(date,clock.now());
+ assert.equal(store.day(date).lounge.reason,'site_wait');assert.equal(store.day(date).lounge.attemptMask,0);
+ assert.deepEqual(manager.attempts.snapshot().sites,[]);
+});
+test('lounge does not open a recovery window after a claim or when its deadline has passed',async t=>{
+ for(const afterClaim of [true,false]){
+  const {clock,ledger,store}=setup(t,afterClaim?'00:01:04':'00:01:24');store.setFeature('lounge',true);
+  let recoveries=0,claims=0;
+  const p=page(async(_name,[input])=>{
+   if(input.mode==='claim'){
+    claims++;p.route='login';return {sentMask:95};
+   }
+   return {status:'ready',total:6,missionMask:95,current:0,eligibleMask:95,successMask:0};
+  });
+  p.load=async()=>{p.route=afterClaim?'lounge':'login';p.version++;};
+  p.recoverLoungeSession=async()=>{recoveries++;return false;};
+  await new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(date,clock.now());
+  assert.equal(claims,Number(afterClaim));assert.equal(recoveries,0);
+  assert.equal(store.day(date).lounge.sentMask,afterClaim?95:0);
+  if(afterClaim)assert.equal(store.day(date).lounge.reason,'provider_result_unconfirmed');
+ }
 });
 test('lounge rejects malformed eligibility and never sends after its deadline',async t=>{
  const {clock,ledger,store}=setup(t,'00:01:04');store.setFeature('lounge',true);let sent=0;

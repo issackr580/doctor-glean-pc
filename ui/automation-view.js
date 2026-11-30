@@ -55,7 +55,9 @@ export function renderAutomation(state,api,perform){
  const progress=a.preflight,progressInfo=el('p',progress?`예약 사전 검사 ${progress.running?'진행 중':'종료'} · 처리 ${progress.completed}/${progress.total}건 · 건너뜀 ${progress.skipped}건`+(progress.ready!==undefined?` · 버튼 확인 ${progress.ready} · 시작 전 대기 ${progress.waiting} · 로그인 필요 ${progress.login} · 확인 필요 ${progress.unresolved}`:'')+(progress.reason==='cancelled'||progress.reason==='entry_priority'?' · 중단됨, 남은 예약은 다시 검사해 주세요.':'')+' · 로그인·입장 제출 없음':'예정 예약을 최대 40건·2분 동안 읽기만 확인해요. 정시 작업이 우선해요.','muted');
  document.getElementById('entry-results').replaceChildren(overview,sessionInfo,batch,progressInfo,...entries);
  const lounge=a.today.lounge;
- const loungeReason={mission_unavailable:'미션 영역을 찾지 못했어요',mission_loading:'미션 표시가 준비되지 않았어요',progress_unavailable:'완료 수를 확인하지 못했어요',mission_changed:'사이트 미션 구성 확인 필요',stale_document:'개시 후 새 화면 미확인',no_target:'실행 가능한 미션 미확인'}[lounge?.reason];
- const loungeProgress=lounge?.providerComplete===undefined?'사이트 완료 수 미확인':'사이트 완료 '+lounge.providerComplete+'/'+lounge.missionTotal;
- document.getElementById('lounge-result').textContent=lounge?['오늘 닥터라운지',LABELS[lounge.status]??'결과 확인 필요',loungeReason,lounge.attemptMask===0?'PC 제출 없음':'',loungeProgress].filter(Boolean).join(' · '):a.features.lounge?'다음 준비 '+new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric'}).format(a.nextLounge):'닥터라운지 자동 실행 꺼짐';
+ const loungeReason={mission_unavailable:'미션 영역을 찾지 못했어요',mission_loading:'미션 표시가 준비되지 않았어요',progress_unavailable:'완료 수를 확인하지 못했어요',mission_changed:'사이트 미션 구성 확인 필요',stale_document:'개시 후 새 화면 미확인',no_target:'실행 가능한 미션 미확인',site_wait:'사이트가 요청한 대기 적용'}[lounge?.reason];
+ const loungeProgress=lounge?.providerComplete===undefined?'사이트 미션 수 미확인':'사이트 미션 '+lounge.providerComplete+'/'+lounge.missionTotal;
+ const loungeClicks=(lounge?.sentMask??0).toString(2).replace(/0/g,'').length;
+ const loungeAction=loungeClicks?'PC 버튼 실행 요청 '+loungeClicks+'개':lounge?.attemptMask===0?'PC 버튼 실행 없음':'PC 버튼 실행 결과 미확인';
+ document.getElementById('lounge-result').textContent=lounge?['오늘 닥터라운지',lounge.status==='complete'?'':LABELS[lounge.status]??'결과 확인 필요',loungeReason,loungeAction,loungeProgress,lounge.status==='complete'?'포인트 적립 미확인':''].filter(Boolean).join(' · '):a.features.lounge?'다음 준비 '+new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric'}).format(a.nextLounge):'닥터라운지 자동 실행 꺼짐';
 }

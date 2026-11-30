@@ -55,20 +55,30 @@ export class CredentialRunner{
    if(!policy||!live())return {status:'cancelled',attempted:false,submitted:false};
    // Use the same reviewed, encoded provider entry as the working manual
    // login window. The snapshot route/query and all credential checks remain.
-   await page.load(quickSession?policy.entry:site==='doctorville'?siteById(site).loginUrl:policy.url);
+   let quickLoginOpened=false;
+   try{await page.load(quickSession?policy.entry:site==='doctorville'?siteById(site).loginUrl:policy.url);}
+   catch(error){
+    if(!quickSession||site!=='whodadoc'||error.code!=='policy_rejected'||!live()||page.dialogResult)throw error;
+    quickLoginOpened=true;
+    observe('refresh',{status:'loading'});await page.load(policy.url);
+   }
    await page.enableCredentialDiagnostics?.();observe('open',{status:'ready'});
    if(quickSession&&!allowedCredentialPage(site,page.url)){
     const existing=await verify();
     if(page.dialogResult)return {status:safeCredentialStatus(page.dialogResult.status),attempted,submitted,reads,trace};
     if(!live())return {status:'cancelled',attempted,submitted,reads,trace};
     if(existing.status==='authenticated')return {status:'authenticated',attempted,submitted,reads,trace,elapsedMs:this.now()-began};
-    if(!['unknown','login_required'].includes(existing.status)||existing.evidence?.barrierReason||
-       page.url!==policy.entry||existing.evidence?.passwordShown===true){
+    if(!['unknown','loading','login_required'].includes(existing.status)||existing.evidence?.barrierReason){
      return {status:safeCredentialStatus(existing.status),attempted,submitted,reads,trace};
     }
-    const permit=this.attempts.decision(site,this.now(),false,true,true);
-    if(permit!=='ready')return {status:permit,attempted,submitted,reads,trace};
-    await page.load(policy.url);
+    if(!allowedCredentialPage(site,page.url)){
+     if(quickLoginOpened||existing.status==='loading'||page.url!==policy.entry||existing.evidence?.passwordShown===true){
+      return {status:safeCredentialStatus(existing.status),attempted,submitted,reads,trace};
+     }
+     const permit=this.attempts.decision(site,this.now(),false,true,true);
+     if(permit!=='ready')return {status:permit,attempted,submitted,reads,trace};
+     await page.load(policy.url);
+    }
    }
    while(live()){
     await page.ready?.();if(!live())break;

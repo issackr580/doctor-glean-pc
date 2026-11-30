@@ -19,26 +19,36 @@ export class LoungeRunner{
   const row={status:'running',reason:'running',startedAt:this.now(),opensAt,alarmDelayMs:Math.max(0,this.now()-scheduledAt),attemptMask:0,sentMask:0,successMask:0};
   let fresh=false,refreshes=0,lastRefresh=0,lastSent=0,reads=0,navigations=0,lastFreshObstacle;
   const valid=()=>!controller.signal.aborted&&!this.ledger.snapshot().paused&&this.store.features().lounge&&kstDate(this.now())===date&&this.now()<verifyAt&&!this.store.failed;
+  const canRecover=()=>valid()&&row.attemptMask===0&&this.now()<closesAt&&!this.isManualOpen('keymedi');
   let saved='';const save=()=>{const signature=JSON.stringify(row);if(signature===saved)return;this.store.record(date,'lounge',row,this.now());saved=signature;this.onChange();};
   try{
    if(!valid())return false;
    save();
    emit('start',{startedAt:row.startedAt,delayMs:row.alarmDelayMs});
    if(this.isManualOpen('keymedi')){row.status='busy';row.reason='manual_view_open';return false;}
-   run.page=await this.createPage('keymedi',controller.signal);const page=run.page;
-   const reload=async()=>{const requestedAt=this.now();navigations++;await page.load('https://www.keymedi.com/drlounge');lastRefresh=this.now();if(requestedAt>=opensAt){fresh=true;refreshes++;}row.firstPageReadyAt??=this.now();};
+   run.page=await this.createPage('keymedi',controller.signal,{purpose:'lounge',canRecover});const page=run.page;
+   const reload=async()=>{const requestedAt=this.now();fresh=false;navigations++;await page.load('https://www.keymedi.com/drlounge');lastRefresh=this.now();if(requestedAt>=opensAt){fresh=true;refreshes++;}row.firstPageReadyAt??=this.now();};
+   const recoverLogin=async inlineLogin=>{
+    const recovery=canRecover()?await page.recoverLoungeSession?.(inlineLogin):undefined;
+    if(recovery==='authenticated'&&canRecover()){await reload();return true;}
+    if(valid()&&row.attemptMask===0){
+     row.status=recovery==='site_wait'?'blocked':'login';row.reason=recovery==='site_wait'?'site_wait':'login_required';
+    }
+    return false;
+   };
    await reload();let openedVersion=-1,opens=0,lastOpen=0;
    while(valid()){
     const now=this.now();
-    if(['login','provider'].includes(page.route)){row.status='login';row.reason='login_required';break;}
+    if(['login','provider'].includes(page.route)){if(await recoverLogin(false)){openedVersion=-1;continue;}break;}
     if(now>=opensAt&&!fresh){await reload();openedVersion=-1;continue;}
     reads++;
     const result=await page.call('keymedi-lounge.js',[{mode:'inspect'}]);
+    if(!valid())break;
+    if(result.status==='login'){if(await recoverLogin(true)){openedVersion=-1;continue;}break;}
     if(fresh&&now>=opensAt&&['waiting','blocked'].includes(result.status)&&READ_OBSTACLES.has(result.reason))lastFreshObstacle=result.reason;
     if(result.providerObservation?.status==='observed')row.providerObservation=result.providerObservation;
     if(openedVersion!==page.version){openedVersion=page.version;opens=0;lastOpen=0;}
     if(result.status==='waiting'&&result.reason==='mission_unavailable'&&opens<2&&(!opens||now-lastOpen>=3000)){opens++;lastOpen=now;await page.call('keymedi-lounge.js',[{mode:'open'}]);await this.sleep(150,controller.signal);continue;}
-    if(result.status==='login'){row.status='login';row.reason='login_required';break;}
     if(result.status==='ready'){
      const missionMask=result.missionMask??(result.total===7?127:0);
      if(![6,7].includes(result.total)||missionMask!==(result.total===6?95:127)||!Number.isInteger(result.current)||result.current<0||result.current>result.total||!Number.isInteger(result.eligibleMask)||result.eligibleMask<0||result.eligibleMask>127||!Number.isInteger(result.successMask)||result.successMask<0||result.successMask>127)throw Error('invalid_response');
