@@ -185,3 +185,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.47 게시 확인
 
 검증한 두 에디션의 서버 자산과 서명 피드를 대조했다. [실행 소스와 검사 기록](releases/0.1.0-preview.47.md)
+
+## preview.55 게시 확인
+
+두 에디션의 서버 자산을 다시 내려받아 해시와 ZIP 내부 파일을 대조했다. 공개 배포용과 협업자 Draft의 실제 패치로 서명한 업데이트 피드를 검증했다. 일회성 첨부 워크플로는 제거했다. [실행 소스와 검사 기록](releases/0.1.0-preview.55.md)
