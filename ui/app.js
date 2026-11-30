@@ -159,7 +159,7 @@ async function refresh(){
    label.append(document.createTextNode(site.name));info.append(label);
    if(site.catalog){
     const current=state.collection.running&&state.collection.site===site.id;
-    info.append(node('p',current?'조회 중…':siteLabel(state.results[site.id]),'site-status'));
+    info.append(node('p',current?(state.collection.reason==='recovering_login'?'저장 계정 로그인 확인 중…':'조회 중…'):siteLabel(state.results[site.id]),'site-status'));
    }
    const sessionText=sessionLabel(site);if(sessionText)info.append(node('p',sessionText,'session-status'));
    const saved=credentialLabel(site.id,state.credentials,site.serverWait);if(saved)info.append(node('p',saved,'session-status'));

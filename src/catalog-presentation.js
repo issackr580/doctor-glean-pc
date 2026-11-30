@@ -1,4 +1,4 @@
-export const reasonLabels={redirect_limit:'주소 이동이 반복되어 이 사이트 조회를 중단했어요.',connection_context_changed:'연결 복구 후 기존 목록을 확인할 수 없어 조회를 중단했어요.',site_wait:'사이트가 요청을 제한해 자동 작업을 보류했어요.',manual_view_open:'사이트 창을 닫거나 「로그인 마침 · 이 사이트 조회」를 눌러 주세요.',login_required:'로그인이 필요해요. 사이트에서 로그인한 뒤 다시 조회해 주세요.',security_check:'사이트의 접근 확인 화면을 확인해 주세요.',network_error:'연결을 확인하고 다시 조회해 주세요.',time_limit:'조회 시간이 지났어요.',cancelled:'조회를 중지했어요.',application_exit:'앱이 종료되어 조회를 마치지 못했어요.',suspended:'PC 절전으로 조회를 중지했어요.',invalid_response:'강의 정보를 읽지 못했어요.',date_mismatch:'날짜가 바뀌어 조회를 중지했어요.',navigation_changed:'사이트 화면이 바뀌었어요. 다시 조회해 주세요.',action_rejected:'목록 이동을 확인하지 못했어요.',storage_error:'조회 결과를 저장하지 못했어요.',list_unconfirmed:'목록은 읽었지만 전체 범위를 확인하지 못했어요.'};
+export const reasonLabels={redirect_limit:'주소 이동이 반복되어 이 사이트 조회를 중단했어요.',connection_context_changed:'연결 복구 후 기존 목록을 확인할 수 없어 조회를 중단했어요.',site_wait:'사이트가 요청을 제한해 자동 작업을 보류했어요.',manual_view_open:'사이트 창을 닫거나 「로그인 마침 · 이 사이트 조회」를 눌러 주세요.',login_required:'로그인이 필요해요. 사이트에서 로그인한 뒤 다시 조회해 주세요.',credential_not_saved:'저장 계정을 설정하면 다음 조회에서 자동으로 로그인할 수 있어요.',credential_disabled:'이 사이트의 저장 계정 자동 복구가 꺼져 있어요.',credential_unconfirmed:'저장 계정의 로그인 결과를 확인하지 못했어요. 사이트 화면에서 확인해 주세요.',credential_wait:'저장 계정의 로그인 시도 제한으로 자동 복구를 보류했어요.',credential_confirmation:'사이트의 로그인 화면에서 추가 안내를 확인해 주세요.',credential_rejected:'저장 계정이 거절됐어요. 계정 저장·복구에서 정보를 확인해 주세요.',security_check:'사이트의 접근 확인 화면을 확인해 주세요.',network_error:'연결을 확인하고 다시 조회해 주세요.',time_limit:'조회 시간이 지났어요.',cancelled:'조회를 중지했어요.',application_exit:'앱이 종료되어 조회를 마치지 못했어요.',suspended:'PC 절전으로 조회를 중지했어요.',invalid_response:'강의 정보를 읽지 못했어요.',date_mismatch:'날짜가 바뀌어 조회를 중지했어요.',navigation_changed:'사이트 화면이 바뀌었어요. 다시 조회해 주세요.',action_rejected:'목록 이동을 확인하지 못했어요.',storage_error:'조회 결과를 저장하지 못했어요.',list_unconfirmed:'목록은 읽었지만 전체 범위를 확인하지 못했어요.'};
 export function resultGroup(result){
  if(!result)return 'unread';
  if(result.status==='login')return 'login';
@@ -27,7 +27,7 @@ export function siteLabel(result){
 export function collectionSummary(results,ids){
  const counts={complete:0,read:0,current:0,login:0,open:0,blocked:0,partial:0,failed:0,unread:0};
  for(const id of ids)counts[resultGroup(results[id])]++;
- const labels={complete:'조회 완료',read:'목록·날짜 확인',current:'현재 목록만 확인',login:'로그인 필요',open:'사이트 창 열림',blocked:'접근 확인 필요',partial:'전체 범위 미확인',failed:'조회 실패',unread:'미조회'};
+ const labels={complete:'조회 완료',read:'목록·날짜 확인',current:'현재 목록만 확인',login:'계정 확인 필요',open:'사이트 창 열림',blocked:'접근 확인 필요',partial:'전체 범위 미확인',failed:'조회 실패',unread:'미조회'};
  return Object.entries(counts).filter(([,count])=>count).map(([key,count])=>labels[key]+' '+count+'곳').join(' · ');
 }
 function continuationLabel(inspection){

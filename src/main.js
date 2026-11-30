@@ -781,7 +781,11 @@ else{
          }
          return prepared;
         },nativeRead:(...args)=>nativeCatalog.read(...args),
-        recoverLogin:async(id,signal)=>(await credentials.recover(id,{automatic:true,signal})).status==='authenticated',
+        recoverLogin:async(id,signal,options)=>{
+         const result=await credentials.recoverCatalog(id,signal,options);
+         if(result.status==='authenticated'&&!signal.aborted)sessionChange(id,{login:'authenticated',authSource:'verified_profile',checkedAt:Date.now(),lastError:''});
+         return result;
+        },
         onResult:notifyDoctorvilleApplications,onStoredResult:result=>{
          try{automation?.catalogSiteFinished(result);}catch(error){operationError(error);}
         },

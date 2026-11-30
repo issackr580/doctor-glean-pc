@@ -26,6 +26,9 @@ export class CredentialAttempts{
   if(today.length>=10)at=Math.max(at,kstInstant(kstDate(now+86400000),'00:00'));
   return at>now?at:0;
  }
+ reservedSince(site,at){
+  return this.failed||!time(at)||(this.data.sites[site]?.attempts??[]).some(value=>value>=at);
+ }
  reserve(site,now=Date.now(),{validation=false,automatic=false,userInitiated=false}={}){
   const decision=this.decision(site,now,validation,automatic,userInitiated);if(decision!=='ready')return decision;const next=structuredClone(this.data),old=next.sites[site];
   // Ten current-day records and the latest three rolling-window records are
