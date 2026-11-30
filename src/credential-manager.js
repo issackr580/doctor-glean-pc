@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {CredentialVault} from './credential-vault.js';
 import {CredentialAttempts} from './credential-attempts.js';
 import {CredentialRunner} from './credential-runner.js';
-import {credentialSite,quickCredentialSite,credentialDetail,credentialInput,safeCredentialStatus} from './credential-policy.js';
+import {credentialSite,quickCredentialSite,credentialDetail,credentialInput,safeCredentialStatus,allowedCredentialPage} from './credential-policy.js';
 import {join} from 'node:path';
 import {inspectDocpleSession} from './credential-session.js';
 export class CredentialManager{
@@ -17,8 +17,9 @@ export class CredentialManager{
  cancel(site){if(this.active&&(!site||this.active.site===site)){this.active.controller.abort();this.active.page?.close();}}
  remove(site){this.cancel(site);this.vault.remove(site);this.last.set(site,{status:'removed',at:this.now()});this.onChange();}
  setAutomatic(site,value){if(!value)this.cancel(site);this.vault.setAutomatic(site,value);this.onChange();}
- async #operation(site,kind,work,{signal,automatic=false,userInitiated=false}={}){
+ async #operation(site,kind,work,{signal,automatic=false,userInitiated=false,withinScope=()=>true}={}){
   if(!credentialSite(site))return {status:'blocked'};
+  if(!withinScope())return {status:'cancelled'};
   if(this.active||this.isManualOpen(site))return {status:'busy'};
   if(!this.vault.available())return {status:'storage_unavailable'};
   if(!this.siteAvailable(site)){
@@ -38,9 +39,9 @@ export class CredentialManager{
   const controller=new AbortController(),abort=()=>controller.abort();if(signal?.aborted)controller.abort();signal?.addEventListener('abort',abort,{once:true});
   const run={site,kind,controller,page:null};this.active=run;this.onChange();let result={status:'unknown'};
   try{
-   if(controller.signal.aborted)return result={status:'cancelled'};
+   if(controller.signal.aborted||!withinScope())return result={status:'cancelled'};
    run.page=await this.createPage(site,controller.signal,{validation:kind==='save',partition:'credential-validation-'+randomUUID()});
-   const current=()=>!controller.signal.aborted&&(!automatic||this.siteAvailable(site)&&this.automaticAllowed(site)&&this.vault.enabled(site)&&
+   const current=()=>!controller.signal.aborted&&withinScope()&&(!automatic||this.siteAvailable(site)&&this.automaticAllowed(site)&&this.vault.enabled(site)&&
     this.vault.epoch(site)===epoch&&kstDate(this.now())===date&&!this.isManualOpen(site));
    result=await work(run.page,controller.signal,current);
    if(automatic&&!current())result={...result,status:this.siteAvailable(site)?'cancelled':'site_wait'};
@@ -145,7 +146,21 @@ export class CredentialManager{
   }
   return safeCredentialStatus(reply.status);
  }
- wrapPage(site,page,{purpose='read'}={}){
+ wrapPage(site,page,{purpose='read',canRecover}={}){
+  if(purpose==='lounge'&&site==='keymedi'){
+   let tried=false;
+   page.recoverLoungeSession=async(inlineLogin=false)=>{
+    const withinScope=()=>!page.closed&&!page.signal.aborted&&canRecover?.()===true;
+    if(tried||!withinScope())return;
+    if(!allowedCredentialPage(site,page.url)&&!(inlineLogin&&page.url==='https://www.keymedi.com/drlounge'))return;
+    if(!this.siteAvailable(site))return 'site_wait';
+    if(!this.automaticAllowed(site)||!this.vault.enabled(site))return;
+    tried=true;
+    const result=await this.recover(site,{automatic:true,signal:page.signal,withinScope});
+    return result.status;
+   };
+   return page;
+  }
   const load=page.load.bind(page),call=page.call.bind(page);let recovering=false,tried=false,target='';
   const recover=async()=>{
    if(purpose==='entry'&&!automaticEntrySite(site)||recovering||tried||!this.automaticAllowed(site)||!this.vault.enabled(site))return false;

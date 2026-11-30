@@ -17,11 +17,11 @@ const sites=['whodadoc','ckd'];
 const date='2026-11-29';
 const yesterday=kstInstant('2026-11-28','12:00');
 
-function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=false,onProbe,catalogProof,lectureTime,startHeld=false,onCredentialSubmit}={}){
+function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=false,onProbe,catalogProof,lectureTime,startHeld=false,onCredentialSubmit,quickLanding}={}){
  const directory=mkdtempSync(join(tmpdir(),'pc-quick-sessions-'));
  let time=kstInstant(date,'12:00'),profileGeneration=0,controller,held=startHeld;
  const now=()=>time,loggedIn=new Set(),posts=[],opens=[],reads=[],results=[],genericRecoveries=[],catalogOpens=[],proofReads=[];
- const vaultValues=[];
+ const vaultValues=[],loginLoads=[];
  // Only the keystore and remote document boundary are synthetic.
  const protect={available:()=>true,encrypt(value){vaultValues.push(value);return Buffer.from([vaultValues.length]);},decrypt(bytes){return vaultValues[bytes[0]-1];}};
  const credentials=new CredentialManager({directory,applicationId:'quick-local-fixture',protect,now,
@@ -31,7 +31,12 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
    const ambiguous=site==='whodadoc'&&catalogProof!==undefined;
    let submitted=false;
    opens.push(site);
-   return {version:0,closed:false,url:'',async load(url){assert.ok([policy.entry,policy.url].includes(url));this.url=url;this.version++;},
+   return {version:0,closed:false,url:'',async load(url){
+     assert.ok([policy.entry,policy.url].includes(url));
+     loginLoads.push(url===policy.entry?'catalog':'login');
+     if(url===policy.entry&&quickLanding?.failure)throw Object.assign(Error('fixture'),quickLanding.failure);
+     this.url=quickLanding?.returnToCatalog&&url===policy.url?policy.entry:url;this.version++;
+    },
     diagnostics:()=>({credentialRequests:Number(submitted),credentialResponses:Number(submitted),credentialHttpStatus:submitted?200:0,credentialNetworkEnabled:true,navigationBlocked:0}),
     async call(name,[input]){
      if(ambiguous&&submitted){
@@ -39,6 +44,10 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
       return {status:'login_required',evidence:{observed:true,passwordShown:true,logoutShown:false,loginShown:false}};
      }
      assert.equal(name,'credential-login.js');
+     if(quickLanding?.redirect&&input.mode==='verify'&&this.url===policy.entry&&!submitted){
+      this.url=policy.url;this.version++;
+      return {status:'login_required',evidence:{observed:true,loginShown:true,passwordShown:true,logoutShown:false}};
+     }
      const member=loggedIn.has(site);
      const evidence={observed:true,loginShown:!member,passwordShown:!member&&this.url===policy.url,logoutShown:member,logoutSameOrigin:member,authEvidenceSource:member?'visible_logout':'none'};
      if(input.mode==='fill'){
@@ -85,7 +94,7 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
   }
   assert.fail('quick run did not finish');
  };
- return {credentials,controller,queue,opens,posts,reads,results,genericRecoveries,catalogOpens,proofReads,loggedIn,settle,now,rotateProfile:()=>profileGeneration++,releaseCatalog:()=>{held=false;queue.pump();},catalog,reloadAttempts(){credentials.attempts=new CredentialAttempts(join(directory,'credential-attempts-v1.json'));credentials.runner.attempts=credentials.attempts;}};
+ return {credentials,controller,queue,opens,posts,reads,results,genericRecoveries,catalogOpens,proofReads,loginLoads,loggedIn,settle,now,rotateProfile:()=>profileGeneration++,releaseCatalog:()=>{held=false;queue.pump();},catalog,reloadAttempts(){credentials.attempts=new CredentialAttempts(join(directory,'credential-attempts-v1.json'));credentials.runner.attempts=credentials.attempts;}};
 }
 
 function previousAttempt(credentials,site,at,status){
@@ -210,4 +219,34 @@ test('a server wait raised during login is reported without reopening the catalo
  assert.deepEqual(s.posts,['hmp']);
  assert.deepEqual(s.catalogOpens,['hmp']);
  assert.equal(s.results.at(-1).reason,'site_wait');
+});
+
+test('CKD follows its reviewed login form when it appears between catalog load and verification',async t=>{
+ const s=scenario(t,{selected:['ckd'],privateList:true,quickLanding:{redirect:true}});
+ s.controller.quick();await s.settle();
+ assert.deepEqual(s.loginLoads,['catalog']);
+ assert.deepEqual(s.posts,['ckd']);
+ assert.deepEqual(s.catalogOpens,['ckd']);
+ assert.equal(s.credentials.dailyFuses.summary().ckd.outcome,'authenticated');
+});
+
+test('a pre-login Whodadoc navigation refusal attempts only its original login route',async t=>{
+ const s=scenario(t,{selected:['whodadoc'],privateList:true,quickLanding:{failure:{code:'policy_rejected'}}});
+ s.controller.quick();await s.settle();
+ assert.deepEqual(s.loginLoads,['catalog','login']);
+ assert.deepEqual(s.posts,['whodadoc']);
+ assert.deepEqual(s.catalogOpens,['whodadoc']);
+});
+test('an inconclusive Whodadoc return from the original login is not reopened',async t=>{
+ const s=scenario(t,{selected:['whodadoc'],privateList:true,quickLanding:{failure:{code:'policy_rejected'},returnToCatalog:true}});
+ assert.equal(s.controller.quick().ok,true);await s.settle();
+ assert.deepEqual(s.loginLoads,['catalog','login']);assert.deepEqual(s.posts,[]);
+});
+
+test('Whodadoc wait, DNS and certificate errors never open an alternate login route',async t=>{
+ for(const failure of [{code:'site_wait'},{code:'network_error',failure:'dns_error'},{code:'network_error',failure:'certificate_error'}]){
+  const s=scenario(t,{selected:['whodadoc'],privateList:true,quickLanding:{failure}});
+  s.controller.quick();await s.settle();
+  assert.deepEqual(s.loginLoads,['catalog'],failure.code);assert.deepEqual(s.posts,[],failure.code);
+ }
 });
