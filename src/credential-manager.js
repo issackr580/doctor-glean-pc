@@ -8,6 +8,7 @@ import {CredentialRunner} from './credential-runner.js';
 import {credentialSite,quickCredentialSite,credentialDetail,credentialInput,safeCredentialStatus,allowedCredentialPage} from './credential-policy.js';
 import {join} from 'node:path';
 import {inspectDocpleSession} from './credential-session.js';
+import {allowedNavigation} from './security.js';
 export class CredentialManager{
  constructor({directory,applicationId,protect,createPage,automaticAllowed,isManualOpen,siteAvailable=()=>true,onChange=()=>{},now=Date.now,developer=false}){
   Object.assign(this,{createPage,automaticAllowed,isManualOpen,siteAvailable,onChange,now});this.vault=new CredentialVault(join(directory,'credentials-v1.json'),applicationId,protect);this.attempts=new CredentialAttempts(join(directory,'credential-attempts-v1.json'),{developer});this.dailyFuses=new ActionFuses(join(directory,'credential-action-fuses-v1.json'));this.runner=new CredentialRunner({attempts:this.attempts,now});this.active=null;this.last=new Map();
@@ -88,7 +89,7 @@ export class CredentialManager{
    }finally{
     if(claimedAt!==undefined)recorded=this.dailyFuses.finishCkd(claimedAt,result,this.now());
    }
-   const outcome={recoveryHandled:true,status:result.status};
+   const outcome={recoveryHandled:true,status:this.#catalogStatus(site,result)};
    // A login verified in the existing browser profile can continue the browser
    // catalog. Only this operation's durable lease and confirmed POST admit the API.
    if(recorded&&result.status==='authenticated'&&result.submitted===true){
@@ -105,7 +106,7 @@ export class CredentialManager{
   if(site==='whodadoc'&&options.userInitiated&&this.automaticAllowed(site)&&this.vault.enabled(site)){
    const epoch=this.vault.epoch(site),date=kstDate(this.now());
    const result=await this.recover(site,{automatic:true,userInitiated:true,signal});
-   const prepared={recoveryHandled:true,status:result.status};
+   const prepared={recoveryHandled:true,status:this.#catalogStatus(site,result)};
    if(result.submitted&&result.detail==='post_login_password_form'){
     const previous=this.last.get(site);
     // This callback annotates the existing attempt. It never grants another submit.
@@ -118,6 +119,10 @@ export class CredentialManager{
    return prepared;
   }
  }
+ #catalogStatus(site,result){
+  if(result.status!=='disabled'||!this.automaticAllowed(site)||!this.vault.enabled(site))return result.status;
+  return this.attempts.data.sites[site]?.disabled?'rejected':'already_submitted';
+ }
  async recoverCatalog(site,signal,{since}={}){
   if(!this.vault.has(site))return {status:'not_saved'};
   if(!this.vault.available())return {status:'storage_unavailable'};
@@ -128,7 +133,7 @@ export class CredentialManager{
    Number.isSafeInteger(since)&&since>0&&since<=this.now()&&kstDate(since)===kstDate(this.now())&&!this.attempts.reservedSince(site,since);
   if(!newAttemptAllowed())return {status:'already_submitted'};
   const result=await this.recover(site,{automatic:true,signal,beforeSubmit:()=>newAttemptAllowed()||'already_submitted'});
-  return result.status==='disabled'&&this.vault.enabled(site)?{...result,status:'already_submitted'}:result;
+  return {...result,status:this.#catalogStatus(site,result)};
  }
  async recover(site,options={}){
   if(!this.vault.has(site))return {status:'not_saved'};
@@ -162,23 +167,45 @@ export class CredentialManager{
    return page;
   }
   const load=page.load.bind(page),call=page.call.bind(page);let recovering=false,tried=false,target='';
+  const canTry=()=>!tried&&!recovering&&!page.closed&&!page.signal?.aborted&&
+   (purpose!=='entry'||automaticEntrySite(site))&&(!canRecover||canRecover())&&
+   (!page.dialogResult||page.dialogResult.status==='login'&&page.dialogResult.reason==='login_required');
   const recover=async()=>{
-   if(purpose==='entry'&&!automaticEntrySite(site)||recovering||tried||!this.automaticAllowed(site)||!this.vault.enabled(site))return false;
+   if(!target||!canTry()||!this.vault.enabled(site))return false;
+   if(!this.siteAvailable(site))throw Error('site_wait');
+   if(!this.automaticAllowed(site))return false;
+   const expired=page.dialogResult,epoch=this.vault.epoch(site);
+   const withinScope=()=>!page.closed&&!page.signal?.aborted&&this.vault.epoch(site)===epoch&&
+    (!canRecover||canRecover())&&(!page.dialogResult||page.dialogResult===expired);
    tried=true;recovering=true;
-   try{const result=await this.recover(site,{automatic:true,signal:page.signal});if(result.status==='authenticated'&&!page.signal.aborted){await load(target);return true;}return false;}
+   try{
+    const result=await this.recover(site,{automatic:true,signal:page.signal,withinScope});
+    if(result.status==='site_wait')throw Error('site_wait');
+    if(result.status!=='authenticated'||!withinScope()||!this.automaticAllowed(site)||!this.vault.enabled(site))return false;
+    if(expired&&page.dialogResult===expired)page.dialogResult=null;
+    await load(target);return withinScope()&&this.automaticAllowed(site)&&this.vault.enabled(site);
+   }
    finally{recovering=false;}
   };
+  page.resumeAfterLogin=async()=>allowedNavigation(site,page.url)&&
+   (['login','provider'].includes(page.route)||page.dialogResult?.status==='login'||page.entryObstacle?.()?.status==='login')&&await recover();
   page.load=async url=>{
    if(purpose==='entry'&&!automaticEntrySite(site))throw Error('disabled');target=url;await load(url);
-   if(purpose==='entry'&&!automaticEntrySite(site)||recovering||tried||!this.automaticAllowed(site)||!this.vault.enabled(site))return;
+   if(!canTry()||!this.automaticAllowed(site)||!this.vault.enabled(site))return;
    if(site==='docple'&&await page.hasDocpleReceipt?.(kstDate(this.now())))return;
    const state=await this.verifyPage(site,page);if(state!=='login_required')return;
    await recover();
   };
   page.call=async(name,args,options)=>{
-   const result=await call(name,args,options);
-   if(!name.startsWith('credential-')&&!(options?.navigation)&&(result.status==='login'||result.reason==='login_required')&&await recover())return {status:'loading',reason:'document_loading',events:[]};
-   return result;
+   if(name.startsWith('credential-')||options?.navigation||name==='doctorville-quiz-pilot.js'&&['submit','cancel'].includes(args?.[0]?.mode))return call(name,args,options);
+   const restored={status:'loading',reason:'document_loading',sessionRecovered:true,events:[]};
+   try{
+    const result=await call(name,args,options);
+    return (result.status==='login'||result.reason==='login_required')&&await recover()?restored:result;
+   }catch(error){
+    if((error.code??error.message)==='page_changed'&&await page.resumeAfterLogin())return restored;
+    throw error;
+   }
   };return page;
  }
 }

@@ -3,6 +3,7 @@ import {parseOfficialIdentity} from './entry-identity.js';
 import {readFileSync} from 'node:fs';
 import {allowedNavigation,siteById} from './security.js';
 import {kstDate,kstInstant} from './schedule.js';
+import {loginNoticeStatus} from './entry-dialog.js';
 const source=JSON.parse(readFileSync(new URL('../vendor/automation/manifest.json',import.meta.url),'utf8'));
 const nativeReasons=['collection_in_progress_or_cached','docple_visible_receipt','hmp_login_before_claim','site_wait','idle','running','finished','cancelled','suspended','manual_view_open','entry_priority','network_error','time_limit','storage_error','duplicate_prevented','unknown_result','disabled','paused','expired','reserved','attempting','clicked','confirmed','unknown','manual_clicked','retry_pending','not_registered','lecture_ended','provider_result_unconfirmed','today_status','list_unconfirmed','login_required','session_required','operation_unavailable','date_mismatch','scheduled','missed','read_only','no_banner','already_complete','no_target','page_changed','navigation_unconfirmed','policy_rejected','submission_reserved','discovery_started','success_receipt','scope_changed','worker_closed','task_limit','claim_not_authorized','manual_confirmation','site_dialog','confirmation_started','claim_started','brand_previous_no_banner','brand_daily_limit','brand_previous_unconfirmed','opens_later','day_changed'];
 const reasons=new Set([...source.reasons,...nativeReasons]);
@@ -46,6 +47,7 @@ export function quizNavigationAllowed(raw){
 }
 export function dailyDialog(task,message,attempted){
  const s=String(message||'').replace(/\s+/g,'');
+ if(loginNoticeStatus(message)==='blocked')return {accept:false,status:'unknown',reason:'manual_confirmation'};
  if(/로그인.*(?:필요|해주세요|바랍니다)|로그인후/.test(s))return {accept:false,status:'login',reason:'login_required'};
  if(task.kind==='quiz'&&/^(?:오늘|금일)(?:은|는|의|에는)?(?:(?:공휴일|휴일)(?:이므로|이라|로))?(?:(?:진행|제공)(?:하는|할)|등록된)?퀴즈(?:가|는|를)?(?:없습니다|없어요|없음|제공되지않습니다|진행하지않습니다|등록되지않았습니다)[.!。]?$/.test(s))return {accept:true,status:'none',reason:'today_quiz_unavailable_dialog'};
  if(!attempted)return {accept:false,status:'unknown',reason:'manual_confirmation'};

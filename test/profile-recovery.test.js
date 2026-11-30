@@ -152,6 +152,6 @@ test('explicit CKD collection does not consume the daily lease for a previous un
  const yesterday=clock.now()-86400000;
  manager.attempts.reserve('ckd',yesterday);manager.attempts.finish('ckd','unknown',yesterday);
  const result=await manager.prepareCollection('ckd',new AbortController().signal,{userInitiated:true});
- assert.equal(result.recoveryHandled,true);assert.equal(result.status,'disabled');
+ assert.equal(result.recoveryHandled,true);assert.equal(result.status,'already_submitted');
  assert.equal(manager.dailyFuses.summary().ckd,null);assert.equal(posts,0);
 });

@@ -220,6 +220,13 @@ test('a server wait raised during login is reported without reopening the catalo
  assert.deepEqual(s.catalogOpens,['hmp']);
  assert.equal(s.results.at(-1).reason,'site_wait');
 });
+test('an unresolved past Whodadoc login holds a new POST without misreporting consent off',async t=>{
+ const s=scenario(t,{selected:['whodadoc'],privateList:true});
+ previousAttempt(s.credentials,'whodadoc',yesterday,'login_required');s.reloadAttempts();
+ s.controller.quick();await s.settle();
+ assert.equal(s.credentials.vault.enabled('whodadoc'),true);
+ assert.deepEqual(s.posts,[]);assert.equal(s.results.at(-1).reason,'credential_unconfirmed');
+});
 
 test('CKD follows its reviewed login form when it appears between catalog load and verification',async t=>{
  const s=scenario(t,{selected:['ckd'],privateList:true,quickLanding:{redirect:true}});
