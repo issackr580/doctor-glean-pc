@@ -18,13 +18,16 @@ const lecture=(site,time)=>({site,date,time,title:'합성 '+time});
 const done=(...events)=>({status:'ok',coverage:true,done:true,events});
 const ids=['doctorville','keymedi'];
 
-function setup(t){
+function setup(t,{sites=ids,day=date}={}){
  const root=mkdtempSync(join(tmpdir(),'pc-am-catalog-'));
  const ledger=new LocalState(join(root,'state.json'));ledger.setPaused(false);
- let time=kstInstant(date,'08:09'),online=true,app;
+ let time=kstInstant(day,'08:09'),online=true,app,catalogHeld=false;
+ const cookieEpochs=new Map();
  t.after(()=>{app?.close();rmSync(root,{recursive:true,force:true});});
  const access={
-  at:value=>{time=kstInstant(date,value);},goOffline:()=>{online=false;},goOnline:()=>{online=true;},
+  at:value=>{time=kstInstant(day,value);},goOffline:()=>{online=false;},goOnline:()=>{online=true;},
+  holdCatalog:value=>{catalogHeld=value;},
+  refreshCookies:site=>cookieEpochs.set(site,(cookieEpochs.get(site)??0)+1),
   launch(read=site=>done(lecture(site,'13:00'))){
    app?.close();
    const now=()=>time,files=join(root,'workflows.json');
@@ -32,22 +35,24 @@ function setup(t){
    const report={opened:[],read:[],prepared:[],daily:0,logins:0};
    const collector=new CatalogRunner({now,online:()=>online,store,
     prepareCollection:site=>report.prepared.push(site),recoverLogin:()=>{report.logins++;return false;},
+    onStoredResult:result=>automation.catalogSiteFinished(result),
     createPage:async profile=>({
      open(){report.opened.push(profile.id);},
      read(){report.read.push(profile.id);return read(profile.id);},close(){},
     }),sleep:async()=>{}});
    let automation;
-   const queue=new CatalogQueue({now,validDate:day=>day===date,busy:()=>automation.busy||collector.sleeping||collector.snapshot().running,
+   const queue=new CatalogQueue({now,validDate:selectedDay=>selectedDay===day,busy:()=>catalogHeld||automation.busy||collector.sleeping||collector.snapshot().running,
+    context:site=>cookieEpochs.get(site)??0,accountContext:()=>0,
     start:async(day,targets,at,options)=>{
      const run=collector.start(day,targets,options),morningRecovery=options.morningRecoverySites.length>0;
      automation.catalogStarted(day,at,{morningRecovery});await run;
-     automation.catalogFinished(day,targets,collector.snapshot(),at,{morningRecovery});
+     automation.catalogFinished(day,targets,collector.snapshot(),at,{morningRecovery,siteResultsApplied:true});
     }});
    automation=new AutomationController({now,ledger,file:files,createPage(){throw Error('unexpected daily page');},
     isManualOpen:()=>false,catalog:day=>store.view(day).results,catalogBusy:()=>collector.snapshot().running,
-    queueCatalog:(day,at,{morningRecovery=false,ids:targets=ids}={})=>queue.request(day,targets,{morningAt:at,morningRecovery}),
+    queueCatalog:(day,at,{morningRecovery=false,ids:targets=sites}={})=>queue.request(day,targets,{automatic:true,morningAt:at,morningRecovery}),
     morningCatalogQueued:(day,at)=>queue.hasMorning(day,at),networkOnline:()=>online,
-    morningRecoverySites:(day,row)=>unfinishedMorningCatalog(day,ids,store.view(day).results,row.catalogRequestedAt),
+    morningRecoverySites:(day,row)=>unfinishedMorningCatalog(day,sites,store.view(day).results,row.catalogRequestedAt),
     onChange:()=>{if(!automation?.busy)queueMicrotask(()=>queue.pump());}});
    clearInterval(automation.timer);
    automation.daily.run=async()=>{report.daily++;return {reason:'finished'};};
@@ -128,4 +133,60 @@ test('an older receipt with daily work finished but no catalog start retries onl
  const record=resumed.automation.store.day(date).morning;
  assert.equal(record.status,'complete');assert.equal(record.catalogChecked,true);
  assert.ok(record.catalogStartedAt&&record.catalogResumeAt);
+});
+
+test('preview.52 recovers a legacy morning receipt marked complete after only two of five sites and reserves new reads',async t=>{
+ const day='2026-11-30',missing=['doctorville','keymedi','hmp'],observed=['intermd','medigate'];
+ const s=setup(t,{sites:[...missing,...observed],day}),original=s.launch();
+ original.automation.store.setFeature('morning',true);
+ original.automation.store.setFeature('entry',true);
+ original.automation.store.setEntrySites([...missing,'medigate']);
+ const stamp=kstInstant(day,'08:11');
+ original.automation.store.record(day,'morning',{status:'complete',reason:'finished',dailyChecked:true,catalogChecked:true,
+  catalogRequestedAt:stamp,catalogStartedAt:stamp+30_000,catalogFinishedAt:stamp+43_000},stamp+43_000);
+ const fresh=(site,time)=>({...lecture(site,time),date:day,registrationStatus:'registered'});
+ for(const site of missing)original.store.record(site,day,done(fresh(site,'13:00')),kstInstant('2026-11-29','14:25'));
+ for(const site of observed)original.store.record(site,day,done(),stamp+43_000);
+ s.at('14:19');const reopened=s.launch(site=>done(fresh(site,'18:00')));
+ reopened.automation.tick();await flush();
+ assert.deepEqual(reopened.report.read,missing);
+ assert.equal(reopened.report.daily,0);assert.equal(reopened.report.logins,0);
+ assert.deepEqual(reopened.automation.store.entries(day).map(row=>[row.site,row.time,row.status]),
+  missing.map(site=>[site,'18:00','reserved']));
+ assert.equal(Object.keys(reopened.automation.ledger.snapshot().jobs).length,0);
+});
+
+test('a saved site result creates reservations before a later unread site is cancelled',async t=>{
+ const s=setup(t);
+ const app=s.launch(site=>site==='doctorville'?done({...lecture(site,'18:00'),registrationStatus:'registered'}):new Promise(()=>{}));
+ app.automation.store.setFeature('entry',true);app.automation.store.setEntrySites(['doctorville']);
+ app.automation.setFeature('morning',true);s.at('08:12');app.automation.tick();await flush();
+ assert.deepEqual(app.report.read,ids);
+ const booked=()=>app.automation.store.entries(date).map(row=>[row.site,row.time,row.status]);
+ assert.deepEqual(booked(),[['doctorville','18:00','reserved']]);
+ app.collector.cancel();
+ assert.deepEqual(booked(),[['doctorville','18:00','reserved']]);
+ assert.equal(Object.keys(app.automation.ledger.snapshot().jobs).length,0);
+});
+
+test('the scheduled morning batch reserves eligible 13:00 lectures despite cookie refreshes while waiting',async t=>{
+ const day='2026-11-30',withLectures=['doctorville','keymedi','hmp'];
+ const sites=[...withLectures,'intermd','medigate'];
+ const s=setup(t,{day,sites});
+ const app=s.launch(site=>withLectures.includes(site)?done({
+  ...lecture(site,'13:00'),date:day,registrationStatus:'registered',
+ }):done());
+ app.automation.store.setFeature('entry',true);
+ app.automation.store.setEntrySites([...withLectures,'medigate']);
+ app.automation.setFeature('morning',true);
+ s.holdCatalog(true);s.at('08:12');app.automation.tick();await flush();
+ assert.deepEqual(app.queue.snapshot().map(item=>item.site),sites);
+ for(const site of withLectures)s.refreshCookies(site);
+ s.holdCatalog(false);app.queue.pump();await flush();
+ assert.deepEqual(app.report.read,sites);
+ assert.deepEqual(app.automation.store.entries(day).map(row=>[row.site,row.time,row.status]),
+  withLectures.map(site=>[site,'13:00','reserved']));
+ s.at('13:01');
+ assert.ok(app.automation.entry.due());
+ assert.equal(Object.keys(app.automation.ledger.snapshot().jobs).length,0);
 });

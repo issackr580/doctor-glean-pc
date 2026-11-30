@@ -92,10 +92,14 @@ export class AutomationController{
   const date=kstDate(this.now()),row=this.store.day(date).morning;
   if(row?.catalogRequestedAt&&(!row.catalogChecked||this.morningRecoverySites(date,row)?.length))this.store.record(date,'morning',{...row,status:'cancelled',reason:'cancelled'});
  }
- catalogFinished(date,ids,state,requestedAt,{morningRecovery=false}={}){
+ catalogSiteFinished(result){
+  if(this.closed||!result||result.date!==kstDate(this.now()))return;
+  this.entry.reserveCatalog(result.date,{[result.site]:result});
+ }
+ catalogFinished(date,ids,state,requestedAt,{morningRecovery=false,siteResultsApplied=false}={}){
   if(this.closed||date!==kstDate(this.now())||state.reason!=='finished')return;
   const results=this.catalog(date);
-  this.entry.reserveCatalog(date,Object.fromEntries(ids.filter(id=>results[id]).map(id=>[id,results[id]])));
+  if(!siteResultsApplied)this.entry.reserveCatalog(date,Object.fromEntries(ids.filter(id=>results[id]).map(id=>[id,results[id]])));
   if(ids.includes('doctorville'))this.survey.seed(date,results.doctorville);
   const morning=this.store.day(date).morning;
   if(morning?.catalogRequestedAt===requestedAt&&requestedAt&&morning.catalogStartedAt&&morning.status!=='cancelled'){

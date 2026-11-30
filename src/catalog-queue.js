@@ -25,7 +25,16 @@ export class CatalogQueue {
  }
  pump(){
   if(this.disposed||this.starting||this.busy()||!this.pending.size)return;
-  for(const [id,item] of this.pending)if(!this.validDate(item.date)||(item.quick?item.account!==this.accountContext(id):item.automatic&&item.scope!==this.context(id)))this.pending.delete(id);
+  for(const [id,item] of this.pending){
+   const scope=this.context(id);
+   // The morning batch may wait while a site refreshes cookies during an
+   // earlier task. Start on the live profile for the same saved account.
+   const accountBound=item.quick||!!item.morningAt;
+   if(!this.validDate(item.date)||(accountBound?item.account!==this.accountContext(id):item.automatic&&item.scope!==scope)){
+    this.pending.delete(id);continue;
+   }
+   if(item.morningAt)item.scope=scope;
+  }
   const date=this.pending.values().next().value?.date;if(!date)return;
   const batch=[...this.pending].filter(([,item])=>item.date===date),generation=this.generation,automaticGeneration=this.automaticGeneration;
   this.starting=true;

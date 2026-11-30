@@ -64,3 +64,19 @@ test('a queued explicit Doctorville sweep survives a normal refresh and collapse
  release();await new Promise(resolve=>setImmediate(resolve));queue.close();
  assert.deepEqual(calls,[false,true]);
 });
+
+test('the pending morning batch keeps the same accounts through cookie refreshes and drops a replaced account',async()=>{
+ const sites=['doctorville','keymedi','hmp','intermd','medigate'];
+ for(const accountReplaced of [false,true]){
+  const cookies=new Map(),accounts=new Map(),opened=[];
+  let busy=true;
+  const queue=new CatalogQueue({busy:()=>busy,validDate:()=>true,
+   accountContext:site=>accounts.get(site)??0,context:site=>[accounts.get(site)??0,cookies.get(site)??0].join(':'),
+   start:async(_date,ids)=>opened.push(...ids)});
+  queue.request('2026-11-30',sites,{automatic:true,morningAt:1});
+  for(const site of ['doctorville','keymedi','hmp'])cookies.set(site,1);
+  if(accountReplaced)accounts.set('medigate',1);
+  busy=false;queue.pump();await new Promise(resolve=>setImmediate(resolve));queue.close();
+  assert.deepEqual(opened,accountReplaced?sites.slice(0,-1):sites);
+ }
+});
