@@ -441,6 +441,26 @@ export class EntryRunner{
       }catch{/* The initial entry remains consumed even if its popup closed or changed. */}
      }
      trace.event('navigation_observed',{navigationObserved:receipt.navigationObserved,pageGeneration:page.version});
+     if(job.site==='keymedi'&&receipt.status==='clicked'){
+      receipt.playback=receipt.navigationObserved?'not_ready':'navigation_unconfirmed';
+      const url=page.url,version=page.version;
+      const current=()=>allowed()&&this.now()<=job.deadline&&page.url===url&&page.version===version&&allowedNavigation('keymedi',url);
+      if(receipt.navigationObserved&&current())try{
+       // Use only the existing post-click document and its original player.
+       // These reads do not navigate, dispatch, or start playback.
+       const check=mode=>page.call('auto-entry.js',[nativeJob(),mode],{authorize:current});
+       if((await check('entry_probe')).status==='player_observed'&&current()){
+        receipt.playerObserved=true;
+        const sample=await check('playback_probe');
+        if(sample.status==='playing_observed'&&current())receipt.playback='playing_observed';
+        else if(sample.status==='not_checked'&&current()){
+         await this.sleep(1200,controller.signal);
+         if(current()&&(await check('playback_probe')).status==='playing_observed'&&current())receipt.playback='playing_observed';
+        }
+        trace.event('playback_observed',{status:receipt.playback});
+       }
+      }catch{/* The original entry remains consumed if the observation fails. */}
+     }
      if(job.site==='hmp'){
       receipt.playback='navigation_unconfirmed';
       if(receipt.navigationObserved&&allowed()){const playback=await page.call('auto-entry.js',[nativeJob(),'playback_start']);receipt.playback=playback.status;await this.sleep(1200,controller.signal);if(allowed()){receipt.playback=(await page.call('auto-entry.js',[nativeJob(),'playback_probe'])).status;trace.event('playback_observed',{playback:receipt.playback});}}

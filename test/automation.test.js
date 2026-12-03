@@ -60,6 +60,32 @@ test('a late login route resumes the same entry after verified recovery within i
   assert.deepEqual([loads,recoveries,clicks],[late?1:2,1,late?0:1]);
  }
 });
+test('Keymedi measures the existing player after one click without starting it or following another document',async t=>{
+ for(const scenario of ['playing','no_player','document_changed']){
+  const {clock,ledger,store}=setup(t,'13:00:31');store.setFeature('entry',true);store.setEntrySites(['keymedi']);
+  const calls=[];
+  const p=page(async(_name,[,mode])=>{
+   calls.push(mode);
+   if(mode==='inspect')return {status:'ready',targetMatched:true,matchedTargets:1,entryControls:1};
+   if(mode==='click'){
+    assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'attempting');
+    p.url='https://www.keymedi.com/meditv/live/fixture';p.version++;
+    return {status:'clicked',reason:'entry_clicked'};
+   }
+   if(mode==='entry_probe')return {status:scenario==='no_player'?'target_missing':'player_observed'};
+   if(mode==='playback_probe')return {status:calls.filter(item=>item===mode).length===1?'not_checked':'playing_observed'};
+   assert.fail('unexpected player action');
+  });
+  const sleep=async ms=>{await clock.sleep(ms);if(ms===1200&&scenario==='document_changed')p.version++;};
+  const runner=new EntryRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep});
+  runner.reserveCatalog(date,{keymedi:{status:'ok',events:[{site:'keymedi',date,time:'13:00',title:'합성 강의'}]}});
+  await runner.run(runner.due());
+  const {receipt}=store.entries(date)[0];
+  assert.equal(receipt.status,'clicked');assert.equal(receipt.navigationObserved,true);
+  assert.equal(receipt.playerObserved,scenario==='no_player'?undefined:true);assert.equal(receipt.playback,scenario==='playing'?'playing_observed':'not_ready');
+  assert.deepEqual(calls,['inspect','click','entry_probe',...Array(scenario==='playing'?2:scenario==='no_player'?0:1).fill('playback_probe')]);
+ }
+});
 test('daily tasks do not recover past a server wait, during read-only inspection, or after a claim',async t=>{
  for(const mode of ['site_wait','read_only','after_claim']){
   const {root,clock,ledger,store}=setup(t);store.setFeature('dailyClaim',true);
