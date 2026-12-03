@@ -11,18 +11,23 @@ export class DoctorvilleQuizRunner{
   const began=this.now(),nonce=randomUUID().replace(/-/g,''),visited=new Set();let productName='',phase='today',ticket=null,quizId=0,submitted=false,receipt={status:'unknown',reason:'unknown_result'};
   const valid=()=>!signal.aborted&&date===kstDate(this.now())&&this.now()-began<95000&&allowed();
   const call=(mode,extra={})=>page.call('doctorville-quiz-pilot.js',[{mode,nonce,expectedUrl:page.url,date,openQuiz:true,...extra}]);
+  const loginRoute=()=>['login','provider'].includes(page.route);
   try{
    onProgress('닥터빌 당일 퀴즈 찾는 중');
-   await page.load('https://www.doctorville.co.kr/product/main');visited.add(page.url);
+   await page.load('https://www.doctorville.co.kr/product/main');
+   if(loginRoute()&&!await page.resumeAfterLogin?.()){receipt={status:'login',reason:'login_required'};return receipt;}
+   if(!valid())throw Error('scope_changed');
+   visited.add(page.url);
    // A user may already have participated on another device. Read the dated
    // provider status before product discovery and never reserve another submit.
-   const existing=await page.call('daily.js',[{site:'doctorville',kind:'quiz',date,autoClaim:false,attempted:false,checkId:nonce}]);
+   const readExisting=()=>page.call('daily.js',[{site:'doctorville',kind:'quiz',date,autoClaim:false,attempted:false,checkId:nonce}]);
+   let existing=await readExisting();if(existing.sessionRecovered&&valid())existing=await readExisting();
    if(existing.status==='complete'&&existing.reason==='today_quiz_visual'){receipt={status:'complete',reason:'already_participated'};return receipt;}
    if(existing.status==='failed'&&existing.reason==='today_quiz_visual'){receipt={status:'wrong',reason:'today_quiz_visual'};return receipt;}
    if(existing.status==='login'){receipt={status:'login',reason:'login_required'};return receipt;}
    let missingAt=0;
    while(valid()){
-    if(['login','provider'].includes(page.route)){receipt={status:'login',reason:'login_required'};return receipt;}
+    if(loginRoute()){if(await page.resumeAfterLogin?.())continue;receipt={status:'login',reason:'login_required'};return receipt;}
     if(!quizNavigationAllowed(page.url))throw Error('policy_rejected');
     const request={phase,date,expectedUrl:page.url,...(productName?{productName}:{})};
     let reply=await page.call('doctorville-quiz-journey.js',[request]);
@@ -41,8 +46,18 @@ export class DoctorvilleQuizRunner{
    }
    if(!valid())throw Error('scope_changed');
    onProgress('닥터빌 퀴즈 참여 상태 확인 중');
+   if(loginRoute()&&!await page.resumeAfterLogin?.()){receipt={status:'login',reason:'login_required'};return receipt;}
    let reply=await call('prepare');
-   while(valid()&&reply.status==='loading'){await this.sleep(350,signal);reply=await call('read');}
+   while(valid()&&reply.status==='loading'){
+    await this.sleep(350,signal);
+    if(!valid())throw Error('scope_changed');
+    let mode=reply.sessionRecovered?'prepare':'read';
+    if(loginRoute()){
+     if(!await page.resumeAfterLogin?.()){receipt={status:'login',reason:'login_required'};return receipt;}
+     mode='prepare';
+    }
+    reply=await call(mode);
+   }
    if(reply.status==='stopped'){
     receipt={status:reply.reason==='already_participated'?'complete':reply.reason==='login_required'?'login':'unknown',reason:safeReason(reply.reason)};return receipt;
    }

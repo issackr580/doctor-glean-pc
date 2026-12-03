@@ -66,14 +66,17 @@ export class DailyRunner{
       }
      }
      const create=readOnly&&this.createInspectionPage?this.createInspectionPage:this.createPage;
-     run.page=await create(task.site,controller.signal,{onDialog:message=>dailyDialog(task,message,run.claimSent)});
-     const page=run.page;
      const quizAllowed=()=>!readOnly&&this.taskSelected(key)&&!this.ledger.snapshot().paused&&this.store.features().quizAuto&&allowed();
+     const quizTask=task.key==='doctorville:quiz';
+     const canRecover=()=>!run.claimSent&&(quizTask?quizAllowed():mayAct())&&this.now()-taskBegan<(quizTask?95000:45000);
+     run.page=await create(task.site,controller.signal,{canRecover,onDialog:message=>dailyDialog(task,message,run.claimSent)});
+     const page=run.page;
      if(task.key==='doctorville:quiz'&&quizAllowed()){
       receipt=await this.quiz.run(page,date,{signal:controller.signal,allowed:quizAllowed,onProgress:publish,onSubmit:()=>{run.claimSent=true;emit('dispatch',{attempted:true});}});
      }else{
       await page.load(task.url);const menuMarkers=new Set();
       while(allowed()&&this.now()-taskBegan<150000){
+       if((page.dialogResult?.status==='login'||['login','provider'].includes(page.route))&&await page.resumeAfterLogin?.())continue;
        if(page.dialogResult){receipt=page.dialogResult;break;}
        if(['login','provider'].includes(page.route)){receipt={status:'login',reason:'login_required'};break;}
        const brandSlot=task.kind==='brand2'?1:0,primary=dailyTicket(task,date,brandSlot,this.now()),confirmation=dailyTicket(task,date,1,this.now());
@@ -110,6 +113,7 @@ export class DailyRunner{
      }
     }catch(error){receipt={status:'unknown',reason:safeReason(controller.signal.aborted?run.reason==='finished'?'cancelled':run.reason:error.code??error.message)};}
     finally{
+     if(run.claimSent&&receipt.status==='login')receipt={status:'unknown',reason:'provider_result_unconfirmed'};
      for(const ticket of tickets)this.ledger.finish(ticket,receipt.status==='complete'?'confirmed':'unknown',this.now());
      emit('result',{...cleanReceipt(receipt,this.now()),attempted:receipt.submitted===true||tickets.length>0,elapsedMs:Math.max(0,this.now()-taskBegan),evidence:receipt.status==='complete'?receipt.submitted===true||tickets.length>0?'observed_after_pc_action':'existing_observed':'unconfirmed'});
      receipt={...receipt,attempted:receipt.attempted===true||receipt.submitted===true||tickets.length>0||old?.attempted===true,reads,navigations,elapsedMs:Math.max(0,this.now()-taskBegan)};

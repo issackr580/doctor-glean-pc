@@ -14,6 +14,7 @@ import {kstDate,kstInstant} from '../src/schedule.js';
 import {atomicJson} from '../src/atomic-json.js';
 import {AutomationController} from '../src/automation-controller.js';
 import {CredentialManager} from '../src/credential-manager.js';
+import {siteById} from '../src/security.js';
 const date=kstDate(),at=time=>kstInstant(date,time);
 function setup(t,time='12:00'){
  const root=mkdtempSync(join(tmpdir(),'pc-automation-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -23,7 +24,93 @@ function setup(t,time='12:00'){
  return {root,clock,ledger,store};
 }
 function page(handler){return {closed:false,url:'https://www.doctorville.co.kr/event/attend',route:'daily',version:1,load:async function(url){this.url=url;this.version++;},call:handler,allowPopups(){},close(){this.closed=true;}};}
+function recoveryManager(root,now,site){
+ const manager=new CredentialManager({directory:root,applicationId:'task-auth-fixture',now,
+  protect:{available:()=>true,encrypt:()=>Buffer.from([1])},automaticAllowed:()=>true,isManualOpen:()=>false});
+ manager.vault.save(site,{id:'synthetic',password:'synthetic'},true,now());return manager;
+}
 const claim={type:'claim',selector:'#claim',label:'출석하기'};
+test('attendance continues after authenticated reload even when the old page raised a login alert',async t=>{
+ const {root,clock,ledger,store}=setup(t);store.setFeature('dailyClaim',true);
+ const manager=recoveryManager(root,clock.now,'doctorville');let loads=0,recoveries=0,inspections=0;
+ manager.recover=async()=>{recoveries++;return {status:'authenticated'};};
+ const createPage=async(site,signal,options)=>{
+  const p=page(async name=>name==='credential-login.js'?{status:'login_required'}:(inspections++,{status:'complete',reason:'doctorville_attendance_button'}));p.signal=signal;
+  p.load=async url=>{p.url=url;p.version++;if(++loads===1)p.dialogResult={status:'login',reason:'login_required'};};
+  return manager.wrapPage(site,p,options);
+ };
+ await new DailyRunner({ledger,store,createPage,now:clock.now,sleep:clock.sleep}).run(['doctorville:attendance']);
+ assert.deepEqual([loads,recoveries,inspections,store.day(date).daily['doctorville:attendance'].status],[2,1,1,'complete']);
+});
+test('a late login route resumes the same entry after verified recovery within its original deadline',async t=>{
+ for(const late of [false,true]){
+  const {root,clock,ledger,store}=setup(t,'13:00:31');store.setFeature('entry',true);store.setEntrySites(['intermd']);
+  const manager=recoveryManager(root,clock.now,'intermd');let loads=0,recoveries=0,clicks=0;
+  manager.recover=async(_site,{withinScope})=>{recoveries++;assert.equal(withinScope(),true);if(late){clock.advance(600000);assert.equal(withinScope(),false);}return {status:'authenticated'};};
+  const createPage=async(site,signal,options)=>{
+   const p=page(async(name,[,mode])=>{
+    if(name==='credential-login.js'){if(loads===1){p.url='https://www.intermd.co.kr/login.do';p.route='login';}return {status:'unknown'};}
+    if(mode==='click'){assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'attempting');clicks++;return {status:'clicked',attempted:true};}
+    return {status:'ready',targetMatched:true,matchedTargets:1};
+   });p.signal=signal;p.load=async url=>{assert.ok(!url.includes('login'));p.url=url;p.route='catalog';p.version++;loads++;};
+   return manager.wrapPage(site,p,options);
+  };
+  const runner=new EntryRunner({ledger,store,createPage,now:clock.now,sleep:clock.sleep});runner.reserveCatalog(date,{intermd:{status:'ok',events:[{site:'intermd',date,time:'13:00',title:'합성 강의'}]}});
+  await runner.run(runner.due());
+  assert.deepEqual([loads,recoveries,clicks],[late?1:2,1,late?0:1]);
+ }
+});
+test('Keymedi measures the existing player after one click without starting it or following another document',async t=>{
+ for(const scenario of ['playing','no_player','document_changed']){
+  const {clock,ledger,store}=setup(t,'13:00:31');store.setFeature('entry',true);store.setEntrySites(['keymedi']);
+  const calls=[];
+  const p=page(async(_name,[,mode])=>{
+   calls.push(mode);
+   if(mode==='inspect')return {status:'ready',targetMatched:true,matchedTargets:1,entryControls:1};
+   if(mode==='click'){
+    assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'attempting');
+    p.url='https://www.keymedi.com/meditv/live/fixture';p.version++;
+    return {status:'clicked',reason:'entry_clicked'};
+   }
+   if(mode==='entry_probe')return {status:scenario==='no_player'?'target_missing':'player_observed'};
+   if(mode==='playback_probe')return {status:calls.filter(item=>item===mode).length===1?'not_checked':'playing_observed'};
+   assert.fail('unexpected player action');
+  });
+  const sleep=async ms=>{await clock.sleep(ms);if(ms===1200&&scenario==='document_changed')p.version++;};
+  const runner=new EntryRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep});
+  runner.reserveCatalog(date,{keymedi:{status:'ok',events:[{site:'keymedi',date,time:'13:00',title:'합성 강의'}]}});
+  await runner.run(runner.due());
+  const {receipt}=store.entries(date)[0];
+  assert.equal(receipt.status,'clicked');assert.equal(receipt.navigationObserved,true);
+  assert.equal(receipt.playerObserved,scenario==='no_player'?undefined:true);assert.equal(receipt.playback,scenario==='playing'?'playing_observed':'not_ready');
+  assert.deepEqual(calls,['inspect','click','entry_probe',...Array(scenario==='playing'?2:scenario==='no_player'?0:1).fill('playback_probe')]);
+ }
+});
+test('daily tasks do not recover past a server wait, during read-only inspection, or after a claim',async t=>{
+ for(const mode of ['site_wait','read_only','after_claim']){
+  const {root,clock,ledger,store}=setup(t);store.setFeature('dailyClaim',true);
+  const manager=recoveryManager(root,clock.now,'doctorville');let logins=0,clicks=0;
+  manager.siteAvailable=()=>mode!=='site_wait';
+  manager.recover=async()=>{logins++;return {status:'authenticated'};};
+  const createPage=async(site,signal,options)=>{
+   const p=page(async(name,[input])=>{
+    if(name==='credential-login.js')return {status:'unknown'};
+    if(mode!=='after_claim'||clicks)return {status:'login',reason:'login_required'};
+    if(input.phase==='execute'){clicks++;return {status:'pending',executed:true};}
+    return {status:'action',reason:'claim_available',action:claim};
+   });p.signal=signal;
+   return manager.wrapPage(site,p,options);
+  };
+  const runner=new DailyRunner({ledger,store,createPage,now:clock.now,sleep:clock.sleep});
+  await runner.run(['doctorville:attendance'],{readOnly:mode==='read_only'});
+  assert.equal(logins,0);assert.equal(clicks,mode==='after_claim'?1:0);
+  if(mode==='site_wait')assert.equal(store.day(date).daily['doctorville:attendance'].reason,'site_wait');
+  if(mode==='after_claim'){
+   assert.equal(Object.values(new LocalState(join(root,'state.json')).snapshot().jobs)[0].state,'unknown');
+   assert.equal(store.day(date).daily['doctorville:attendance'].reason,'provider_result_unconfirmed');
+  }
+ }
+});
 test('new features default off and diagnostics discard provider text and IDs',t=>{
  const {store}=setup(t);assert.ok(Object.values(store.features()).every(v=>v===false));
  store.record(date,'doctorville:attendance',{status:'complete',reason:'today_status',account:'private',url:'https://private.invalid/',answers:[1],html:'private'});
@@ -279,6 +366,30 @@ test('quiz already completed on another device never starts ambiguous product di
  const p=page(async(name)=>{if(name==='daily.js')return {status:'complete',reason:'today_quiz_visual'};if(name==='doctorville-quiz-journey.js')discovery++;return {status:'stopped',reason:'product_link_ambiguous'};});
  const result=await new DoctorvilleQuizRunner({ledger,store,now:clock.now,sleep:clock.sleep}).run(p,date,{signal:new AbortController().signal,allowed:()=>true});
  assert.equal(result.status,'complete');assert.equal(result.reason,'already_participated');assert.equal(discovery,0);assert.equal(Object.keys(ledger.snapshot().jobs).length,0);assert.equal(store.day(date).quizAuto.submitted,false);
+});
+test('a quiz product redirect during preparation rebuilds the original form after authentication',async t=>{
+ const {root,clock,ledger,store}=setup(t);store.setFeature('quizAuto',true);
+ const manager=recoveryManager(root,clock.now,'doctorville');const loads=[];let preparations=0,recoveries=0,submits=0;
+ manager.recover=async()=>{recoveries++;return {status:'authenticated'};};
+ const product='https://www.doctorville.co.kr/product/productView?pId=123';
+ const createPage=async(site,signal,options)=>{
+  const p=page(async(name,[input])=>{
+   if(name==='credential-login.js')return {status:'authenticated'};
+   if(name==='daily.js')return {status:'pending',reason:'today_quiz_visual'};
+   if(name==='doctorville-quiz-journey.js')return {status:'navigate',url:product,productName:'합성 제품'};
+   if(input.mode==='prepare'){
+    if(++preparations===1){p.url=siteById('doctorville').loginUrl;p.route='provider';p.version++;throw Error('page_changed');}
+    return {status:'ready',attemptCount:0,quizId:123};
+   }
+   if(input.mode==='submit'){assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'attempting');submits++;return {status:'success',reason:'success_receipt'};}
+   return {status:'stopped',reason:'cancelled'};
+  });p.signal=signal;p.load=async url=>{loads.push(url);p.url=url;p.route='quiz';p.version++;};
+  return manager.wrapPage(site,p,options);
+ };
+ const quiz=new DoctorvilleQuizRunner({ledger,store,now:clock.now,sleep:clock.sleep});
+ await new DailyRunner({ledger,store,createPage,quiz,now:clock.now,sleep:clock.sleep}).run(['doctorville:quiz']);
+ assert.deepEqual(loads,['https://www.doctorville.co.kr/product/main',product,product]);
+ assert.deepEqual([recoveries,preparations,submits,store.day(date).quizAuto.status],[1,2,1,'complete']);
 });
 test('desktop quiz duplicate-link recovery still reserves the daily submit before the original handler',async t=>{
  const {clock,ledger,store}=setup(t);let sent=0;

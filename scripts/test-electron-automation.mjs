@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {AutomationPage} from '../src/automation-page.js';
 import {DailyRunner} from '../src/daily-runner.js';
 import {DoctorvilleQuizRunner} from '../src/doctorville-quiz-runner.js';
+import {CredentialManager} from '../src/credential-manager.js';
 import {LocalState} from '../src/local-state.js';
 import {WorkflowStore} from '../src/workflow-store.js';
 import {remotePreferences} from '../src/security.js';
@@ -106,6 +107,47 @@ async function run(){
  // Unknown native confirmation is dismissed without a POST.
  mode='unknown-confirm';const otherLedger=new LocalState(join(root,'other-state.json'));otherLedger.setPaused(false);const otherStore=new WorkflowStore(join(root,'other-workflows.json'));otherStore.setFeature('dailyClaim',true);
  await new DailyRunner({ledger:otherLedger,store:otherStore,createPage}).run(['doctorville:attendance']);check('unrelated account confirmation is dismissed without submitting',attendance===1&&otherStore.day().daily['doctorville:attendance'].status==='unknown');
+ const recoveredPrefs={...remotePreferences('doctorville'),partition:'attendance-recovery-fixture'};
+ const recoveredLedger=new LocalState(join(root,'recovery-state.json'));recoveredLedger.setPaused(false);
+ const recoveredStore=new WorkflowStore(join(root,'recovery-workflows.json'));recoveredStore.setFeature('dailyClaim',true);
+ let recoveryPosts=0,recoveredAttendance=0,recoveryLoads=0,authenticated=false;
+ const profile=session.fromPartition(recoveredPrefs.partition);
+ await profile.protocol.handle('https',async request=>{
+  const url=new URL(request.url),headers={'content-type':'text/html; charset=utf-8'};
+  if(request.method==='POST'){
+   if(url.hostname==='mims-account.shop.co.kr'&&url.pathname==='/apis/auth/login'){
+    const attempts=JSON.parse(readFileSync(join(root,'credential-attempts-v1.json'),'utf8'));
+    assert.equal(attempts.sites.doctorville.status,'submitted');recoveryPosts++;authenticated=true;
+   }else if(url.pathname==='/recovery-attendance-submit'&&authenticated){
+    assert.equal(Object.values(recoveredLedger.snapshot().jobs)[0].state,'attempting');recoveredAttendance++;
+   }else assert.fail('unexpected synthetic POST');
+   return new Response('{}',{headers:{'content-type':'application/json'}});
+  }
+  if(url.hostname==='mims-account.shop.co.kr')return new Response(fixture(`<form><input name="identifier" id="identifier"><input name="password" id="password" type="password"><button type="submit">로그인</button></form><script>
+   const form=document.querySelector('form');Object.defineProperty(form,'__reactProps$synthetic',{value:{onSubmit(){}}});
+   form.addEventListener('submit',async event=>{event.preventDefault();await fetch('/apis/auth/login',{method:'POST'});location.href='https://www.doctorville.co.kr/seminar/main';});</script>`),{headers});
+  if(url.pathname==='/event/attend'){
+   recoveryLoads++;
+   if(!authenticated)return new Response(fixture('<form><input type="password"></form>'),{headers});
+   return new Response(fixture(`<a href="/logout">로그아웃</a><main><h2>오늘 출석체크</h2><button class="btn point_down">오늘 출석하기</button></main><script>
+    document.querySelector('button').onclick=async event=>{const button=event.target;await fetch('/recovery-attendance-submit',{method:'POST'});button.textContent='오늘 출석체크 완료';};</script>`),{headers});
+  }
+  return new Response(fixture(authenticated?'<main><a href="/logout">로그아웃</a></main>':''),{headers});
+ });
+ const manager=new CredentialManager({directory:root,applicationId:'native-attendance-recovery-fixture',
+  protect:{available:()=>true,encrypt:()=>Buffer.from([1]),decrypt:()=>JSON.stringify({schemaVersion:1,applicationId:'native-attendance-recovery-fixture',site:'doctorville',id:'SYNTHETIC_USER',password:'SYNTHETIC_PASSWORD'})},
+  automaticAllowed:()=>true,isManualOpen:()=>false,createPage:async(site,signal)=>new AutomationPage(site,signal,recoveredPrefs)});
+ manager.vault.save('doctorville',{id:'SYNTHETIC_USER',password:'SYNTHETIC_PASSWORD'},true);
+ const recoveryPage=async(site,signal,options)=>{
+  const p=new AutomationPage(site,signal,recoveredPrefs,options),load=p.load.bind(p);
+  p.load=async url=>{
+   await load(url);
+   if(!authenticated)await p.current.webContents.executeJavaScript('alert("로그인이 필요합니다.")');
+  };
+  return manager.wrapPage(site,p,options);
+ };
+ await new DailyRunner({ledger:recoveredLedger,store:recoveredStore,createPage:recoveryPage}).run(['doctorville:attendance']);
+ check('authenticated reload discards the old native login dialog and resumes the same attendance page',recoveryPosts===1&&recoveryLoads===2&&recoveredAttendance===1&&recoveredStore.day().daily['doctorville:attendance'].status==='complete');
  check('all worker windows are released after tasks',BrowserWindow.getAllWindows().length===0);
  const unhandled=[],observe=error=>unhandled.push(error);process.on('unhandledRejection',observe);
  try{

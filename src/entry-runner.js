@@ -25,6 +25,7 @@ export class EntryRunner{
   trace.event('inspect',{targetSource:'catalog',catalogReference:!ref?'missing':ref.status==='navigate'?(ref.scheduleChanged?'schedule_changed':'matched'):ref.status==='ambiguous'?'ambiguous':'unsafe',readOnly:true});
   if(!ref)return {used:false};
   if(ref.status!=='navigate')return {used:false,reply:ref};
+  if(['login','provider'].includes(page.route)&&!await page.resumeAfterLogin?.())return {used:false,reply:{status:'login',reason:'login_required'}};
   if(!doctorvilleDetailNavigation(page.url,ref.url))return {used:false,reply:{status:'blocked',reason:'policy_rejected'}};
   trace.event('target_open_requested',{status:'navigate',reason:'read_only',readOnly:true,targetSource:'catalog'});
   this.emit('open_detail',job,{reason:'read_only',readOnly:true});
@@ -303,10 +304,12 @@ export class EntryRunner{
   const controller=new AbortController(),run={job,controller,page:null};this.active=run;const began=this.now(),runId=randomUUID().replace(/-/g,'');let ticket=null,detached=false,dispatched=false,started=false,rescheduled=false,liveCatalogRead=false,receipt={status:'unknown',reason:'unknown_result'},adapter='auto-entry.js',trace;
   const emit=(phase,detail={})=>this.emit(phase,job,{runId,...detail});
   const ownerEpoch=this.ledger.snapshot().epoch,selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site);
-  const allowed=()=>{
+  const sameScope=()=>{
    const current=this.store.entries(job.date).find(j=>j.key===job.key),rows=this.store.entries(job.date),markers=current&&(current.entryAttempted===false||dispatched&&current.entryAttempted===true&&current.status==='attempting');
-   return automaticEntrySite(job.site)&&validHmpCheckpoint(job)&&!legacyHmpOverlap(this.ledger,job)&&!this.isManualOpen(job.site)&&!!markers&&sameWorker(job,current)&&!current.identityBlock&&!duplicateIdentityKeys(rows).has(job.key)&&!controller.signal.aborted&&!this.ledger.snapshot().paused&&this.ledger.snapshot().epoch===ownerEpoch&&this.store.selectionEpoch===selectionEpoch&&this.contextEpoch(job.site)===accountEpoch&&this.store.features().entry&&this.store.entrySites().includes(job.site)&&!['cancelled','manual_clicked','clicked','unknown','not_registered','stopped'].includes(current.status)&&job.date===kstDate(this.now())&&!this.store.failed;
+   return automaticEntrySite(job.site)&&validHmpCheckpoint(job)&&!legacyHmpOverlap(this.ledger,job)&&!!markers&&sameWorker(job,current)&&!current.identityBlock&&!duplicateIdentityKeys(rows).has(job.key)&&!controller.signal.aborted&&!this.ledger.snapshot().paused&&this.ledger.snapshot().epoch===ownerEpoch&&this.store.selectionEpoch===selectionEpoch&&this.contextEpoch(job.site)===accountEpoch&&this.store.features().entry&&this.store.entrySites().includes(job.site)&&!['cancelled','manual_clicked','clicked','unknown','not_registered','stopped'].includes(current.status)&&job.date===kstDate(this.now())&&!this.store.failed;
   };
+  const allowed=()=>sameScope()&&!this.isManualOpen(job.site);
+  const canRecover=()=>!prepare&&!dispatched&&this.now()-began<45000&&this.now()>=job.due&&this.now()<=job.deadline&&sameScope();
   const nativeJob=()=>({...job,due:prepare&&job.site!=='hmp'?job.prepAt:job.due,deadline:prepare&&job.site!=='hmp'?job.start-1:job.deadline,...(liveCatalogRead?{requireDoctorDetail:true}:{}),...(job.site==='hmp'?{hmpRepeatSchema:2,hmpSlot:job.slot,...(prepare?{hmpPreparation:true}:{})}:{})});
   const finalize=()=>{
    trace?.finish({...receipt,attempted:dispatched,readOnly:prepare});
@@ -326,7 +329,7 @@ export class EntryRunner{
    emit('start',{startedAt:began,delayMs:Math.max(0,began-job.due),readOnly:prepare});
    if(this.isManualOpen(job.site)){receipt={status:'busy',reason:'manual_view_open'};return false;}
    if(!prepare)this.store.updateEntry(job.key,{status:'running'});
-   run.page=await this.createPage(job.site,controller.signal,{purpose:'entry',onDiagnostic:(phase,detail)=>{if(this.active===run&&!controller.signal.aborted)trace.event(phase,detail);}});const page=run.page;await page.load(siteById(job.site).url);let navigations=0,detailOpened=false,pcDetailRead=false,changeSignature='';
+   run.page=await this.createPage(job.site,controller.signal,{purpose:'entry',canRecover,onDiagnostic:(phase,detail)=>{if(this.active===run&&!controller.signal.aborted)trace.event(phase,detail);}});const page=run.page;await page.load(siteById(job.site).url);let navigations=0,detailOpened=false,pcDetailRead=false,changeSignature='';
    let medigateEventUrl;
    if(job.site==='medigate'&&this.medigateCounter&&!this.medigateCounter.page(job.date.slice(0,7))){
     try{medigateEventUrl=await discoverMedigatePage(page,job.date.slice(0,7),controller.signal);}catch{}
@@ -342,9 +345,9 @@ export class EntryRunner{
     }
    }
    while(allowed()&&this.now()-began<45000&&(prepare?this.now()<job.start:this.now()<=job.deadline)){
-    if(['login','provider'].includes(page.route)){receipt={status:'login',reason:'login_required'};break;}
+    if(['login','provider'].includes(page.route)){if(await page.resumeAfterLogin?.())continue;receipt={status:'login',reason:'login_required'};break;}
     let reply=await page.call(pcDetailRead?'pc-entry.js':'auto-entry.js',[{...nativeJob(),detailOpened},'inspect']);if(!allowed()){receipt={status:'cancelled',reason:'scope_changed'};break;}adapter=pcDetailRead?'pc-entry.js':'auto-entry.js';
-    const obstacle=page.entryObstacle?.();if(obstacle)reply=obstacle;
+    const obstacle=page.entryObstacle?.();if(obstacle?.status==='login'&&await page.resumeAfterLogin?.())continue;if(obstacle)reply=obstacle;
     // Doctorville's original reader can find an old clock in a title or end
     // time. Every result, including ready, must cross the strict PC reader.
     if(!pcDetailRead&&(job.site==='doctorville'||['medigate','keymedi','hmp','bluepharm'].includes(job.site)&&['target_missing','button_missing','ambiguous'].includes(reply.status))){
@@ -438,6 +441,26 @@ export class EntryRunner{
       }catch{/* The initial entry remains consumed even if its popup closed or changed. */}
      }
      trace.event('navigation_observed',{navigationObserved:receipt.navigationObserved,pageGeneration:page.version});
+     if(job.site==='keymedi'&&receipt.status==='clicked'){
+      receipt.playback=receipt.navigationObserved?'not_ready':'navigation_unconfirmed';
+      const url=page.url,version=page.version;
+      const current=()=>allowed()&&this.now()<=job.deadline&&page.url===url&&page.version===version&&allowedNavigation('keymedi',url);
+      if(receipt.navigationObserved&&current())try{
+       // Use only the existing post-click document and its original player.
+       // These reads do not navigate, dispatch, or start playback.
+       const check=mode=>page.call('auto-entry.js',[nativeJob(),mode],{authorize:current});
+       if((await check('entry_probe')).status==='player_observed'&&current()){
+        receipt.playerObserved=true;
+        const sample=await check('playback_probe');
+        if(sample.status==='playing_observed'&&current())receipt.playback='playing_observed';
+        else if(sample.status==='not_checked'&&current()){
+         await this.sleep(1200,controller.signal);
+         if(current()&&(await check('playback_probe')).status==='playing_observed'&&current())receipt.playback='playing_observed';
+        }
+        trace.event('playback_observed',{status:receipt.playback});
+       }
+      }catch{/* The original entry remains consumed if the observation fails. */}
+     }
      if(job.site==='hmp'){
       receipt.playback='navigation_unconfirmed';
       if(receipt.navigationObserved&&allowed()){const playback=await page.call('auto-entry.js',[nativeJob(),'playback_start']);receipt.playback=playback.status;await this.sleep(1200,controller.signal);if(allowed()){receipt.playback=(await page.call('auto-entry.js',[nativeJob(),'playback_probe'])).status;trace.event('playback_observed',{playback:receipt.playback});}}
@@ -447,7 +470,7 @@ export class EntryRunner{
     if(['login','blocked','ambiguous','invalid','lecture_ended','not_registered'].includes(reply.status))break;
     if(this.now()-began>=8000)break;await this.sleep(900,controller.signal);
    }
-  }catch(error){const code=error.code??error.message;receipt={status:dispatched?'unknown':controller.signal.aborted?'cancelled':code==='policy_rejected'?'blocked':'network',reason:safeReason(controller.signal.aborted?'cancelled':code),attempted:dispatched};}
+  }catch(error){const code=error.code??error.message;receipt={status:dispatched?'unknown':controller.signal.aborted?'cancelled':['policy_rejected','site_wait'].includes(code)?'blocked':'network',reason:safeReason(controller.signal.aborted?'cancelled':code),attempted:dispatched};}
   finally{
    if(!detached)finalize();
   }

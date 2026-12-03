@@ -70,7 +70,7 @@ export async function nov06Cases({root,date,title,clock,check,inspect,job,detail
    return new Response(null,{status:302,headers:{location:target}});
   });
   const page=new AutomationPage('dtalks',controller.signal,{...remotePreferences('dtalks'),partition});
-  if(scenario==='recovery_target')CredentialManager.prototype.wrapPage.call({automaticAllowed:()=>true,vault:{enabled:()=>true},verifyPage:async(_site,p)=>p.route==='login'?'login_required':'authenticated',recover:async()=>{authenticated=true;recoveries++;return {status:'authenticated'};}},'dtalks',page);
+  if(scenario==='recovery_target')CredentialManager.prototype.wrapPage.call({siteAvailable:()=>true,automaticAllowed:()=>true,vault:{enabled:()=>true,epoch:()=>0},verifyPage:async(_site,p)=>p.route==='login'?'login_required':'authenticated',recover:async()=>{authenticated=true;recoveries++;return {status:'authenticated'};}},'dtalks',page);
   if(scenario==='credential')page.credentialNetwork=true;
   try{
    if(scenario==='armed'){
