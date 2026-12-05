@@ -248,7 +248,8 @@ test('lounge recovers a saved session once and still requires a fresh opening pa
   };
   return manager.wrapPage(site,p,options);
  };
- const runner=new LoungeRunner({ledger,store,createPage:make,now:clock.now,sleep:clock.sleep});
+ // The main process also exposes a running credential worker as site busy.
+ const runner=new LoungeRunner({ledger,store,createPage:make,isManualOpen:site=>manager.active?.site===site,now:clock.now,sleep:clock.sleep});
  await runner.run(date,clock.now());
  const restarted=new WorkflowStore(join(root,'workflows.json'));
  assert.equal(restarted.day(date).lounge.status,'complete');assert.equal(restarted.day(date).lounge.providerComplete,6);

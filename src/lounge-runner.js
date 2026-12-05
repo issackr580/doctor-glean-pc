@@ -19,7 +19,7 @@ export class LoungeRunner{
   const row={status:'running',reason:'running',startedAt:this.now(),opensAt,alarmDelayMs:Math.max(0,this.now()-scheduledAt),attemptMask:0,sentMask:0,successMask:0};
   let fresh=false,refreshes=0,lastRefresh=0,lastSent=0,reads=0,navigations=0,lastFreshObstacle;
   const valid=()=>!controller.signal.aborted&&!this.ledger.snapshot().paused&&this.store.features().lounge&&kstDate(this.now())===date&&this.now()<verifyAt&&!this.store.failed;
-  const canRecover=()=>valid()&&row.attemptMask===0&&this.now()<closesAt&&!this.isManualOpen('keymedi');
+  const canRecover=()=>valid()&&row.attemptMask===0&&this.now()<closesAt;
   let saved='';const save=()=>{const signature=JSON.stringify(row);if(signature===saved)return;this.store.record(date,'lounge',row,this.now());saved=signature;this.onChange();};
   try{
    if(!valid())return false;
@@ -29,8 +29,10 @@ export class LoungeRunner{
    run.page=await this.createPage('keymedi',controller.signal,{purpose:'lounge',canRecover});const page=run.page;
    const reload=async()=>{const requestedAt=this.now();fresh=false;navigations++;await page.load('https://www.keymedi.com/drlounge');lastRefresh=this.now();if(requestedAt>=opensAt){fresh=true;refreshes++;}row.firstPageReadyAt??=this.now();};
    const recoverLogin=async inlineLogin=>{
-    const recovery=canRecover()?await page.recoverLoungeSession?.(inlineLogin):undefined;
-    if(recovery==='authenticated'&&canRecover()){await reload();return true;}
+    // The scheduler marks the credential worker itself as busy. The manager
+    // checks actual manual windows while it owns the recovery.
+    const recovery=canRecover()&&!this.isManualOpen('keymedi')?await page.recoverLoungeSession?.(inlineLogin):undefined;
+    if(recovery==='authenticated'&&canRecover()&&!this.isManualOpen('keymedi')){await reload();return true;}
     if(valid()&&row.attemptMask===0){
      row.status=recovery==='site_wait'?'blocked':'login';row.reason=recovery==='site_wait'?'site_wait':'login_required';
     }

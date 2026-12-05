@@ -118,6 +118,7 @@ export function unfinishedMorningCatalog(date,ids,results,requestedAt){
   const recent=row.status==='ok'&&row.coverage&&!row.stale&&row.checkedAt>=requestedAt-60000;
   if(recent)return false;
   return row.checkedAt<requestedAt||
+   row.status==='review'&&row.reason==='cancelled'||
    ['suspended','entry_priority','connection_context_changed','application_exit'].includes(row.reason)||
    row.reason==='network_error'&&row.inspection?.failure==='offline';
  });

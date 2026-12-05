@@ -34,6 +34,19 @@ test('crawler state survives a planned navigation before the next read',async()=
  const s=setup([{status:'loading',events:[],state:{pages:1},action:{kind:'navigate',url:'https://www.doctorville.co.kr/seminar/main?page=2'}},{status:'ok',done:true,coverage:true,events:[]}]);
  await s.runner.start(date,['doctorville']);assert.ok(s.calls.includes('navigate'));assert.equal(s.saved.length,1);assert.deepEqual(s.states[1],{pages:1});
 });
+test('an empty Dtalks calendar is sampled less often while preserving both observation periods',async()=>{
+ const s=setup([]);let time=0,reads=0,actions=0,startedAt=0;
+ const diagnostics={stopReason:'selected_month_calendar',calendarStatus:'waiting',calendarDate:date,calendarMonth:date.slice(0,7)};
+ s.runner.now=()=>now+time;s.runner.elapsed=()=>time;s.runner.sleep=async ms=>{time+=ms;};
+ s.runner.createPage=async()=>({open(){},close(){},act(){actions++;startedAt=time;return true;},read(){
+  reads++;
+  if(time-startedAt<45000)return {status:'loading',events:[],diagnostics,coverage:true};
+  if(!actions)return {status:'loading',events:[],action:{kind:'navigate'},diagnostics,coverage:true};
+  return {status:'review',done:true,events:[],coverage:true,diagnostics:{...diagnostics,calendarStatus:'checked'}};
+ }});
+ await s.runner.start(date,['dtalks']);
+ assert.equal(actions,1);assert.equal(time,90700);assert.equal(reads,32);assert.equal(s.saved[0].done,true);
+});
 test('failed action terminates as incomplete without another action',async()=>{
  const s=setup([{status:'loading',events:[],state:{},action:{kind:'click'}}]);
  s.runner.createPage=async()=>({open:async()=>{},read:async()=>({status:'loading',events:[],state:{},action:{kind:'click'}}),act:async()=>false,close(){}});

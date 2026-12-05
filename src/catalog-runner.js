@@ -232,7 +232,11 @@ export class CatalogRunner{
       if(reply.action&&!await run.page.act(reply.action,previous))throw Object.assign(Error(),{code:'action_rejected'});
       if(!this.#owns(run))return;
       if(step===239)throw Object.assign(Error(),{code:'time_limit'});
-      await this.sleep(reply.action?700:1000,siteController.signal);
+      const calendar=reply.diagnostics;
+      const waitingForEmptyCalendar=id==='dtalks'&&reply.status==='loading'&&reply.coverage===true&&!reply.events.length&&
+       calendar?.stopReason==='selected_month_calendar'&&calendar.calendarStatus==='waiting'&&calendar.calendarDate===date;
+      const delay=reply.action?700:waitingForEmptyCalendar?3000:1000;
+      await this.sleep(Math.min(delay,remaining()),siteController.signal);
      }
     }catch(error){
      if(!this.#owns(run))return;

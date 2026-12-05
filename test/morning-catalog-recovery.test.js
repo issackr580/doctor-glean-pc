@@ -28,12 +28,12 @@ function setup(t,{sites=ids,day=date}={}){
   at:value=>{time=kstInstant(day,value);},goOffline:()=>{online=false;},goOnline:()=>{online=true;},
   holdCatalog:value=>{catalogHeld=value;},
   refreshCookies:site=>cookieEpochs.set(site,(cookieEpochs.get(site)??0)+1),
-  launch(read=site=>done(lecture(site,'13:00'))){
+  launch(read=site=>done(lecture(site,'13:00')),nativeRead){
    app?.close();
    const now=()=>time,files=join(root,'workflows.json');
    const store=new CatalogStore(join(root,'catalog.json'));
    const report={opened:[],read:[],prepared:[],daily:0};
-   const collector=new CatalogRunner({now,online:()=>online,store,
+   const collector=new CatalogRunner({now,online:()=>online,store,nativeRead,
     prepareCollection:site=>report.prepared.push(site),recoverLogin:()=>({status:'not_saved'}),
     onStoredResult:result=>automation.catalogSiteFinished(result),
     createPage:async profile=>({
@@ -100,6 +100,24 @@ test('an explicit stop prevents the incomplete morning catalog from restarting',
  first.automation.setFeature('morning',true);s.at('08:12');first.automation.tick();await flush();
  first.automation.cancelMorningCatalog();first.collector.cancel();first.queue.clear();
  const resumed=s.launch();resumed.automation.tick();await flush();assert.deepEqual(resumed.report.read,[]);
+});
+
+test('an abandoned native morning read is recovered once and tracked separately from daily work',async t=>{
+ for(const finishes of [true,false]){
+  const sites=['doctorville','docple'],s=setup(t,{sites});s.at('08:12');let nativeCalls=0;
+  const app=s.launch(()=>done(),async profile=>{
+   if(profile.id!=='docple')return null;
+   nativeCalls++;
+   return nativeCalls===1||!finishes?{abandoned:true}:done();
+  });
+  app.automation.setFeature('morning',true);await flush();
+  assert.equal(nativeCalls,2);assert.deepEqual(app.report.opened,['doctorville']);assert.equal(app.report.daily,1);
+  const morning=app.automation.store.day(date).morning;
+  assert.equal(morning.status,finishes?'complete':'unknown');assert.equal(morning.catalogChecked,finishes);
+  assert.equal(morning.dailyChecked,true);assert.ok(morning.catalogResumeAt);
+  const restarted=s.launch();restarted.automation.tick();await flush();
+  assert.deepEqual(restarted.report.opened,[]);assert.equal(restarted.report.daily,0);
+ }
 });
 
 test('overnight connection recovery before the cutoff starts the scheduled catalog once',async t=>{
