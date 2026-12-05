@@ -104,7 +104,7 @@ export class AutomationController{
   const morning=this.store.day(date).morning;
   if(morning?.catalogRequestedAt===requestedAt&&requestedAt&&morning.catalogStartedAt&&morning.status!=='cancelled'){
    const incomplete=(this.morningRecoverySites(date,morning)?.length??0)>0;
-   const status=incomplete||morningRecovery&&!morning.dailyChecked?'unknown':morning.dailyChecked?'complete':'running';
+   const status=morning.dailyChecked?(incomplete?'unknown':'complete'):morning.status==='running'?'running':'unknown';
    this.store.record(date,'morning',{...morning,catalogFinishedAt:this.now(),catalogChecked:!incomplete,status,reason:incomplete?'list_unconfirmed':'finished'});
    if(!incomplete)this.finishedMorningCatalogAt=requestedAt;
   }
@@ -182,7 +182,12 @@ export class AutomationController{
      const result=await this.daily.run(keys,{readOnly});
      if(result.reason==='entry_priority'){this.pendingDaily=[...new Set([result.key,...result.remaining,...this.pendingDaily])];this.pendingReadOnly=readOnly;}
      const morning=this.store.day().morning;
-     if(morning?.status==='running'&&result.reason!=='entry_priority')this.store.record(kstDate(this.now()),'morning',{...morning,dailyChecked:result.reason==='finished',status:result.reason==='finished'?morning.catalogChecked?'complete':'running':'unknown',reason:result.reason});
+     if(!readOnly&&morning?.status==='running'&&result.reason!=='entry_priority'){
+      const dailyChecked=result.reason==='finished';
+      const catalogIncomplete=!morning.catalogChecked&&!!morning.catalogFinishedAt;
+      const status=!dailyChecked||catalogIncomplete?'unknown':morning.catalogChecked?'complete':'running';
+      this.store.record(kstDate(this.now()),'morning',{...morning,dailyChecked,status,reason:dailyChecked&&catalogIncomplete?'list_unconfirmed':result.reason});
+     }
     });return;
    }
    const survey=this.survey.due(now);
