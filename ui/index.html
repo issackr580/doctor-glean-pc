@@ -82,6 +82,11 @@
     </section>
     <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="app-panel" hidden>
         <h2 class="panel-title">설정·도움말</h2>
+      <div class="control">
+        <label class="feature"><input id="windows-startup" type="checkbox" aria-describedby="windows-startup-help windows-startup-status" disabled>Windows 로그인 시 앱 자동 시작</label>
+        <p id="windows-startup-help" class="muted">로그인하면 앱이 알림 영역에서 시작해요. 강의·출석은 기존 자동 실행 설정을 따라요.</p>
+        <p id="windows-startup-status" role="status" hidden></p>
+      </div>
       <details class="control"><summary>날짜 메모</summary><textarea id="date-memo" maxlength="2000" rows="3" aria-label="선택 날짜 메모"></textarea><button id="save-memo" type="button">메모 저장</button></details>
       <details class="control"><summary>닥터빌 설문</summary>
         <div class="features">

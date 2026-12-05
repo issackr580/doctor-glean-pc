@@ -3,6 +3,8 @@ const {contextBridge,ipcRenderer}=require('electron');
 // No generic channel, path, URL, code execution or filesystem capability.
 contextBridge.exposeInMainWorld('doctorGlean',Object.freeze({
   state:()=>ipcRenderer.invoke('pc:state'),
+  windowsStartup:()=>ipcRenderer.invoke('pc:windows-startup'),
+  setWindowsStartup:value=>ipcRenderer.invoke('pc:set-windows-startup',value),
   setDate:date=>ipcRenderer.invoke('pc:set-date',date),
   selectSites:ids=>ipcRenderer.invoke('pc:select-sites',ids),
   collect:()=>ipcRenderer.invoke('pc:collect'),
