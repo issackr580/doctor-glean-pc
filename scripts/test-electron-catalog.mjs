@@ -123,6 +123,13 @@ try{
  check('settings exposes update and reporting controls and edition-specific diagnostics',await evaluate(`
   ['#report','#update-check'].every(id=>document.querySelector(id).getClientRects().length>0) &&
    (!!document.querySelector('#entry-report-select')===${edition.developer})`));
+ await until(()=>evaluate(`document.getElementById('windows-startup-status').textContent.includes('Windows 실행판')`));
+ check('Windows startup setting is disabled and does not write on the Linux control',await evaluate(`(async()=>{
+  const input=document.getElementById('windows-startup');
+  return input.disabled&&!input.checked&&(await window.doctorGlean.windowsStartup()).status==='unsupported'&&
+   !(await window.doctorGlean.setWindowsStartup(true)).ok&&
+   (await window.doctorGlean.setWindowsStartup({path:'foreign.exe'})).reason==='invalid_setting';
+ })()`));
  const beforeSurveySettings=requests.length;
  check('survey opening and deadline notifications default to off',await evaluate(`
   document.getElementById('survey-mode').value==='off' && document.getElementById('survey-delay').value==='60' && !document.getElementById('survey-reminder').checked`));

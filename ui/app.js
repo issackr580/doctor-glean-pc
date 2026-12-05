@@ -6,6 +6,7 @@ import {setupCredentials,renderCredentials,openCredential,credentialLabel,result
 import {setupReports} from './report-view.js';
 import {setupPortOptions} from './port-options.js';
 import {setupUpdates} from './update-view.js';
+import {setupWindowsStartup} from './windows-startup-view.js';
 import {loginFinishMessage} from '../src/login-status.js';
 const api=window.doctorGlean,message=document.getElementById('message');let refreshing=false,repeat=false,updateReadySent=false;
 const renderUpdate=setupUpdates(api);
@@ -207,6 +208,7 @@ document.getElementById('quick').addEventListener('click',()=>perform(()=>api.qu
 document.getElementById('daily-check').addEventListener('click',()=>perform(()=>api.checkDaily(true),'출석·퀴즈 상태를 확인해요. 버튼 제출은 하지 않아요.'));
 document.getElementById('quit').addEventListener('click',()=>api.quit());
 setupNavigation();
+setupWindowsStartup(api);
 setupReports(api,say);
 setupCredentials(api,refresh);
 api?.onChanged(()=>refresh().catch(()=>say('프로그램 상태를 확인하지 못했어요.')));
