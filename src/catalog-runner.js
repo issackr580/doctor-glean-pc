@@ -83,7 +83,7 @@ export class CatalogRunner{
     if(this.now()>=run.deadline||this.elapsed()-run.began>=720_000){this.cancel(this.sleeping?'suspended':!this.online()?'connection_context_changed':'time_limit');return;}
     run.site=id;run.lastRead=null;run.partialRead=null;this.#publish(run);
     if(this.isManualOpen(id)){this.store.record(id,date,{status:'busy',reason:'manual_view_open',events:[]},this.now());run.completed++;continue;}
-    const profile={...PROFILES[id],networkPatienceMs:45000},began=this.elapsed();let previous=null,recoveryAttempted=false,timedOut=false,partialOwner;
+    const profile={...PROFILES[id],networkPatienceMs:45000},began=this.elapsed();let previous=null,recoveryAttempted=false,timedOut=false,partialOwner,dtalksRecheckDeferred=false;
     const wallDeadline=this.now()+Math.min(720000-(this.elapsed()-run.began),({keymedi:240000,hmp:180000}[id]??150000));
     const remaining=()=>Math.min(run.deadline-this.now(),wallDeadline-this.now(),720000-(this.elapsed()-run.began),({keymedi:240000,hmp:180000}[id]??150000)-(this.elapsed()-began));
     const siteController=new AbortController(),abortSite=()=>siteController.abort(),siteTimer=setTimeout(()=>{timedOut=true;siteController.abort();},Math.max(1,remaining()));
@@ -162,6 +162,13 @@ export class CatalogRunner{
       if(!reply||typeof reply!=='object'||!Array.isArray(reply.events))throw Object.assign(Error(),{code:'invalid_response'});
       if(run.interrupted||this.sleeping||!this.online()){await ready();continue;}
       assertCurrent();checkQuickOwner();
+      // The original reader asks for one empty-calendar reload at about 45s.
+      // Give the same document one final read for late cards before replacing it.
+      if(id==='dtalks'&&!dtalksRecheckDeferred&&before?.url&&reply.action?.kind==='navigate'&&reply.action.url===before.url&&
+       previous?.emptyReloaded!==true&&reply.state?.emptyReloaded===true&&!reply.events.length&&remaining()>3000){
+       dtalksRecheckDeferred=true;
+       await this.sleep(3000,siteController.signal);continue;
+      }
       // The reader can report 'loading' while discovering the webinar menu
       // on a fully loaded home document. Check before its first navigation.
       if(confirmCatalogSession&&(reply.status!=='loading'||run.page.checkpoint?.())){

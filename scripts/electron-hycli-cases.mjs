@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {syntheticEntryClock} from './electron-entry-clock.mjs';
 
-export async function hycliCases({moduleOf,temp,equal,report,baseline=false}){
+export async function hycliCases({moduleOf,temp,equal,report,baseline=false,beforeScope=false}){
  const [{CatalogRunner},{electronCatalogPage},{remotePreferences},{kstInstant},{EntryRunner},{AutomationPage},{LocalState},{WorkflowStore}]=await Promise.all(
   ['catalog-runner','electron-catalog-page','security','schedule','entry-runner','automation-page','local-state','workflow-store'].map(moduleOf));
  async function fixture(routes,work){
@@ -25,14 +25,15 @@ export async function hycliCases({moduleOf,temp,equal,report,baseline=false}){
  const calendar='https://www.dtalks.kr/websim/vodList.do',day='2026-11-24',base=kstInstant(day,'12:00');
  const noon='2026-11-24 13:00 ~ 14:00',title='합성 예약 강의';
  const empty=readFileSync(new URL('../test/fixtures/v169/dtalks-aligned.html',import.meta.url),'utf8').replace(/(24일<\/p>)<article.*?<\/article>/,'$1');
- for(const scenario of ['steady-empty','late-after-resume','empty-after-resume','changed-owner','login-expired','month-boundary']){
+ for(const scenario of ['steady-empty','late-after-resume','empty-after-resume','changed-owner','login-expired','month-boundary','late-after-login']){
   const calendarBody=scenario==='login-expired'?empty+'<input type="password">':scenario==='month-boundary'?empty.replace('2026.11','2026.12'):empty;
   const resuming=['late-after-resume','empty-after-resume','changed-owner'].includes(scenario);
-  const result=await fixture(({url,method})=>url===calendar&&method==='GET'?{body:calendarBody}:null,async partition=>{
-   let time=0,owner=0,opened,first,stored,interrupted=false,reads=0,recoveries=0;
+  const lateAfterLogin=scenario==='late-after-login';let calendarRequests=0;
+  const result=await fixture(({url,method})=>url===calendar&&method==='GET'?{body:++calendarRequests===1&&lateAfterLogin?'<input type="password">':calendarBody}:null,async partition=>{
+   let time=0,owner=0,opened,first,stored,interrupted=false,reads=0,recoveries=0,observedAt=0,inserted=false;
    const loads=[];
    const runner=new CatalogRunner({now:()=>base+time,elapsed:()=>time,context:()=>owner,
-    store:{record(_site,_day,raw){stored=raw;return raw;}},recoverLogin:()=>{recoveries++;return false;},
+    store:{record(_site,_day,raw){stored=raw;return raw;}},recoverLogin:()=>{recoveries++;return lateAfterLogin;},
     createPage(profile,signal){
      opened=electronCatalogPage(profile,signal,{...remotePreferences(profile.id),partition});
      const load=opened.transport.load;
@@ -40,12 +41,16 @@ export async function hycliCases({moduleOf,temp,equal,report,baseline=false}){
      const evaluate=opened.transport.evaluate;
      opened.transport.evaluate=source=>evaluate('(()=>{Date.now=()=>'+(base+time)+';return ('+source+');})()');
      const read=opened.read.bind(opened);
-     opened.read=async(...args)=>{reads++;const result=await read(...args);if(result.diagnostics?.calendarStatus==='waiting')first??=result;return result;};
+     opened.read=async(...args)=>{reads++;const result=await read(...args);if(!first&&result.diagnostics?.calendarStatus==='waiting'){first=result;observedAt=time;}return result;};
      return opened;
     },
     async sleep(ms){
      time+=ms;
      await new Promise(done=>setTimeout(done,10));
+     if(lateAfterLogin&&first&&!inserted&&calendarRequests===2&&time>=observedAt+46_000){
+      inserted=true;
+      await opened.transport.evaluate(`(document.querySelectorAll('.calendar_grid > .day')[1].insertAdjacentHTML('beforeend','<article class="day_box"><p class="time">18:00</p><p class="memo">합성 로그인 후 늦은 강의</p></article>'),true)`);
+     }
      if(first&&!interrupted&&resuming){
       interrupted=true;runner.suspend();
       if(scenario==='changed-owner')owner++;
@@ -56,10 +61,15 @@ export async function hycliCases({moduleOf,temp,equal,report,baseline=false}){
     }});
    await runner.start(day,['dtalks']);
    if(!['login-expired','month-boundary'].includes(scenario)){equal(first?.done,false);equal(first?.diagnostics?.calendarChecked,false);}
-   equal(recoveries,scenario==='login-expired'?1:0);
+   equal(recoveries,scenario==='login-expired'||lateAfterLogin?1:0);
    return {status:stored.status,coverage:stored.coverage,calendarChecked:stored.diagnostics?.calendarChecked??false,starts:stored.events.map(row=>row.time),reason:stored.reason??'',reads,recheckAtMs:loads[1]??null};
   });
   report['dtalks-'+scenario]=result;
+  if(lateAfterLogin){
+   equal(result.redirects,0);equal(result.requests,baseline||beforeScope?3:2);
+   equal(result.starts,baseline||beforeScope?[]:['18:00']);equal(result.calendarChecked,true);
+   continue;
+  }
   equal(result.redirects,0);equal(result.requests,scenario==='steady-empty'||!baseline&&scenario==='empty-after-resume'?2:1);
   if(scenario==='steady-empty'){equal(result.starts,[]);equal(result.calendarChecked,true);}
   if(scenario==='login-expired'){equal(result.status,'login');equal(result.calendarChecked,false);}
@@ -96,7 +106,9 @@ export async function hycliCases({moduleOf,temp,equal,report,baseline=false}){
    const ledger=new LocalState(join(directory,'state.json'));ledger.setPaused(false);
    const store=new WorkflowStore(join(directory,'workflows.json'),{now:()=>now});store.setFeature('entry',true);store.setEntrySites(['medigate']);
    const event={site:'medigate',date:day,time:'13:00',title,url:detail};
-   const rows={medigate:{status:'ok',stale:false,events:[event,{...event,url:other,time:'18:00'}]}};
+   const siblingUrl=list+'/313';
+   const rows={medigate:{status:'ok',stale:false,events:[event,{...event,url:other,time:'18:00'},
+    {...event,url:siblingUrl,title:'같은 시각의 다른 강의'}]}};
    const create=signal=>new AutomationPage('medigate',signal,{...remotePreferences('medigate'),partition});
    const runner=new EntryRunner({ledger,store,now:()=>now,sleep:async ms=>{now+=ms;await new Promise(done=>setTimeout(done,10));},catalog:()=>rows,
     createInspectionPage:async(_site,signal)=>create(signal),
@@ -114,12 +126,16 @@ export async function hycliCases({moduleOf,temp,equal,report,baseline=false}){
      return page;
     },
     medigateCounter:{allowed:()=>true,epoch:()=>0,page:()=>eventPage}});
-   runner.reserveCatalog(day,rows);const [job,sibling]=store.entries(day).sort((a,b)=>a.time.localeCompare(b.time));await runner.run(job);
+   runner.reserveCatalog(day,rows);
+   const reservations=store.entries(day),job=reservations.find(row=>row.url===detail),sibling=reservations.find(row=>row.url===siblingUrl);
+   equal(!!job&&!!sibling&&job.time===sibling.time,true);
+   await runner.run(job);
    if(runner.medigateWatch)duplicateBlocked=await runner.run(sibling)===false;
    for(let i=0;runner.medigateWatch&&i<300;i++)await new Promise(done=>setTimeout(done,10));
    equal(!!runner.medigateWatch,false);
-   const stored=store.entries(day).find(row=>row.key===job.key);
-   return {status:stored.status,reason:stored.receipt?.reason??'',clicks,countReads:counts,duplicateBlocked};
+   const entries=store.entries(day),stored=entries.find(row=>row.key===job.key),siblingState=entries.find(row=>row.key===sibling.key);
+   equal(siblingState.status,'reserved');equal(siblingState.entryAttempted,false);
+   return {status:stored.status,reason:stored.receipt?.reason??'',clicks,countReads:counts,duplicateBlocked,siblingStatus:siblingState.status};
   });
   report['medigate-'+scenario]=result;
   const completes=scenario==='inside-title-link'||!baseline&&scenario==='wrapped-title';

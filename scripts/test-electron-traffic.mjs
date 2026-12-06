@@ -1,5 +1,6 @@
 import {compareHttpReads} from './electron-http-reads.mjs';
 import {hycliCases} from './electron-hycli-cases.mjs';
+import {ckdScopeCases,browserScopeCases,doctorvilleQuizScopeCases} from './electron-hycli-scope.mjs';
 import {app,BrowserWindow,ipcMain} from 'electron';
 import {createServer} from 'node:http';
 import {mkdtempSync,writeFileSync,mkdirSync} from 'node:fs';
@@ -14,6 +15,8 @@ const legacy=process.env.DOCTOR_GLEAN_TRAFFIC_BASELINE==='1';
 const {hiddenResources}=await moduleOf('hidden-resources');
 const {CatalogRedirects}=legacy?{}:await moduleOf('catalog-redirects');
 const temp=mkdtempSync(join(tmpdir(),'pc-traffic-'));
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('host-resolver-rules','MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1');
 app.setPath('userData',temp);
 const report={platform:process.platform,electron:process.versions.electron,legacy,network:{},windowsPowerHardware:false};
 let checks=0;
@@ -159,7 +162,12 @@ try{
  await app.whenReady();await compareBrowser();await duplicateWindows();await resumeCatalog();await comparePolicies();
  if(!legacy){
   await compareHttpReads({moduleOf,temp,equal,report:report.httpReads={}});
-  await hycliCases({moduleOf,temp,equal,report:report.hycli={},baseline:process.env.DOCTOR_GLEAN_HYCLI_BASELINE==='1'});
+  const baseline=process.env.DOCTOR_GLEAN_HYCLI_BASELINE==='1';
+  const scope={moduleOf,temp,equal,report:report.hycli={},baseline,beforeScope:baseline||process.env.DOCTOR_GLEAN_SCOPE_BASELINE==='1'};
+  await hycliCases(scope);
+  await ckdScopeCases(scope);
+  await doctorvilleQuizScopeCases(scope);
+  await browserScopeCases(scope);
  }
  const dir=fileURLToPath(new URL('../verification/',import.meta.url));mkdirSync(dir,{recursive:true});
  writeFileSync(join(dir,'traffic-'+(legacy?'baseline':'candidate')+'.json'),JSON.stringify(report,null,2)+'\n');
