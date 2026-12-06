@@ -1,6 +1,6 @@
 # PC판 현재 상태와 다음 작업
 
-preview.58 변경 범위는 [PC 릴리스 기록](releases/0.1.0-preview.58.md)에 정리한다.
+preview.58의 두 에디션을 게시했다. Node 568건과 Linux Electron 합성 2017건을 통과했다. 최종 Windows 묶음의 Linux 관리 창은 배포용 160건·개발자용 174건을 통과했다. [PC 릴리스 기록](releases/0.1.0-preview.58.md)
 
 ## 12월 6일 Hycli 인계 확대 반영
 

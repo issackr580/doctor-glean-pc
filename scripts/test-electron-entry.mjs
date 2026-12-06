@@ -28,6 +28,9 @@ const root=mkdtempSync(join(tmpdir(),'pc-entry-electron-'));app.setPath('userDat
 const date=kstDate(),checks=[],check=(name,value)=>{assert.ok(value,name);checks.push(name);},shell=body=>'<!doctype html><html><meta charset="utf-8"><body>'+body+'</body></html>';
 const title='합성 입장 검증',key='a'.repeat(64),clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(Date.now());
 const job=site=>({key,site,date,time:clock,title,due:Date.now()-1000,deadline:Date.now()+600000,slot:0,...(site==='hmp'?{start:kstInstant(date,clock),due:kstInstant(date,clock),deadline:kstInstant(date,clock)+90000,hmpRepeatSchema:2,hmpTiming:'start_0_25_35',hmpAttempts:[],hmpSlot:0}:{})});
+// The synthetic provider observes the ledger when Chromium delivers the
+// POST. Preserve the real post-click wait before finalizing the ledger.
+const waitForDispatchWindow=ms=>new Promise(resolve=>setTimeout(resolve,ms===800?ms:0));
 async function inspect(site,body,options={}){
  const partition='pc-entry-'+randomUUID(),prefs={...remotePreferences(site),partition};let posts=0;
  await session.fromPartition(partition).protocol.handle('https',request=>{
@@ -257,7 +260,7 @@ async function run(){
    return new Response(shell(isDetail?detail:card+(scenario==='duplicate'?card:'')),{headers:{'content-type':'text/html; charset=utf-8'}});
   });
   const entry={...job('doctorville'),title:shownTitle,start:now,status:'reserved',nextAt:now-1,retries:0,attempts:[],entryAttempted:false};store.putEntry(entry);
-  const runner=new EntryRunner({ledger,store,now:()=>now,sleep:async ms=>{now+=ms;await new Promise(resolve=>setTimeout(resolve,0));},createPage:async(_site,signal)=>new AutomationPage('doctorville',signal,{...remotePreferences('doctorville'),partition})});
+  const runner=new EntryRunner({ledger,store,now:()=>now,sleep:async ms=>{now+=ms;await waitForDispatchWindow(ms);},createPage:async(_site,signal)=>new AutomationPage('doctorville',signal,{...remotePreferences('doctorville'),partition})});
   await runner.run(entry);await new Promise(resolve=>setTimeout(resolve,100));
   check('Doctorville '+scenario+' reads a single observed detail only when the list title and link are unique',details===(['duplicate','unsafe_link'].includes(scenario)?0:1));
   check('Doctorville '+scenario+' requires fresh detail date/start/title before durable entry dispatch',['exact','plain_detail'].includes(scenario)?posts===1&&durable&&store.entries()[0].status==='clicked':posts===0&&Object.keys(ledger.snapshot().jobs).length===0);
@@ -277,6 +280,7 @@ async function run(){
  for(const scenario of ['preflight','entry','wrong_date','wrong_start','wrong_title','ambiguous_reference','login_redirect','unexpected_redirect','changed_before_click','waiting_button','changed_catalog_preflight','changed_catalog_entry','changed_catalog_original_detail','different_start_identity']){
   const dir=join(root,'catalog-reference-'+scenario),partition='catalog-reference-'+randomUUID(),ledger=new LocalState(join(dir,'state.json')),store=new WorkflowStore(join(dir,'workflows.json'));let now=Date.now(),posts=0,durable=false;const details=[];
   const isEntry=['entry','wrong_start','changed_before_click','changed_catalog_entry','changed_catalog_original_detail','different_start_identity'].includes(scenario),changedClock=clock==='00:00'?'00:01':'00:00',changedCatalog=scenario.startsWith('changed_catalog');
+  const expectsPost=['entry','changed_catalog_original_detail'].includes(scenario);
   if(isEntry){ledger.setPaused(false);store.setFeature('entry',true);}
   const catalogStore=new CatalogStore(join(dir,'catalog.json'));
   const catalogEvents=changedCatalog?observed.map(row=>({...row,time:changedClock})):['ambiguous_reference','different_start_identity'].includes(scenario)?[...observed,{...observed[0],id:'b'.repeat(64),lectureIdentity:parseOfficialIdentity('doctorville',refUrl.replace('=17','=18')),time:scenario==='different_start_identity'?changedClock:clock,url:refUrl.replace('=17','=18')}]:observed;
@@ -297,13 +301,13 @@ async function run(){
    }return page;
   };
   let recoveryPages=0;
-  const runner=new EntryRunner({ledger,store,catalog:d=>savedCatalog.view(d).results,createInspectionPage:create,createPage:isEntry?create:async()=>{recoveryPages++;throw Error('read-only preflight cannot recover');},now:()=>now,sleep:async ms=>{now+=ms;await new Promise(resolve=>setTimeout(resolve,0));}});
+  const runner=new EntryRunner({ledger,store,catalog:d=>savedCatalog.view(d).results,createInspectionPage:create,createPage:isEntry?create:async()=>{recoveryPages++;throw Error('read-only preflight cannot recover');},now:()=>now,sleep:async ms=>{now+=ms;await waitForDispatchWindow(ms);}});
   if(isEntry)await runner.run(entry);else await runner.preflight(key);
   const result=store.entries()[0],receipt=isEntry?result.receipt:result.preflight;
   const expected={preflight:'complete',entry:'clicked',wrong_date:'target_missing',wrong_start:'target_missing',wrong_title:'target_missing',ambiguous_reference:'ambiguous',login_redirect:'login',unexpected_redirect:'blocked',changed_before_click:'unknown',waiting_button:'not_open',changed_catalog_preflight:'target_missing',changed_catalog_entry:'target_missing',changed_catalog_original_detail:'clicked',different_start_identity:'ambiguous'}[scenario];
   check('catalog detail '+scenario+' retains fresh detail validation and its exact result',receipt.status===expected);
   check('catalog detail '+scenario+' reads only its single observed identity',details.length===(['ambiguous_reference','different_start_identity'].includes(scenario)?0:1)&&details.every(id=>id==='17'));
-  check('catalog detail '+scenario+' preserves read-only checks and durable dispatch',['entry','changed_catalog_original_detail'].includes(scenario)?posts===1&&durable:posts===0&&recoveryPages===0&&(scenario==='changed_before_click'?runner.retryJob(key)===false:Object.keys(ledger.snapshot().jobs).length===0));
+  check('catalog detail '+scenario+' preserves read-only checks and durable dispatch',expectsPost?posts===1&&durable:posts===0&&recoveryPages===0&&(scenario==='changed_before_click'?runner.retryJob(key)===false:Object.keys(ledger.snapshot().jobs).length===0));
   if(['changed_catalog_preflight','changed_catalog_entry','wrong_start'].includes(scenario))check('catalog detail '+scenario+' identifies a fresh start mismatch without rewriting timing',receipt.reason==='scope_changed'&&result.time===entry.time&&result.start===entry.start&&result.due===entry.due&&result.deadline===entry.deadline);
  }
 
@@ -320,7 +324,7 @@ async function run(){
    const datedOldList=doctor('',date,oldTime).replace('seminarId=11','seminarId=17');
    return new Response(shell((isDetail?detail:datedOldList)+`<script>Date.now=()=>${now}</script>`),{headers:{'content-type':'text/html; charset=utf-8'}});
   });
-  const runner=new EntryRunner({ledger,store,catalog:d=>catalogStore.view(d).results,now:()=>now,sleep:async ms=>{now+=ms;await new Promise(resolve=>setTimeout(resolve,0));},createInspectionPage:async(_site,signal)=>syntheticEntryClock(new AutomationPage('doctorville',signal,{...remotePreferences('doctorville'),partition}),()=>now),createPage:async()=>{actionPages++;throw Error('revision cannot recover credentials or enter');}});
+  const runner=new EntryRunner({ledger,store,catalog:d=>catalogStore.view(d).results,now:()=>now,sleep:async ms=>{now+=ms;await waitForDispatchWindow(ms);},createInspectionPage:async(_site,signal)=>syntheticEntryClock(new AutomationPage('doctorville',signal,{...remotePreferences('doctorville'),partition}),()=>now),createPage:async()=>{actionPages++;throw Error('revision cannot recover credentials or enter');}});
   runner.reserveCatalog(date,catalogStore.view(date).results);let row=store.entries()[0];
   if(scenario==='retry')store.updateEntry(row.key,{retries:2,nextAt:kstInstant(date,'12:15')});
   if(scenario==='cancelled')runner.cancelJob(row.key);
