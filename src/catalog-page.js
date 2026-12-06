@@ -6,6 +6,7 @@ import {loginNoticeStatus} from './entry-dialog.js';
 import {pageRole} from './page-role.js';
 import {ID_SITES,officialIdentity} from './entry-identity.js';
 import {doctorvilleCatalogSource} from './doctorville-applications.js';
+import {matchCkdDay} from './catalog-api.js';
 
 const ASSETS=new Map();
 function asset(name,site){const family=site==='dtalks'&&name==='reader-additional.js'?'direction169':site==='bluepharm'?'direction161':ID_SITES.includes(site)?'identity':'engine',key=(site==='doctorville'?'doctorville/':'')+family+'/'+name;if(!ASSETS.has(key)){const source=readFileSync(new URL('../vendor/'+family+'/'+name,import.meta.url),'utf8');ASSETS.set(key,site==='doctorville'&&name==='reader-catalog.js'?doctorvilleCatalogSource(source):source);}return ASSETS.get(key);}
@@ -52,6 +53,21 @@ function dtalksCalendarCoverage(result){
   result.coverage=false;
   d.calendarChecked=false;d.calendarStatus='unconfirmed';d.calendarEmpty=false;
  }
+ return result;
+}
+
+function ckdCalendarCoverage(result,date,matchDay){
+ if(!result.done||typeof result.diagnostics?.calendarAgreement!=='boolean')return result;
+ const job=window.__webinarCkdRead;
+ const match=job?.key===date+'|'+result.state?.started&&job.done&&job.monthDate===date.slice(0,7)+'-01'?
+  matchDay(job.month,job.day,date):{agrees:false,ids:[]};
+ if(match.agrees)return result;
+ const agreed=new Set(match.ids);
+ result.events=result.events.filter(event=>agreed.has(event.id));
+ result.state.events=result.events;
+ result.coverage=false;result.diagnostics.calendarAgreement=false;result.diagnostics.events=result.events.length;
+ delete result.diagnostics.samples;
+ result.message='월 편성표와 선택일의 강의 또는 Bell 대상이 일치하지 않아요 · 전체 수집 미확인';
  return result;
 }
 
@@ -114,8 +130,8 @@ export class CatalogPage{
   if(!allowedNavigation(this.profile.id,before.url))throw fail('navigation_changed');
   if(before.notice==='blocked')return {site:site.id,status:'blocked',done:true,events:[],coverage:false};
   if(!site.hosts.includes(new URL(before.url).hostname)||/\/login(?:\/|\.|$)|\/auth\/login|\/sign.?in/i.test(new URL(before.url).pathname))return {site:site.id,status:'login',done:true,events:[],coverage:false};
-  const supplement=site.id==='dtalks'?dtalksCalendarCoverage:null;
-  const source=`(()=>{if(document.readyState!=='complete')return JSON.stringify({status:'loading',done:false,events:[]});const notice=(${catalogNotice})(${JSON.stringify(before.notice??'')},${loginNoticeStatus});if(notice)return JSON.stringify({site:${JSON.stringify(site.id)},status:notice,done:true,events:[],coverage:false});const read=${asset(readerName(this.profile),this.profile.id)};const result=read(${JSON.stringify(this.profile)},${JSON.stringify(date)},${JSON.stringify(previous)});return JSON.stringify(${supplement?`(${supplement})(result)`:'result'});})()`;
+  const supplement=site.id==='dtalks'?`(${dtalksCalendarCoverage})(result)`:site.id==='ckd'?`(${ckdCalendarCoverage})(result,${JSON.stringify(date)},${matchCkdDay})`:'result';
+  const source=`(()=>{if(document.readyState!=='complete')return JSON.stringify({status:'loading',done:false,events:[]});const notice=(${catalogNotice})(${JSON.stringify(before.notice??'')},${loginNoticeStatus});if(notice)return JSON.stringify({site:${JSON.stringify(site.id)},status:notice,done:true,events:[],coverage:false});const read=${asset(readerName(this.profile),this.profile.id)};const result=read(${JSON.stringify(this.profile)},${JSON.stringify(date)},${JSON.stringify(previous)});return JSON.stringify(${supplement});})()`;
   let encoded;
   try{resourceCount('domReads');encoded=await this.#evaluate(source);}catch(error){
    const after=this.#current();

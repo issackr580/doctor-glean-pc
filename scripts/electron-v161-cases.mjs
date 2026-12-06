@@ -13,7 +13,7 @@ import {remotePreferences} from '../src/security.js';
 import {AutomationPage} from '../src/automation-page.js';
 import {sanitiseResult} from '../src/catalog-store.js';
 const fixtures=JSON.parse(readFileSync(new URL('../test/fixtures/bluepharm-collection-v1.json',import.meta.url)));
-function blueFixture(id,date){
+export function blueFixture(id,date){
  const times=['2026-11-08 ~ 2026-11-10',date+' ~ 2026-11-10',date+' 13:00 / 2026-11-10 15:00',date+' 13:00 ~ 14:00'];
  const card=(title,time,status,offline=false)=>'<article><div class="sem_info"><h3 class="sem_tit">'+title+'</h3><div class="sem_detail"><p>일시 <span>'+time+'</span></p></div><span class="W_status">'+status+'</span><span class="W_badge_type '+(offline?'offline':'online')+'">'+(offline?'오프라인':'온라인')+'</span></div></article>';
  const empty='<p>세미나가 없습니다</p>';

@@ -1,4 +1,4 @@
-import {ckdCatalog,docplePage,completeDocple,docpleAttendedToday} from './catalog-api.js';
+import {prepareCkdCalendar,docplePage,completeDocple,docpleAttendedToday} from './catalog-api.js';
 import {resourceCount} from './resource-use.js';
 import {boundedWork} from './async-work.js';
 const CKD='https://www.ckdmediview.com/hcpapp/webinar/',DOC='https://docple-plus.com/api/season2/webinar/list';
@@ -17,8 +17,9 @@ export class NativeCatalogRead{
   return this.#read(site,signal,options,async(request,owner,valid)=>{
    if(site==='ckd'){
     const month=await request(CKD+'webinarCalAjax.do','POST',new URLSearchParams({r_month:date.slice(0,7)}).toString());
+    const complete=prepareCkdCalendar(month,date);
     const day=await request(CKD+'webinarCalDtlAjax.do','POST',new URLSearchParams({r_date:date}).toString());
-    return ckdCatalog(month,day,date);
+    return complete(day);
    }
    const token=await this.#docpleToken(owner,DOC,valid);
    const pages=[];

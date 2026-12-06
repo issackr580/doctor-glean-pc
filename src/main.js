@@ -54,6 +54,7 @@ import {ReportPreview} from './report-preview.js';
 import {recentDiagnostics} from './recent-diagnostics.js';
 import {PcOptions} from './pc-options.js';
 import {canRegisterEntry} from './execution-presentation.js';
+import {windowsStartup,WINDOWS_STARTUP_ARGUMENT} from './windows-startup.js';
 
 const metadata=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 const VERSION=metadata.version,EDITION=resolveEdition(metadata.doctorGleanEdition);
@@ -64,6 +65,8 @@ mkdirSync(browserDirectory,{recursive:true,mode:0o700});
 if(app.getPath('userData')!==dataDirectory)app.setPath('userData',dataDirectory);
 if(app.getPath('sessionData')!==browserDirectory)app.setPath('sessionData',browserDirectory);
 if(process.platform==='win32')app.setAppUserModelId(EDITION.appId);
+const startup=windowsStartup({app,edition:EDITION,platform:process.platform,executable:process.execPath});
+let openControlOnStart=!startup.isLoginLaunch(process.argv);
 const dataAccess=new DataAccess(join(dataDirectory,'data-access-v1.json'));
 app.commandLine.appendSwitch('disable-background-networking');
 const requestSites=new Map(SITES.flatMap(site=>site.hosts.map(host=>[host,site.id])));
@@ -555,7 +558,7 @@ function registerIPC(channel,handler){
   ipcMain.handle(channel,async(event,...args)=>{
     if(!trustedControl(event,control,controlUrl))throw Error('not_allowed');
     if(remoteChannels.has(channel)&&!dataAccess.allowed())return {ok:false,reason:'data_blocked'};
-    if(updater?.guarded&&!['pc:state','pc:quit','pc:update-check','pc:update-install','pc:update-ready'].includes(channel))return {ok:false,reason:'busy'};
+    if(updater?.guarded&&!['pc:state','pc:windows-startup','pc:quit','pc:update-check','pc:update-install','pc:update-ready'].includes(channel))return {ok:false,reason:'busy'};
     try{return await handler(...args);}
     catch(error){if(pcOptions?.failed){try{state.setPaused(true);automation?.cancel();notify();}catch{}}return {ok:false,reason:['invalid_selection','invalid_date','collection_busy','window_unavailable','data_blocked','site_wait'].includes(error.message)?error.message:'operation_unavailable'};}
   });
@@ -571,7 +574,11 @@ function ipc(){
      catalogQueue.clear();collector.cancel();automation.cancel();credentials.cancel();registration.cancel();
      for(const window of BrowserWindow.getAllWindows())if(window!==control&&!window.isDestroyed())window.destroy();
      // Terminate existing network-service sockets, service workers and downloads.
-     if(!dataAccess.failed){app.relaunch();setImmediate(()=>app.quit());}
+     if(!dataAccess.failed){
+      if(startup.isLoginLaunch(process.argv))app.relaunch({args:process.argv.slice(1).filter(arg=>arg!==WINDOWS_STARTUP_ARGUMENT)});
+      else app.relaunch();
+      setImmediate(()=>app.quit());
+     }
     }
     if(!before&&dataAccess.allowed()){
      for(const profile of liveNetworkSessions())profile.disableNetworkEmulation();
@@ -592,6 +599,8 @@ function ipc(){
   });
   developerTools.register();
   registerIPC('pc:state',()=>buildState());
+  registerIPC('pc:windows-startup',()=>startup.snapshot());
+  registerIPC('pc:set-windows-startup',value=>startup.set(value));
   registerIPC('pc:set-date',date=>{
     if(!validQueryDate(date))return {ok:false,reason:'invalid_date'};
     catalogSelectionEpoch++;if(viewDate!==date)automation.cancelMorningCatalog();catalogQueue.clear();collector.cancel();viewDate=date;notify();return {ok:true,state:buildState()};
@@ -696,7 +705,11 @@ function ipc(){
 
 if(!app.requestSingleInstanceLock())app.quit();
 else{
-  app.on('second-instance',()=>{if(state)showControl();});
+  app.on('second-instance',(_event,argv)=>{
+   if(startup.isLoginLaunch(argv))return;
+   openControlOnStart=true;
+   if(tray&&!quitting)showControl();
+  });
   app.on('before-quit',()=>{quitting=true;try{flushUsage();developerTools?.event({area:'process',phase:'quit',site:''});registration?.cancel();catalogQueue?.close();automation?.close();credentials?.cancel();collector?.cancel('application_exit');developerTools?.close();}catch{}});
   app.on('window-all-closed',()=>{});
   app.on('quit',()=>runtimeFaults.close());
@@ -851,6 +864,7 @@ else{
     ipc();
     bindPowerEvents(powerMonitor,{collector,automation,onSuspend:()=>{developerTools.event({area:'process',phase:'suspend',site:''});registration.cancel();catalogQueue.clear({keepRunning:true,keepMorning:true});credentials.cancel();},onResume:()=>{catalogQueue.pump();developerTools.event({area:'process',phase:'resume',site:''});}});
     tray=new Tray(nativeImage.createFromPath(fileURLToPath(new URL('../ui/tray.png',import.meta.url))));
-    tray.setToolTip(EDITION.name);tray.on('double-click',showControl);updateTray();showControl();
+    tray.setToolTip(EDITION.name);tray.on('double-click',showControl);updateTray();
+    if(openControlOnStart||updater.guarded)showControl();
   }).catch(()=>app.quit());
 }

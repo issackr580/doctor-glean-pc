@@ -16,6 +16,11 @@ const LOGIN_OUTCOMES={
  network_error:['review','network_error'],time_limit:['review','time_limit'],cancelled:['review','cancelled'],
 };
 const REASONS=new Set(['redirect_limit','connection_context_changed','network_error','time_limit','cancelled','invalid_response','date_mismatch','navigation_changed','action_rejected','storage_error','suspended','entry_priority','application_exit','site_wait']);
+function waitingForDtalksCalendar(id,date,reply){
+ const calendar=reply.diagnostics;
+ return id==='dtalks'&&reply.status==='loading'&&reply.coverage===true&&!reply.events.length&&
+  calendar?.stopReason==='selected_month_calendar'&&calendar.calendarStatus==='waiting'&&calendar.calendarDate===date;
+}
 const boundCatalog=(promise,signal,ms)=>boundedWork(promise,signal,ms,(code,error)=>{
  const safe=code==='network_error'&&REASONS.has(error?.code)?error.code:code;
  return Object.assign(Error(safe),{code:safe,...(['dns_error','offline','time_limit','certificate_error','load_failed','navigation_cancelled'].includes(error?.failure)?{failure:error.failure}:{})});
@@ -78,7 +83,7 @@ export class CatalogRunner{
     if(this.now()>=run.deadline||this.elapsed()-run.began>=720_000){this.cancel(this.sleeping?'suspended':!this.online()?'connection_context_changed':'time_limit');return;}
     run.site=id;run.lastRead=null;run.partialRead=null;this.#publish(run);
     if(this.isManualOpen(id)){this.store.record(id,date,{status:'busy',reason:'manual_view_open',events:[]},this.now());run.completed++;continue;}
-    const profile={...PROFILES[id],networkPatienceMs:45000},began=this.elapsed();let previous=null,recoveryAttempted=false,timedOut=false,partialOwner;
+    const profile={...PROFILES[id],networkPatienceMs:45000},began=this.elapsed();let previous=null,recoveryAttempted=false,timedOut=false,partialOwner,dtalksRecheckDeferred=false;
     const wallDeadline=this.now()+Math.min(720000-(this.elapsed()-run.began),({keymedi:240000,hmp:180000}[id]??150000));
     const remaining=()=>Math.min(run.deadline-this.now(),wallDeadline-this.now(),720000-(this.elapsed()-run.began),({keymedi:240000,hmp:180000}[id]??150000)-(this.elapsed()-began));
     const siteController=new AbortController(),abortSite=()=>siteController.abort(),siteTimer=setTimeout(()=>{timedOut=true;siteController.abort();},Math.max(1,remaining()));
@@ -106,6 +111,9 @@ export class CatalogRunner{
       assertCurrent();
       if(checkpoint&&checkpoint.owner!==this.context(id))throw Object.assign(Error(),{code:'connection_context_changed'});
       if(this.sleeping||!this.online()||run.interrupted)return ready();
+      // Keep the open date and any completed recheck. Time spent offline is
+      // not evidence that an empty calendar finished loading.
+      if(checkpoint?.waitingForEmptyCalendar&&previous)previous={...previous,calendarSignature:'',calendarObserved:0,calendarReads:0};
       return true;
      };
      const readNative=async()=>{
@@ -154,6 +162,13 @@ export class CatalogRunner{
       if(!reply||typeof reply!=='object'||!Array.isArray(reply.events))throw Object.assign(Error(),{code:'invalid_response'});
       if(run.interrupted||this.sleeping||!this.online()){await ready();continue;}
       assertCurrent();checkQuickOwner();
+      // The original reader asks for one empty-calendar reload at about 45s.
+      // Give the same document one final read for late cards before replacing it.
+      if(id==='dtalks'&&!dtalksRecheckDeferred&&before?.url&&reply.action?.kind==='navigate'&&reply.action.url===before.url&&
+       previous?.emptyReloaded!==true&&reply.state?.emptyReloaded===true&&!reply.events.length&&remaining()>3000){
+       dtalksRecheckDeferred=true;
+       await this.sleep(3000,siteController.signal);continue;
+      }
       // The reader can report 'loading' while discovering the webinar menu
       // on a fully loaded home document. Check before its first navigation.
       if(confirmCatalogSession&&(reply.status!=='loading'||run.page.checkpoint?.())){
@@ -207,7 +222,10 @@ export class CatalogRunner{
        break;
       }
       const after=run.page.checkpoint?.();
-      checkpoint=reply.state&&!['loading','login','blocked'].includes(reply.status)&&before&&after&&before.url===after.url&&before.version===after.version&&owner===this.context(id)?{document:after,owner}:null;
+      const waiting=waitingForDtalksCalendar(id,date,reply);
+      const waitingResumable=waiting&&reply.diagnostics.dtalksSchedule?.unresolvedRows===0;
+      checkpoint=reply.state&&!reply.action&&(waitingResumable||!['loading','login','blocked'].includes(reply.status))&&
+       before&&after&&before.url===after.url&&before.version===after.version&&owner===this.context(id)?{document:after,owner,waitingForEmptyCalendar:waitingResumable}:null;
       if(reply.status==='blocked'&&!reply.events.length&&run.partialRead?.events.length){
        this.store.record(id,date,{...reply,events:run.partialRead.events},this.now());
        break;
@@ -232,10 +250,7 @@ export class CatalogRunner{
       if(reply.action&&!await run.page.act(reply.action,previous))throw Object.assign(Error(),{code:'action_rejected'});
       if(!this.#owns(run))return;
       if(step===239)throw Object.assign(Error(),{code:'time_limit'});
-      const calendar=reply.diagnostics;
-      const waitingForEmptyCalendar=id==='dtalks'&&reply.status==='loading'&&reply.coverage===true&&!reply.events.length&&
-       calendar?.stopReason==='selected_month_calendar'&&calendar.calendarStatus==='waiting'&&calendar.calendarDate===date;
-      const delay=reply.action?700:waitingForEmptyCalendar?3000:1000;
+      const delay=reply.action?700:waiting?3000:1000;
       await this.sleep(Math.min(delay,remaining()),siteController.signal);
      }
     }catch(error){
