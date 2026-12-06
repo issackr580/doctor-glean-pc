@@ -28,7 +28,8 @@ export function setupWindowsStartup(api){
   void run(async()=>{
    const result=await api.setWindowsStartup(enabled);
    const feedback=result.ok?(enabled?'다음 Windows 로그인부터 자동으로 시작해요.':'Windows 로그인 시 자동 시작을 껐어요.'):
-    result.reason==='busy'?'업데이트가 끝난 뒤 다시 설정해 주세요.':'Windows에서 자동 시작 설정을 변경하지 못했어요.';
+    result.reason==='busy'?'업데이트가 끝난 뒤 다시 설정해 주세요.':
+     notices[result.startup?.status]??'Windows에서 자동 시작 설정을 변경하지 못했어요.';
    return {startup:result.startup,feedback};
   });
  });

@@ -8,9 +8,13 @@ export function windowsStartup({app,edition,platform,executable}){
  const snapshot=()=>{
   if(!supported)return {status:'unsupported'};
   try{
-   const {launchItems}=app.getLoginItemSettings(item);
-   const own=launchItems.find(({name,scope,args})=>name===edition.appId&&scope==='user'&&args.length===1&&args[0]===WINDOWS_STARTUP_ARGUMENT);
-   return {status:own?(own.enabled?'on':'disabled_by_windows'):'off'};
+   const {openAtLogin,launchItems}=app.getLoginItemSettings(item);
+   // Electron compares the exact Run command for openAtLogin. Its launch
+   // item enumeration omits switches, so read only Windows approval there.
+   if(openAtLogin===false)return {status:'off'};
+   const own=launchItems.find(({name,scope})=>scope==='user'&&name.toLowerCase()===edition.appId);
+   if(openAtLogin!==true||typeof own?.enabled!=='boolean')return {status:'unavailable'};
+   return {status:own.enabled?'on':'disabled_by_windows'};
   }catch{return {status:'unavailable'};}
  };
  return {
