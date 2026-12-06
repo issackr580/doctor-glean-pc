@@ -8,7 +8,11 @@ const makeStartup=(app,edition,platform='win32',folder='C:\\Users\\Tester\\My Ap
 
 test('Windows stores one startup item per edition and reads the setting back after restart',()=>{
  const rows=new Map(),writes=[];
- const app={isPackaged:true,getLoginItemSettings:({path})=>({launchItems:[...rows.values()].filter(item=>item.path===path)}),
+ const app={isPackaged:true,getLoginItemSettings({path,args}){
+  const items=[...rows.values()].filter(item=>item.path===path);
+  return {openAtLogin:items.some(item=>JSON.stringify(item.args)===JSON.stringify(args)),
+   launchItems:items.map(item=>({...item,args:[]}))};
+ },
   setLoginItemSettings(item){
    writes.push(item);
    if(item.openAtLogin)rows.set(item.name,{...item,scope:'user',enabled:true});else rows.delete(item.name);
@@ -31,17 +35,23 @@ test('Windows stores one startup item per edition and reads the setting back aft
 });
 
 test('startup ignores unrelated registration, reports OS disablement and rejects failed writes',()=>{
- const edition=resolveEdition('distribution'), own={name:edition.appId,args:[WINDOWS_STARTUP_ARGUMENT],scope:'user',enabled:false};
- const items=[{...own,scope:'machine',enabled:true},{...own,name:'another program',enabled:true},{...own,args:['--other'],enabled:true}];
- let writes=0,unavailable=false;
- const app={isPackaged:true,getLoginItemSettings(){if(unavailable)throw Error();return {launchItems:items};},setLoginItemSettings(){writes++;}};
+ const edition=resolveEdition('distribution'), own={name:edition.appId,args:[],scope:'user',enabled:false};
+ const items=[{...own,scope:'machine',enabled:true},{...own,name:'another program',enabled:true}];
+ let writes=0,unavailable=false,openAtLogin=false;
+ const app={isPackaged:true,getLoginItemSettings(){if(unavailable)throw Error();return {openAtLogin,launchItems:items};},setLoginItemSettings(){writes++;}};
  const startup=makeStartup(app,edition);
  assert.equal(startup.snapshot().status,'off');
  items.push(own);
+ // The enumeration also omits unrelated switches. An item with our registry
+ // name does not establish that its Windows command matches the app's request.
+ assert.equal(startup.snapshot().status,'off');
+ openAtLogin=true;
  assert.equal(startup.snapshot().status,'disabled_by_windows');
  assert.deepEqual(startup.set(true),{ok:false,startup:{status:'disabled_by_windows'}});
  assert.deepEqual(startup.set(false),{ok:false,startup:{status:'disabled_by_windows'}});
  assert.deepEqual(startup.set({enabled:true,path:'C:\\other.exe'}),{ok:false,reason:'invalid_setting'});
+ items.pop();
+ assert.deepEqual(startup.snapshot(),{status:'unavailable'});
  unavailable=true;
  assert.deepEqual(startup.set(true),{ok:false,startup:{status:'unavailable'}});
  assert.equal(writes,2);
