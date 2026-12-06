@@ -15,6 +15,8 @@ export function pcEntryPage(job,mode='preflight',manualTarget=null){
  const trusted=u=>u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&hosts[job?.site]?.includes(u.hostname);
  if(!trusted(here)||!job||!/^[a-f0-9]{64}$/.test(job.key)||typeof job.title!=='string'||!job.title.trim()||job.title.length>800||!/^20\d{2}-\d{2}-\d{2}$/.test(job.date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(job.time)||!Number.isSafeInteger(job.due)||!Number.isSafeInteger(job.deadline)||job.deadline<job.due||!['preflight','inspect','click','manual_click','registration-inspect','registration-click','schedule-inspect'].includes(mode))return out('blocked','policy_rejected');
  const doctorDetail=job.site==='doctorville'&&here.pathname==='/seminar/seminarDetail'&&readLectureIdentity('doctorville',here.href)?.kind==='seminar';
+ const medigateList=job.site==='medigate'&&/^\/symposium\/?$/.test(here.pathname)&&!here.search&&!here.hash;
+ const medigateDetail=job.site==='medigate'&&readLectureIdentity('medigate',here.href)?.kind==='symposium';
  if(job.site==='doctorville'&&here.pathname==='/seminar/seminarDetail'&&!doctorDetail)return out('blocked','policy_rejected');
  if(scheduleRead&&!doctorDetail)return out('blocked','policy_rejected');
  if(mode!=='preflight'&&mode!=='manual_click'&&!scheduleRead&&(Date.now()<job.due||Date.now()>job.deadline))return out('not_open','outside_window');
@@ -43,6 +45,12 @@ export function pcEntryPage(job,mode='preflight',manualTarget=null){
  const identity=browserIdentityContext(job,selectors[job.site]);if(identity?.invalid)return out('blocked','policy_rejected');
  const headingMatches=e=>identity?identity.heading(e):sameTitle(text(e));
  const cards=all(selectors[job.site]);diag.candidateCards=cards.length;
+ const wrappingMedigateLink=card=>{
+  const anchor=card.parentElement;
+  if(!medigateList||!anchor?.matches('a[href]')||anchor.children.length!==1||!visible(anchor)||anchor.closest('[disabled],[aria-disabled="true"],.disabled'))return null;
+  const own=readLectureIdentity('medigate',anchor.getAttribute('href'),here.href),contained=readLectureIdentity('medigate',anchor,here.href);
+  return own&&contained?.id===own.id?anchor:null;
+ };
  const titled=root=>{
   if(job.site==='keymedi'&&sameTitle(root.getAttribute('data-gtm-content-title')))return true;
   return all(titleSelector,root).some(e=>{
@@ -149,6 +157,30 @@ export function pcEntryPage(job,mode='preflight',manualTarget=null){
  const schedule=root=>{
   if(/(?:강의|방송|행사|세미나)\s*취소|취소된\s*(?:강의|행사)/.test(text(root)))return false;
   if(doctorDetail)return doctorDetailSchedule(root);
+  if(medigateDetail){
+   const labels=all('.detail_date,.detail_date_location,.sci_detail,time,.date,.time,[data-date]',root)
+    .filter(e=>!e.closest('h1,h2,h3,h4,h5,h6,nav,footer,aside,[role="dialog"]')&&!e.querySelector(titleSelector));
+   const fields=new Set(labels.flatMap(e=>[e.getAttribute('data-date'),text(e)]).filter(Boolean));
+   const dates=new Set(),starts=new Set(),ends=new Set();
+   const datePattern=/^(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})(?:일)?(?:\s*\.\s*)?(?:\s*\(([월화수목금토일])(?:요일)?\))?\s*(.*)$/;
+   const clock=/^(?:(오전|오후)\s*)?([01]?\d|2[0-3]):([0-5]\d)(?:\s*[~～∼–—-]\s*([01]?\d|2[0-3]):([0-5]\d))?$/;
+   for(const field of fields){
+    let value=field.replace(/^(?:일시|일정|날짜|강의일|방송일)\s*[:：]?\s*/,'');
+    const d=value.match(datePattern);
+    if(d){
+     const date=dateValue(d[1],d[2],d[3]);if(!date||d[4]&&new Date(date+'T00:00:00Z').getUTCDay()!=='일월화수목금토'.indexOf(d[4]))return false;
+     dates.add(date);value=d[5].trim();if(!value)continue;
+    }
+    const t=value.match(clock);if(!t)return false;
+    let hour=+t[2];if(t[1]){if(hour<1||hour>12)return false;hour=hour%12+(t[1]==='오후'?12:0);}
+    starts.add(String(hour).padStart(2,'0')+':'+t[3]);
+    if(t[4]&&!t[1])ends.add(t[4].padStart(2,'0')+':'+t[5]);
+   }
+   if(dates.size!==1||!dates.has(job.date))return false;diag.dateMatches++;
+   if(starts.size!==1||!starts.has(job.time)||ends.size>1)return false;diag.timeMatches++;
+   if(ends.size===1)diag.endsAt=Date.parse(job.date+'T'+[...ends][0]+':00+09:00');
+   return true;
+  }
   if(job.site==='doctorville'&&root.matches('a.list_detail')){
    // Match the collector's dedicated start field. Dates can be bare text
    // between inline elements; a querySelector leaf cannot see those nodes.
@@ -234,7 +266,12 @@ export function pcEntryPage(job,mode='preflight',manualTarget=null){
   if(`${String(hour).padStart(2,'0')}:${m[3]}`!==job.time)return false;diag.timeMatches++;return true;
  };
  const roots=[];
- for(const card of cards)if(identity?identity.root(card):titled(card)){if(identity)diag.identityMatches++;if(titled(card))diag.titleMatches++;if(schedule(card))roots.push(card);}
+ for(const card of cards){
+  const wrapper=wrappingMedigateLink(card);
+  if(identity?identity.root(card)||wrapper&&identity.root(wrapper):titled(card)){
+   if(identity)diag.identityMatches++;if(titled(card))diag.titleMatches++;if(schedule(card))roots.push(card);
+  }
+ }
  if(job.site==='hmp'){
   // The PC collector supports adjacent two-column date groups. Share only a
   // visible date label within that exact sibling group, resetting at every
@@ -289,6 +326,7 @@ export function pcEntryPage(job,mode='preflight',manualTarget=null){
  for(const heading of all(titleSelector).filter(e=>headingMatches(e)&&!e.closest(selectors[job.site]))){
   if(all(titleSelector,heading).some(headingMatches))continue;
   if(sameTitle(text(heading)))diag.titleMatches++;
+  if(medigateDetail&&identity)diag.identityMatches++;
   for(let p=heading.parentElement,n=0;p&&p!==document.body&&n<5;p=p.parentElement,n++){
    if(text(p).length>6000||all(selectors[job.site],p).length>1)break;
    if(doctorDetail){
@@ -332,15 +370,17 @@ export function pcEntryPage(job,mode='preflight',manualTarget=null){
  }
  diag.entryControls=unique.reduce((count,root)=>count+controls(root).length,0);
  diag.scheduleMatches=unique.length;diag.matchedTargets=unique.length;diag.targetMatched=unique.length===1;
- if(unique.length!==1)return out(unique.length?'ambiguous':'target_missing',unique.length?'duplicate_target':doctorStartMismatch?'scope_changed':diag.titleMatches?'schedule_unmatched':'title_unmatched');
+ if(unique.length!==1)return out(unique.length?'ambiguous':'target_missing',unique.length?'duplicate_target':doctorStartMismatch?'scope_changed':diag.titleMatches||medigateDetail&&diag.identityMatches?'schedule_unmatched':'title_unmatched');
  const root=unique[0];
- if(job.site==='medigate'&&mode==='inspect'&&/^\/symposium\/?$/.test(here.pathname)&&!here.search&&!here.hash&&root.matches('article')&&!controls(root).length){
-  const state=norm(text(root));
-  if(/신청완료|등록완료/.test(state)&&!/미신청|신청하기|등록하기|강의종료|방송종료|다시보기/.test(state)){
+ if(medigateList&&mode==='inspect'&&root.matches('article')&&!controls(root).length){
+  const states=all('a,button,[role="button"],span,p,strong,dt,dd',root).map(label);
+  const registered=states.some(state=>/^(?:(?:사전|수강|강의|참가))?(?:신청완료|등록완료|신청취소|등록취소|신청내역)$/.test(state));
+  if(registered&&!/미신청|미등록|신청하기|등록하기|강의종료|방송종료|다시보기/.test(norm(text(root)))){
    // Utility/bookmark links do not make a single observed official detail
    // ambiguous. Never assemble its address from an ID or follow a player URL.
-   const links=[...new Set(all('a[href]',root).map(a=>safeLink(a.getAttribute('href'))).filter(raw=>{
-    const found=readLectureIdentity('medigate',raw);return found&&(!identity||found.id===identity.expected.id&&found.kind===identity.expected.kind);
+   const wrapper=wrappingMedigateLink(root),links=[...new Set([...(wrapper?[wrapper]:[]),...all('a[href]',root)].flatMap(anchor=>{
+    const raw=anchor.getAttribute('href'),found=readLectureIdentity('medigate',raw,here.href),url=safeLink(raw);
+    return found&&url&&(!identity||found.id===identity.expected.id&&found.kind===identity.expected.kind)?[url]:[];
    }))];
    if(links.length===1)return {...out('navigate','read_only'),url:links[0]};
   }

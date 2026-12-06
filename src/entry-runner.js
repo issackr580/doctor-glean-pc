@@ -14,7 +14,7 @@ import {catalogEntryReference} from './entry-reference.js';
 import {canPreflightEntry} from './execution-presentation.js';
 import {catalogScheduleRevision,confirmedRevisionTiming,detailIdentity} from './entry-revision.js';
 import {createEntryJob} from './entry-job.js';
-import {canonicalIdentity,officialIdentity,identityRunnable,duplicateIdentityKeys,sameWorker,sameReceiptOwner,sameEntryTarget,priorIdentityKeys,rebookIdentity,nextIdentityEntry} from './entry-identity.js';
+import {canonicalIdentity,officialIdentity,parseOfficialIdentity,identityRunnable,duplicateIdentityKeys,sameWorker,sameReceiptOwner,sameEntryTarget,priorIdentityKeys,rebookIdentity,nextIdentityEntry} from './entry-identity.js';
 const navigable=(site,raw)=>{try{const u=new URL(raw);return allowedNavigation(site,raw)&&!/(?:login|logout|regist|apply|enroll|payment|order|cart|token|auth|session|password|email|ticket|delete|withdraw)/i.test(decodeURIComponent(u.pathname+u.search));}catch{return false;}};
 export class EntryRunner{
  constructor({ledger,store,createPage,createInspectionPage,catalog=()=>({}),contextEpoch=()=>0,medigateCounter,isManualOpen=()=>false,onChange=()=>{},onEvent=()=>{},now=Date.now,sleep=waitFor,traceEntry=()=>({}),observeEntry=()=>{}}){Object.assign(this,{ledger,store,createPage,createInspectionPage,catalog,contextEpoch,medigateCounter,isManualOpen,onChange,onEvent,now,sleep,traceEntry,observeEntry});this.active=null;this.revisions=new Map();this.revisionWaits=new Map();if('policyConsumed' in store)store.policyConsumed=job=>legacyHmpConsumed(ledger,job);store.migrateEntryPolicies?.();}
@@ -310,7 +310,8 @@ export class EntryRunner{
   };
   const allowed=()=>sameScope()&&!this.isManualOpen(job.site);
   const canRecover=()=>!prepare&&!dispatched&&this.now()-began<45000&&this.now()>=job.due&&this.now()<=job.deadline&&sameScope();
-  const nativeJob=()=>({...job,due:prepare&&job.site!=='hmp'?job.prepAt:job.due,deadline:prepare&&job.site!=='hmp'?job.start-1:job.deadline,...(liveCatalogRead?{requireDoctorDetail:true}:{}),...(job.site==='hmp'?{hmpRepeatSchema:2,hmpSlot:job.slot,...(prepare?{hmpPreparation:true}:{})}:{})});
+  let medigateDetail;
+  const nativeJob=()=>({...job,...medigateDetail,due:prepare&&job.site!=='hmp'?job.prepAt:job.due,deadline:prepare&&job.site!=='hmp'?job.start-1:job.deadline,...(liveCatalogRead?{requireDoctorDetail:true}:{}),...(job.site==='hmp'?{hmpRepeatSchema:2,hmpSlot:job.slot,...(prepare?{hmpPreparation:true}:{})}:{})});
   const finalize=()=>{
    trace?.finish({...receipt,attempted:dispatched,readOnly:prepare});
    let diagnostics={};try{diagnostics=run.page?.diagnostics?.()??{};}catch{}
@@ -346,11 +347,13 @@ export class EntryRunner{
    }
    while(allowed()&&this.now()-began<45000&&(prepare?this.now()<job.start:this.now()<=job.deadline)){
     if(['login','provider'].includes(page.route)){if(await page.resumeAfterLogin?.())continue;receipt={status:'login',reason:'login_required'};break;}
+    if(medigateDetail&&parseOfficialIdentity('medigate',page.url)?.id!==medigateDetail.lectureIdentity.id){receipt={status:'blocked',reason:'policy_rejected'};break;}
     let reply=await page.call(pcDetailRead?'pc-entry.js':'auto-entry.js',[{...nativeJob(),detailOpened},'inspect']);if(!allowed()){receipt={status:'cancelled',reason:'scope_changed'};break;}adapter=pcDetailRead?'pc-entry.js':'auto-entry.js';
     const obstacle=page.entryObstacle?.();if(obstacle?.status==='login'&&await page.resumeAfterLogin?.())continue;if(obstacle)reply=obstacle;
+    const medigateLink=job.site==='medigate'&&reply.status==='navigate';
     // Doctorville's original reader can find an old clock in a title or end
     // time. Every result, including ready, must cross the strict PC reader.
-    if(!pcDetailRead&&(job.site==='doctorville'||['medigate','keymedi','hmp','bluepharm'].includes(job.site)&&['target_missing','button_missing','ambiguous'].includes(reply.status))){
+    if(!pcDetailRead&&(job.site==='doctorville'||medigateLink||['medigate','keymedi','hmp','bluepharm'].includes(job.site)&&['target_missing','button_missing','ambiguous'].includes(reply.status))){
      const supplement=await page.call('pc-entry.js',[nativeJob(),'inspect']);if(!allowed()){receipt={status:'cancelled',reason:'scope_changed'};break;}
      emit('inspect',{...cleanReceipt(supplement,this.now()),reader:'pc',dateMatches:supplement.dateMatches,timeMatches:supplement.timeMatches,duplicateEquivalent:supplement.duplicateEquivalent});
      this.store.updateEntry(job.key,{inspection:cleanEntryInspection({...supplement,readOnly:false},this.now())});
@@ -360,7 +363,7 @@ export class EntryRunner{
       if(detail.reply){receipt=detail.reply;break;}
       if(detail.used){pcDetailRead=true;detailOpened=true;navigations++;continue;}
      }
-     if(job.site==='doctorville'||supplement.status==='ready'){reply=supplement;adapter='pc-entry.js';}
+     if(job.site==='doctorville'||medigateLink||supplement.status==='ready'){reply=supplement;adapter='pc-entry.js';}
      else if(['target_missing','button_missing'].includes(reply.status)&&supplement.status==='navigate'&&supplement.reason==='read_only'){reply=supplement;adapter='pc-entry.js';}
      else if(['target_missing','button_missing'].includes(reply.status)&&supplement.status==='target_missing'&&supplement.titleMatches>0){reply=supplement;adapter='pc-entry.js';}
     }
@@ -389,6 +392,12 @@ export class EntryRunner{
      const detail=job.site==='doctorville';
      if(++navigations>3||!navigable(job.site,reply.url)||detail&&(job.site!=='doctorville'||pcDetailRead||!doctorvilleDetailNavigation(page.url,reply.url)||job.scheduleIdentity&&!canonicalIdentity(job)&&detailIdentity(reply.url)!==job.scheduleIdentity)){receipt={status:'blocked',reason:'policy_rejected'};break;}
      if(detail){pcDetailRead=true;detailOpened=true;emit('open_detail',cleanReceipt(receipt,this.now()));}
+     if(job.site==='medigate'){
+      const observed=parseOfficialIdentity('medigate',reply.url),expected=officialIdentity(job),origin=new URL(page.url);
+      if(pcDetailRead||adapter!=='pc-entry.js'||reply.reason!=='read_only'||!/^\/symposium\/?$/.test(origin.pathname)||origin.search||origin.hash||!observed||expected&&expected.id!==observed.id){receipt={status:'blocked',reason:'policy_rejected'};break;}
+      medigateDetail={url:reply.url,lectureIdentity:observed};pcDetailRead=true;detailOpened=true;
+      emit('open_detail',cleanReceipt(receipt,this.now()));
+     }
      trace.event('target_open_requested',{status:'navigate'});await page.load(reply.url);trace.event('target_open_response',{status:'detail_opened'});continue;
     }
     if(reply.status==='open_catalog'){
@@ -422,6 +431,7 @@ export class EntryRunner{
      trace.event('click_response',executed);
      receipt={...reply,status:executed.status==='clicked'?'clicked':'unknown',reason:executed.status==='clicked'?'clicked':'navigation_unconfirmed',attempted:true};
      if(job.site==='medigate'&&this.medigateCounter){
+      if(!['clicked','unknown'].includes(executed.status)){receipt={...receipt,reason:safeReason(executed.reason)};break;}
       if(!baseline){receipt={...receipt,status:'unknown',reason:'provider_result_unconfirmed'};break;}
       run.current=()=>allowed()&&this.medigateCounter.allowed()&&this.medigateCounter.epoch()===baseline.owner;
       this.medigateWatch=run;this.active=null;detached=true;
