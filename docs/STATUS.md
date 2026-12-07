@@ -2,7 +2,7 @@
 
 preview.58의 두 에디션을 게시했다. Node 568건과 Linux Electron 합성 2017건을 통과했다. 최종 Windows 묶음의 Linux 관리 창은 배포용 160건·개발자용 174건을 통과했다. [PC 릴리스 기록](releases/0.1.0-preview.58.md)
 
-preview.59의 변경 범위는 [PC 릴리스 기록](releases/0.1.0-preview.59.md)에 정리한다.
+preview.59의 두 에디션을 게시했다. Node 568건·구문·Linux Electron 합성 HTTPS 2050건과 최종 Windows 묶음의 Linux 관리 창 배포용 160건·개발자용 174건을 통과했다. [PC 릴리스 기록](releases/0.1.0-preview.59.md)
 
 ## 12월 8일 PC 유지보수
 
