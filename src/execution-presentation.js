@@ -27,6 +27,7 @@ export function entrySummary(entries){
 export function entryFailureLabel(job){
  const r=job.receipt;if(!r)return '';
  const suffix=r.attempted===false?' · PC 입장 클릭 없음':'';
+ if(job.site==='medigate'&&r.status==='blocked'&&r.reason==='detail_required')return '메디게이트 상세 화면에서 예약한 강의 ID를 확인하지 못함'+suffix;
  if(r.status==='blocked'&&r.reason==='policy_rejected')return '허용되지 않은 사이트 이동을 차단함 · 사이트 열기에서 로그인·입장 확인'+suffix;
  if(r.status==='target_missing'&&r.reason==='title_unmatched')return '예약한 전체 제목을 현재 화면에서 찾지 못함'+suffix;
  if(r.status==='target_missing'&&r.reason==='scope_changed')return '예약한 시작 시각과 사이트의 시작 시각이 다름'+suffix;
