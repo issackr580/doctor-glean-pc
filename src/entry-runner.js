@@ -180,7 +180,10 @@ export class EntryRunner{
   return nextIdentityEntry(this.store.entries(kstDate(now)),now,{date:kstDate(now),readyOnly:true,selected:this.store.entrySites().filter(site=>site!=='medigate'||!this.medigateWatch),excludeKey});
  }
  prepareDue(now=this.now()){
-  return this.store.entries(kstDate(now)).find(job=>identityRunnable(job,this.store.entries(kstDate(now)))&&job.site==='hmp'&&job.status==='reserved'&&job.slot===0&&now>=job.prepAt&&now<job.start&&(job.prepNextAt??0)<=now)??null;
+  if(!this.store.entrySites().includes('hmp')||this.isManualOpen('hmp'))return null;
+  const jobs=this.store.entries(kstDate(now));
+  return jobs.find(job=>job.site==='hmp'&&job.status==='reserved'&&job.slot===0&&job.entryAttempted===false&&
+   now>=job.prepAt&&now<job.start&&(job.prepNextAt??0)<=now&&validHmpCheckpoint(job)&&identityRunnable(job,jobs))??null;
  }
  cancelJob(key,manual=false){const job=this.store.entries(kstDate(this.now())).find(row=>row.key===key);if(!job)return false;if(manual&&(this.#consumed(job)||job.entryAttempted!==false||['clicked','unknown','manual_clicked','cancelled'].includes(job.status)))return false;if(this.active?.job.key===key){this.active.controller.abort();this.active.page?.close();}if(this.medigateWatch?.job.key===key)this.#cancelMedigate();this.store.updateEntry(key,{status:manual?'manual_clicked':'cancelled',...(manual?{entryAttempted:true}:{}),nextAt:0,receipt:cleanReceipt({status:manual?'manual_clicked':'cancelled',reason:manual?'manual_clicked':'cancelled'})});this.#observe(job,'state_observed',{status:manual?'manual_clicked':'cancelled'});this.onChange();return true;}
  manualCandidate(candidate){const keys=priorIdentityKeys(this.store.entries(candidate.date),candidate);if(keys.length!==1||!this.cancelJob(keys[0],true))return false;candidate.key=keys[0];return true;}
@@ -311,15 +314,27 @@ export class EntryRunner{
   const allowed=()=>sameScope()&&!this.isManualOpen(job.site);
   const canRecover=()=>!prepare&&!dispatched&&this.now()-began<45000&&this.now()>=job.due&&this.now()<=job.deadline&&sameScope();
   let medigateDetail;
+  const medigateDetailChanged=page=>medigateDetail&&parseOfficialIdentity('medigate',page.url)?.id!==medigateDetail.lectureIdentity.id;
   const nativeJob=()=>({...job,...medigateDetail,due:prepare&&job.site!=='hmp'?job.prepAt:job.due,deadline:prepare&&job.site!=='hmp'?job.start-1:job.deadline,...(liveCatalogRead?{requireDoctorDetail:true}:{}),...(job.site==='hmp'?{hmpRepeatSchema:2,hmpSlot:job.slot,...(prepare?{hmpPreparation:true}:{})}:{})});
   const finalize=()=>{
+   const prepared=prepare&&receipt.status==='ready'&&receipt.targetMatched===true;
+   if(prepared)receipt={...receipt,status:'complete',attempted:false};
    trace?.finish({...receipt,attempted:dispatched,readOnly:prepare});
    let diagnostics={};try{diagnostics=run.page?.diagnostics?.()??{};}catch{}
    emit('result',{...cleanReceipt({...receipt,attempted:dispatched,elapsedMs:Math.max(0,this.now()-began)},this.now()),readOnly:prepare,navigationBlocked:diagnostics.navigationBlocked,popupDenied:diagnostics.popupDenied,mainFrameFailures:diagnostics.mainFrameFailures});
-   try{if(ticket&&dispatched)this.ledger.finish(ticket,medigateCountConfirmed(job.site,receipt)&&allowed()?'confirmed':'unknown',this.now());
-   if(started&&!rescheduled){if(prepare&&allowed()){this.store.updateEntry(job.key,{prepNextAt:Math.min(job.start,this.now()+60000),receipt:cleanReceipt(receipt)});if(receipt.status==='lecture_ended')this.#finish(job,receipt);}
-   else if(dispatched)this.#finish(job,{...(allowed()?receipt:{status:'unknown',reason:'scope_changed'}),attempted:true,elapsedMs:Math.max(0,this.now()-began)});
-   else if(!prepare&&allowed())this.#unexecuted(job,{...receipt,elapsedMs:Math.max(0,this.now()-began)});}}
+   try{
+    if(ticket&&dispatched)this.ledger.finish(ticket,medigateCountConfirmed(job.site,receipt)&&allowed()?'confirmed':'unknown',this.now());
+    if(!started||rescheduled)return;
+    const now=this.now();
+    if(prepare){
+     if(!allowed())return;
+     const prepNextAt=prepared?job.start:Math.min(job.start,now+60000);
+     this.store.updateEntry(job.key,{prepNextAt,preflight:cleanReceipt({...receipt,attempted:false},now)});
+     if(receipt.status==='lecture_ended')this.#finish(job,receipt);
+    }else if(dispatched){
+     this.#finish(job,{...(allowed()?receipt:{status:'unknown',reason:'scope_changed'}),attempted:true,elapsedMs:Math.max(0,now-began)});
+    }else if(allowed())this.#unexecuted(job,{...receipt,elapsedMs:Math.max(0,now-began)});
+   }
    finally{run.page?.close();if(this.active===run)this.active=null;if(this.medigateWatch===run)this.medigateWatch=null;this.onChange();}
   };
   try{
@@ -347,7 +362,7 @@ export class EntryRunner{
    }
    while(allowed()&&this.now()-began<45000&&(prepare?this.now()<job.start:this.now()<=job.deadline)){
     if(['login','provider'].includes(page.route)){if(await page.resumeAfterLogin?.())continue;receipt={status:'login',reason:'login_required'};break;}
-    if(medigateDetail&&parseOfficialIdentity('medigate',page.url)?.id!==medigateDetail.lectureIdentity.id){receipt={status:'blocked',reason:'policy_rejected'};break;}
+    if(medigateDetailChanged(page)){receipt={status:'blocked',reason:'detail_required'};break;}
     let reply=await page.call(pcDetailRead?'pc-entry.js':'auto-entry.js',[{...nativeJob(),detailOpened},'inspect']);if(!allowed()){receipt={status:'cancelled',reason:'scope_changed'};break;}adapter=pcDetailRead?'pc-entry.js':'auto-entry.js';
     const obstacle=page.entryObstacle?.();if(obstacle?.status==='login'&&await page.resumeAfterLogin?.())continue;if(obstacle)reply=obstacle;
     const medigateLink=job.site==='medigate'&&reply.status==='navigate';
@@ -398,7 +413,12 @@ export class EntryRunner{
       medigateDetail={url:reply.url,lectureIdentity:observed};pcDetailRead=true;detailOpened=true;
       emit('open_detail',cleanReceipt(receipt,this.now()));
      }
-     trace.event('target_open_requested',{status:'navigate'});await page.load(reply.url);trace.event('target_open_response',{status:'detail_opened'});continue;
+     trace.event('target_open_requested',{status:'navigate'});
+     await page.load(reply.url);
+     if(medigateDetailChanged(page)&&!['login','provider'].includes(page.route)){
+      receipt={status:'blocked',reason:'detail_required'};trace.event('target_open_response',receipt);break;
+     }
+     trace.event('target_open_response',{status:'detail_opened'});continue;
     }
     if(reply.status==='open_catalog'){
      if(detailOpened){receipt={status:'button_missing',reason:'no_target'};break;}

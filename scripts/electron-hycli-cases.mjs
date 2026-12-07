@@ -78,10 +78,47 @@ export async function hycliCases({moduleOf,temp,equal,report,baseline=false,befo
   if(!baseline&&scenario==='late-after-resume'){equal(result.starts,['18:00']);equal(result.calendarChecked,true);}
   if(!baseline&&scenario==='empty-after-resume'){equal(result.starts,[]);equal(result.calendarChecked,false);equal(result.recheckAtMs>=87_000,true);}
  }
+ const hmp='https://www.hmp.co.kr/symposium/schedulerequest/scheduleList.hm';
+ for(const delayed of [false,true]){
+  let pages=0;
+  const preparation=await fixture(({url,method})=>url===hmp&&method==='GET'?{body:
+   '<meta charset="utf-8"><div class="area"><div class="subject">'+title+'</div><div class="date">'+day+
+   '</div><div class="time">13:10 ~ 14:00</div><span>신청완료</span><button'+(pages++===0&&delayed?' disabled':'')+'>강의시청</button></div>'}:null,async partition=>{
+   const directory=join(temp,partition),stateFile=join(directory,'state.json'),workflowFile=join(directory,'workflows.json'),start=kstInstant(day,'13:10');
+   let now=start-600_000,reads=0,firstStatus='';
+   let ledger=new LocalState(stateFile),store=new WorkflowStore(workflowFile,{now:()=>now});
+   ledger.setPaused(false);store.setFeature('entry',true);store.setEntrySites(['hmp']);
+   const create=()=>new EntryRunner({ledger,store,now:()=>now,
+    createPage:async(_site,signal)=>syntheticEntryClock(new AutomationPage('hmp',signal,{...remotePreferences('hmp'),partition}),()=>now)});
+   let runner=create();
+   runner.reserveCatalog(day,{hmp:{status:'ok',events:[{site:'hmp',date:day,time:'13:10',title,registrationStatus:'registered'}]}});
+   const original=store.entries(day)[0];
+   for(let minute=0;minute<10;minute++){
+    now=original.prepAt+minute*60_000;
+    const job=runner.prepareDue();
+    if(job){reads++;await runner.run(job,{prepare:true});}
+    if(minute===0){
+     ledger=new LocalState(stateFile);store=new WorkflowStore(workflowFile,{now:()=>now});runner=create();
+     firstStatus=store.entries(day)[0].preflight?.status??'';
+    }
+   }
+   const stored=store.entries(day)[0];
+   equal(stored.status,'reserved');equal(stored.entryAttempted,false);equal(Object.keys(ledger.snapshot().jobs).length,0);
+   equal(stored.due,original.due);equal(stored.deadline,original.deadline);
+   now=original.start;
+   equal(runner.due()?.key,original.key);
+   return {reads,firstStatus,preflight:stored.preflight?.status??'',entryReceipt:stored.receipt?.status??''};
+  });
+  report[delayed?'hmp-delayed-preparation':'hmp-ready-preparation']=preparation;
+  if(!baseline&&!beforeScope){
+   equal(preparation.reads,delayed?2:1);equal(preparation.requests,preparation.reads);
+   equal(preparation.firstStatus,delayed?'not_open':'complete');equal(preparation.preflight,'complete');equal(preparation.entryReceipt,'');
+  }
+ }
  const list='https://new.medigate.net/symposium',detail=list+'/311',other=list+'/312';
  const eventPage='https://www.medigate.net/event/20261103092020307',countUrl='https://apis.medigate.net/w/event/webinar-start-count';
  const html=text=>'<!doctype html><meta charset="utf-8">'+text;
- for(const scenario of ['wrapped-title','inside-title-link','wrong-date','wrong-clock','conflicting-clocks','wrong-id-redirect','missing-registration','button-changed']){
+ for(const scenario of ['wrapped-title','inside-title-link','wrong-date','wrong-clock','conflicting-clocks','wrong-id-redirect','external-redirect','missing-registration','button-changed']){
   let counts=0;
   const result=await fixture(({url,method})=>{
    if(method==='POST'&&url===detail+'/fixture-entry')return {body:'{}'};
@@ -93,6 +130,7 @@ export async function hycliCases({moduleOf,temp,equal,report,baseline=false,befo
     <a href="/symposium/312"><article><h3>${title}</h3><p class="date">${noon.replace('13:00','18:00')}</p><span>신청완료</span></article></a>
     <a href="/symposium/313"><article><h3>같은 시각의 다른 강의</h3><p class="date">${noon}</p><span>신청완료</span></article></a>`)};}
    if(url===detail&&scenario==='wrong-id-redirect')return {status:302,body:'',headers:{Location:other}};
+   if(url===detail&&scenario==='external-redirect')return {status:302,body:'',headers:{Location:'https://unapproved.example.invalid/detail'}};
    if(url===detail||url===other){
     const schedule=scenario==='wrong-date'?noon.replace('2026-11-24','2026-11-25'):scenario==='wrong-clock'?noon.replace('13:00','12:00'):noon;
     return {body:html(`<section><h1>바뀐 공식 제목</h1><p class="date">${schedule}</p>${scenario==='conflicting-clocks'?'<p class="date">'+noon.replace('13:00','12:00')+'</p>':''}
@@ -143,6 +181,8 @@ export async function hycliCases({moduleOf,temp,equal,report,baseline=false,befo
   else{
    equal(result.clicks,0);equal(result.countReads,!baseline&&scenario==='button-changed'?1:0);
    if(!baseline&&scenario==='button-changed')equal(result.status,'unknown');
+   if(!baseline&&!beforeScope&&scenario==='wrong-id-redirect')equal(result.reason,'detail_required');
+   if(!baseline&&scenario==='external-redirect')equal(result.reason,'policy_rejected');
   }
  }
 }
