@@ -113,3 +113,44 @@ test('entry preemption resumes the interrupted quick catalog without repeating i
  await s.runner.start(date,ids,resume);
  assert.deepEqual(prepared,ids);assert.equal(extraRecoveries,0);
 });
+
+test('explicit Docple read retries once without replaying other sites or crossing a wait or cancellation',async()=>{
+ for(const mode of ['success','repeat','wait','cancel','profile']){
+  const s=setup([{status:'ok',done:true,coverage:true,events:[]}]);
+  let calls=0,epoch=0,allowed=true;
+  s.runner.gate={allowed:()=>allowed};
+  s.runner.context=()=>epoch;
+  s.runner.nativeRead=async profile=>{
+   if(profile.id!=='docple')return null;
+   calls++;
+   return calls===1||mode==='repeat'?{abandoned:true}:{done:true,status:'ok',coverage:true,events:[]};
+  };
+  s.runner.sleep=async()=>{
+   if(mode==='wait')allowed=false;
+   if(mode==='cancel')s.runner.cancel();
+   if(mode==='profile')epoch++;
+  };
+  await s.runner.start(date,['doctorville','docple'],{userInitiatedSites:['docple']});
+  assert.equal(calls,['success','repeat'].includes(mode)?2:1);
+  assert.equal(s.saved.filter(r=>r.site==='doctorville').length,1);
+  assert.equal(s.saved.at(-1).status==='ok',mode==='success');
+  assert.equal(s.calls.includes('open:docple'),false);
+ }
+});
+
+test('only transient first catalog load errors get one retry',async()=>{
+ for(const [site,failure,expected] of [
+  ['intermd','dns_error',2],['intermd','certificate_error',1],['intermd','navigation_cancelled',1],
+  ['dtalks','load_failed',1],['whodadoc','load_failed',1]
+ ]){
+  const s=setup([]);
+  let opens=0;
+  s.runner.createPage=async()=>({
+   open(){if(++opens===1)throw Object.assign(Error(),{code:'network_error',failure});},
+   read(){return {status:'ok',done:true,coverage:true,events:[]};},close(){}
+  });
+  await s.runner.start(date,[site],{userInitiatedSites:[site]});
+  assert.equal(opens,expected);
+  assert.equal(s.saved[0].status,expected===2?'ok':'review');
+ }
+});

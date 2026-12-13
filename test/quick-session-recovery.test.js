@@ -17,7 +17,7 @@ const sites=['whodadoc','ckd'];
 const date='2026-11-29';
 const yesterday=kstInstant('2026-11-28','12:00');
 
-function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=false,onProbe,catalogProof,lectureTime,startHeld=false,onCredentialSubmit,quickLanding}={}){
+function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=false,onProbe,catalogProof,lectureTime,startHeld=false,onCredentialSubmit,expectedCkdOutcome='started',quickLanding}={}){
  const directory=mkdtempSync(join(tmpdir(),'pc-quick-sessions-'));
  let time=kstInstant(date,'12:00'),profileGeneration=0,controller,held=startHeld;
  const now=()=>time,loggedIn=new Set(),posts=[],opens=[],reads=[],results=[],genericRecoveries=[],catalogOpens=[],proofReads=[];
@@ -52,7 +52,7 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
      const evidence={observed:true,loginShown:!member,passwordShown:!member&&this.url===policy.url,logoutShown:member,logoutSameOrigin:member,authEvidenceSource:member?'visible_logout':'none'};
      if(input.mode==='fill'){
       assert.equal(signal.aborted,false);assert.equal(credentials.attempts.data.sites[site]?.status,'submitted');
-      if(site==='ckd')assert.equal(credentials.dailyFuses.summary().ckd?.outcome,'started');
+      if(site==='ckd')assert.equal(credentials.dailyFuses.summary().ckd?.outcome,expectedCkdOutcome);
       posts.push(site);submitted=true;onCredentialSubmit?.(site);
       if(!ambiguous||catalogProof)loggedIn.add(site);
       this.url=ambiguous?'https://hcp.whodadoc.com/synthetic/result':policy.entry;this.version++;
@@ -255,5 +255,22 @@ test('Whodadoc wait, DNS and certificate errors never open an alternate login ro
   const s=scenario(t,{selected:['whodadoc'],privateList:true,quickLanding:{failure}});
   s.controller.quick();await s.settle();
   assert.deepEqual(s.loginLoads,['catalog'],failure.code);assert.deepEqual(s.posts,[],failure.code);
+ }
+});
+
+test('quick CKD recovery after a verified morning login requires a real login obstacle',async t=>{
+ for(const expired of [false,true]){
+  const s=scenario(t,{selected:['ckd'],privateList:true,expectedCkdOutcome:'authenticated'});
+  const morning=kstInstant(date,'08:10');
+  const fuses=s.credentials.dailyFuses;
+  assert.ok(fuses.claimCkd(morning));
+  assert.ok(fuses.finishCkd(morning,{status:'authenticated',submitted:true},morning+500));
+  previousAttempt(s.credentials,'ckd',morning,'authenticated');
+  if(!expired)s.loggedIn.add('ckd');
+  s.controller.quick();await s.settle();
+  assert.equal(s.results.at(-1).status,'ok');
+  assert.equal(s.posts.length,Number(expired));
+  assert.equal(s.reads.length,expired?2:1);
+  assert.equal(fuses.summary().ckd.claimedAt,morning);
  }
 });

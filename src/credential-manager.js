@@ -102,7 +102,14 @@ export class CredentialManager{
   if(result.status==='authenticated'&&result.submitted===true&&!signal?.aborted&&this.vault.epoch(site)===epoch)return {authenticated:true,date:kstDate(this.now()),accountEpoch:epoch};
  }
  async prepareCatalogSession(site,signal,options={}){
-  if(site==='ckd')return this.prepareCollection(site,signal,options);
+  if(site==='ckd'){
+   // A completed daily login cannot authorize another fresh login or API read.
+   // Let the catalog request normal recovery only if the session has expired.
+   const daily=this.dailyFuses.summary().ckd;
+   if(options.userInitiated&&!this.dailyFuses.failed&&daily?.date===kstDate(this.now())&&
+      daily.submitted&&daily.outcome==='authenticated')return;
+   return this.prepareCollection(site,signal,options);
+  }
   if(site==='whodadoc'&&options.userInitiated&&this.automaticAllowed(site)&&this.vault.enabled(site)){
    const epoch=this.vault.epoch(site),date=kstDate(this.now());
    const result=await this.recover(site,{automatic:true,userInitiated:true,signal});
