@@ -197,3 +197,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.57 게시 확인
 
 두 에디션의 서버 자산을 다시 내려받아 검증했고 서명 업데이트 피드를 갱신했다. 일회성 첨부 워크플로는 제거했다. [실행 소스와 검사 기록](releases/0.1.0-preview.57.md)
+
+## preview.60 게시 확인
+
+[두 에디션 수동 게시와 검증 결과](releases/0.1.0-preview.60.md)를 기록했다.

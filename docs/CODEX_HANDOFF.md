@@ -1,6 +1,6 @@
-# PC판 현재 인계 — preview.59
+# PC판 현재 인계 — preview.60
 
-현재 공개 배포용과 협업자용 Draft는 **0.1.0-preview.59**입니다. 실행 소스는 `aeca1fa66a0058e7cc64bf2ca383833839715f29`입니다. [배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.59) · [개발자용 Draft](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-f0f2f6602f40caad64ee) · [검증 및 게시 기록](releases/0.1.0-preview.59.md)
+현재 공개 배포용과 협업자용 Draft는 **0.1.0-preview.60**입니다. 실행 소스는 `76a3600d1cd9d6632128e79b390a742f9a7ef3db`입니다. [배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.60) · [개발자용 Draft](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-99407cd6f3522945bb5d) · [검증 및 게시 기록](releases/0.1.0-preview.60.md)
 
 [사이트 요청 제어와 v161 인수표](PORTING_DIRECTION_V161.md)를 먼저 확인합니다.
 
