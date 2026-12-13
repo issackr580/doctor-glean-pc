@@ -201,3 +201,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.60 게시 확인
 
 [두 에디션 수동 게시와 검증 결과](releases/0.1.0-preview.60.md)를 기록했다.
+
+## preview.61 게시 확인
+
+[두 에디션 수동 게시와 검증 결과](releases/0.1.0-preview.61.md)를 기록했다.
