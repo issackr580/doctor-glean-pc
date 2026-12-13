@@ -116,6 +116,16 @@ export class CatalogRunner{
       if(checkpoint?.waitingForEmptyCalendar&&previous)previous={...previous,calendarSignature:'',calendarObserved:0,calendarReads:0};
       return true;
      };
+     // Morning recovery has its own durable per-site retry across restarts.
+     let retried=false;
+     const retryRead=async owner=>{
+      if(retried||morningRecovery||since!==undefined||remaining()<=2000||
+         this.context(id)!==owner||!quickRecoveryCurrent(id))return false;
+      retried=true;
+      await this.sleep(2000,siteController.signal);
+      await ready();checkQuickOwner();
+      return this.context(id)===owner&&quickRecoveryCurrent(id);
+     };
      const readNative=async()=>{
       await ready();
       const owner=this.context(id);
@@ -125,6 +135,7 @@ export class CatalogRunner{
       const interrupted=run.interrupted;
       await ready();
       if(result?.restricted)throw Object.assign(Error(),{code:'site_wait'});
+      if(id==='docple'&&current()&&(result?.abandoned||interrupted)&&await retryRead(owner))return readNative();
       if(result?.abandoned||interrupted||!current())throw Object.assign(Error(),{code:'cancelled'});
       if(result?.done===true){
        const saved=this.store.record(id,date,result,this.now());
@@ -149,7 +160,21 @@ export class CatalogRunner{
      if(remaining()<=0)throw Object.assign(Error(),{code:'time_limit'});
      await ready();run.page=await this.createPage(profile,siteController.signal);
      if(!this.#owns(run)){run.page?.close();return;}
-     await ready();await boundCatalog(run.page.open(),siteController.signal,remaining());
+     await ready();
+     const openOwner=this.context(id);
+     try{
+      await boundCatalog(run.page.open(),siteController.signal,remaining());
+     }catch(error){
+      // These readers already tried the original login page after a failed GET.
+      if(['dtalks','whodadoc'].includes(id))throw error;
+      if(error.code!=='network_error'||!['dns_error','offline','time_limit','load_failed'].includes(error.failure))throw error;
+      run.page.close();run.page=null;
+      if(!await retryRead(openOwner))throw error;
+      run.page=await this.createPage(profile,siteController.signal);
+      await ready();checkQuickOwner();
+      if(this.context(id)!==openOwner)throw error;
+      await boundCatalog(run.page.open(),siteController.signal,remaining());
+     }
      let confirmCatalogSession=prepared?.confirmCatalogSession;
      for(let step=0;step<240&&this.#owns(run);step++){
       if(kstDate(this.now())!==today)throw Object.assign(Error(),{code:'date_mismatch'});
