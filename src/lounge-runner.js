@@ -20,6 +20,7 @@ export class LoungeRunner{
   let fresh=false,refreshes=0,lastRefresh=0,lastSent=0,reads=0,navigations=0,lastFreshObstacle;
   const valid=()=>!controller.signal.aborted&&!this.ledger.snapshot().paused&&this.store.features().lounge&&kstDate(this.now())===date&&this.now()<verifyAt&&!this.store.failed;
   const canRecover=()=>valid()&&row.attemptMask===0&&this.now()<closesAt;
+  let periodMismatch=false;
   let saved='';const save=()=>{const signature=JSON.stringify(row);if(signature===saved)return;this.store.record(date,'lounge',row,this.now());saved=signature;this.onChange();};
   try{
    if(!valid())return false;
@@ -48,16 +49,22 @@ export class LoungeRunner{
     if(!valid())break;
     if(result.status==='login'){if(await recoverLogin(true)){openedVersion=-1;continue;}break;}
     if(fresh&&now>=opensAt&&['waiting','blocked'].includes(result.status)&&READ_OBSTACLES.has(result.reason))lastFreshObstacle=result.reason;
-    if(result.providerObservation?.status==='observed')row.providerObservation=result.providerObservation;
+    const observation=result.providerObservation;
+    if(observation?.status==='observed'){
+     row.providerObservation=observation;
+     // A post-opening reload can still return yesterday's panel. A missing
+     // observation on the next reload cannot clear a known date conflict.
+     if(fresh&&observation.providerPeriodAt)periodMismatch=observation.providerPeriodAt.slice(0,10)!==date;
+    }
     if(openedVersion!==page.version){openedVersion=page.version;opens=0;lastOpen=0;}
     if(result.status==='waiting'&&result.reason==='mission_unavailable'&&opens<2&&(!opens||now-lastOpen>=3000)){opens++;lastOpen=now;await page.call('keymedi-lounge.js',[{mode:'open'}]);await this.sleep(150,controller.signal);continue;}
-    if(result.status==='ready'){
+    if(result.status==='ready'&&fresh&&(periodMismatch||observation?.status==='pending')){
+     lastFreshObstacle=periodMismatch?'date_mismatch':'mission_loading';
+    }else if(result.status==='ready'){
      const missionMask=result.missionMask??(result.total===7?127:0);
      if(![6,7].includes(result.total)||missionMask!==(result.total===6?95:127)||!Number.isInteger(result.current)||result.current<0||result.current>result.total||!Number.isInteger(result.eligibleMask)||result.eligibleMask<0||result.eligibleMask>127||!Number.isInteger(result.successMask)||result.successMask<0||result.successMask>127)throw Error('invalid_response');
      if((result.eligibleMask&~missionMask)||(result.successMask&~missionMask))throw Error('invalid_response');
      row.firstMissionReadAt??=this.now();row.missionTotal=result.total;row.missionMask=missionMask;
-     // The provider can still show yesterday's completed missions before its
-     // reset. Only the mandatory post-opening GET can prove today's completion.
      if(fresh&&now>=opensAt){lastFreshObstacle=undefined;row.providerComplete=result.current;row.successMask=result.current===result.total?missionMask:(result.successMask??0)&127;}
      if(fresh&&now>=opensAt&&row.providerComplete===result.total){row.status='complete';row.reason=row.sentMask?'confirmed':'already_complete';save();break;}
      const mask=(result.eligibleMask??0)&missionMask&~row.attemptMask;
