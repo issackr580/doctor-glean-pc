@@ -204,6 +204,37 @@ test('unknown entry dispatch is not retried while unexecuted failures keep a bou
  const runner=new EntryRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep});runner.reserveCatalog(date,{medigate:{status:'review',events:[{site:'medigate',date,time:'18:00',title:'테스트 강의'}]}});
  await runner.run(runner.due());assert.equal(sent,1);assert.equal(store.entries()[0].status,'unknown');assert.equal(runner.retryJob(store.entries()[0].key),false);
 });
+test('lounge waits for the current mission period after a stale completion',async t=>{
+ for(const rollover of [false,true]){
+  const {clock,ledger,store,root}=setup(t,'00:01:04');
+  store.setFeature('lounge',true);
+  const yesterday=kstDate(clock.now()-86400000);
+  let loads=0,claims=0;
+  const p=page(async(_name,[input])=>{
+   const today=rollover&&loads>=3;
+   if(input.mode==='claim'){
+    claims++;
+    assert.ok(today);
+    return {sentMask:95};
+   }
+   const complete=!today||claims>0;
+   const period=today?date:yesterday;
+   const providerObservation=loads===2?{status:'pending'}:{
+    status:'observed',providerPeriodAt:period+' 00:00:00',providerUpdatedAt:period+' 00:01:01'
+   };
+   return {status:'ready',total:6,missionMask:95,current:complete?6:0,
+    eligibleMask:complete?0:95,successMask:complete?95:0,providerObservation};
+  });
+  p.load=async()=>{loads++;p.version++;p.route='lounge';};
+  await new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(date,clock.now());
+  const saved=new WorkflowStore(join(root,'workflows.json')).day(date).lounge;
+  assert.equal(saved.reason,rollover?'confirmed':'date_mismatch');
+  assert.equal(saved.status,rollover?'complete':'unknown');
+  assert.equal(saved.successMask,rollover?95:0);
+  assert.equal(claims,Number(rollover));
+  assert.equal(loads,rollover?3:4);
+ }
+});
 test('lounge never claims before opening and durably reserves all seven categories',async t=>{
  const {clock,ledger,store}=setup(t,'00:00:02');store.setFeature('lounge',true);let sent=0,loads=0;
  const p=page(async(_name,[input])=>{
