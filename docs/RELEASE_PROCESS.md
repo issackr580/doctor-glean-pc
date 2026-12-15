@@ -205,3 +205,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.61 게시 확인
 
 [두 에디션 수동 게시와 검증 결과](releases/0.1.0-preview.61.md)를 기록했다.
+
+## preview.62 게시 확인
+
+[최종 빌드와 검증 기록](releases/0.1.0-preview.62.md)에 두 에디션의 확인 결과를 정리했다. 약관 동의와 네트워크 제한을 독립적으로 검사하고, 약관이 개정될 때마다 기존 활성 설정과 이력을 불러온 재시작 검사를 포함한다.
