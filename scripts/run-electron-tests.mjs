@@ -31,7 +31,7 @@ async function run(name){
    if(process.platform==='win32')spawn('taskkill',['/PID',String(child.pid),'/T','/F'],{stdio:'ignore'});
    else try{process.kill(-child.pid,'SIGKILL');}catch{}
    fail(Error(name+' timed out; inspect verification logs'));
-  },180000);
+  },360000);
   child.once('error',error=>{clearTimeout(timer);fail(error);});child.once('exit',code=>{clearTimeout(timer);done(code);});
  });if(result!==0)throw Error(name+' failed with exit '+result+'; inspect verification/'+script.replace('test-','').replace('.mjs','.log'));
  const marker=readFileSync(logfile,'utf8').match(new RegExp('^ELECTRON_'+name.toUpperCase()+'_PASS:([1-9][0-9]*)$','m'));

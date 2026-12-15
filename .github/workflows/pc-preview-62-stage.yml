@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: 42436b988f8c05fd84e191baddc05c570dd75e9e
+          ref: a3b209211476bb5df7f150c2e7ea0b9cee0f4af0
           path: source
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -45,7 +45,7 @@ jobs:
           from urllib.parse import quote
 
           REPO = 'issackr580/doctor-glean-pc'
-          COMMIT = '42436b988f8c05fd84e191baddc05c570dd75e9e'
+          COMMIT = 'a3b209211476bb5df7f150c2e7ea0b9cee0f4af0'
           VERSION = '0.1.0-preview.62'
           OLD_VERSION = '0.1.0-preview.61'
           ROOT = Path.cwd()
@@ -53,7 +53,7 @@ jobs:
           TEMP = Path(os.environ['RUNNER_TEMP']) / 'pc-preview-62'
           RELEASES = {'distribution': 482867855, 'developer': 482867870}
           # Canonical per-file inventories of the locally tested frozen Windows packages.
-          EXPECTED = {'distribution': '9b88325dc53d8630081c91491e101ed8c8e1d82366977f9e21d37eea1eb96911', 'distribution-patch': 'a3f0ef6a920a925fd5b064d840f31c4c47c6de7eb017c283fd2f33a0d7ddea5e', 'developer': '652eb54aac6e213fcb33a29b8c92fb4ebf858d70af061d42d8f93db7f78d578f', 'developer-patch': 'f3355c0cb2d4264badd9b59c6bd3412c78d64965d98f8c5e33d8d47d76e8f623', 'source': '7494c95f703cb1e1d7fde783875c15114332936fcda85980d6624fec2508d6bc'}
+          EXPECTED = {'distribution': '1601be9e64cfb5dee6c5cb53de867248206d448ddb074280612b650ae096ba0e', 'distribution-patch': 'cad61a4d748a4a876444e2b617c9013751050689c29dad4902504b559fd97485', 'developer': 'e991e3cea0c011b04e7f518d20309233b160513cb039bdf81e509b25a7a13e5b', 'developer-patch': '5e946904e151918f8eaf715625045773afbb344f49796c33eabf30b03dcc2c49', 'source': 'd08bca74f6edf8239c967b6ba5843eb04ccc31bb391ed34e0acc76b6bcd6bb35'}
 
 
           def digest(path):

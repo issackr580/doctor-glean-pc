@@ -190,6 +190,16 @@ async function mainIpc(){
  const call=expr=>control.webContents.executeJavaScript('window.doctorGlean.'+expr);
  await until(()=>control.webContents.executeJavaScript('!!window.doctorGlean?.state'));
  const start=await call('state()');equal(start.paused,true);
+ // Check both guards in order. Consent must not lift the separate network ban.
+ if(!baseline){
+  equal(start.terms.accepted,false);
+  equal((await call("openSite('doctorville')")).reason,'terms_required');
+  equal((await call("quickRun()")).reason,'terms_required');
+  equal((await call("checkUpdate()")).reason,'terms_required');
+  equal((await call('acceptTerms('+JSON.stringify(start.terms.revision)+')')).ok,true);
+  equal((await call('state()')).dataAccess.mode,'off');
+  equal(requests,0);
+ }
  const open=await call("openSite('doctorville')");
  if(baseline)await until(()=>requests>0);
  report.network.offAtStartup={siteReads:requests,redirects:0,open:open.ok};
