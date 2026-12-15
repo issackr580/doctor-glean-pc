@@ -83,7 +83,7 @@ for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
 const report=join(temporary,'report-'+edition.id+'.txt'),developerReport=join(temporary,'developer-report.json'),entryReport=join(temporary,'entry-report.txt'),openedPages=[];
 dialog.showSaveDialog=async(_window,options)=>({canceled:false,filePath:options?.defaultPath?.includes('entry-report')?entryReport:options?.defaultPath?.includes('developer-diagnostics')?developerReport:report});
 desktopShell.openExternal=async url=>{openedPages.push(url);};
-const exitTimer=setTimeout(()=>{console.error('ELECTRON_CATALOG_TIMEOUT');app.exit(2);},100_000);
+const exitTimer=setTimeout(()=>{console.error('ELECTRON_CATALOG_TIMEOUT');app.exit(2);},270_000);
 try{
  await import(pathToFileURL(join(application,'src/main.js')));
  const control=await until(()=>BrowserWindow.getAllWindows().find(window=>window.webContents.getURL().endsWith('/ui/index.html')));

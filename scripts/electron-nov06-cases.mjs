@@ -40,7 +40,8 @@ export async function nov06Cases({root,date,title,clock,check,inspect,job,detail
   });
   const entry={...job('doctorville'),start:now,status:'reserved',nextAt:now-1,retries:0,attempts:[],entryAttempted:false,...(bound?{scheduleIdentity:createHash('sha256').update(detail(81)).digest('hex')}:{})};store.putEntry(entry);
   const events=[];
-  runner=new EntryRunner({ledger,store,catalog:()=>({doctorville:{site:'doctorville',date,status:'review',events:[{site:'doctorville',date,time:clock,title,url:detail(81)}]}}),now:()=>now,sleep:async ms=>{now+=ms;await new Promise(r=>setTimeout(r,0));},traceEntry:()=>({event:(phase,value)=>events.push({phase,...value})}),createPage:async(_site,signal)=>{
+  // Keep the real post-click window so the synthetic POST reaches the observer before teardown.
+  runner=new EntryRunner({ledger,store,catalog:()=>({doctorville:{site:'doctorville',date,status:'review',events:[{site:'doctorville',date,time:clock,title,url:detail(81)}]}}),now:()=>now,sleep:async ms=>{now+=ms;await new Promise(r=>setTimeout(r,ms===800?ms:0));},traceEntry:()=>({event:(phase,value)=>events.push({phase,...value})}),createPage:async(_site,signal)=>{
    const page=new AutomationPage('doctorville',signal,{...remotePreferences('doctorville'),partition});const load=page.load.bind(page),call=page.call.bind(page);
    page.load=async url=>{await load(url);if(url===main&&lists===2&&scenario==='cancelled')runner.cancel();};
    page.call=async(name,args,options)=>{const result=await call(name,args,options);if(details>=2&&result.status==='ready'&&scenario==='storage_failure'&&!failed){failed=true;store.commit=()=>{throw Error('storage_error');};}return result;};return page;
