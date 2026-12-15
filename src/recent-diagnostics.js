@@ -8,7 +8,7 @@ export function recentDiagnostics(now,{catalog,workflows,survey}){
   days:[today,yesterday].map(date=>({
    date,
    sites:catalog.diagnostics(date),
-   ...workflows.day(date),
+   ...workflows.day(date,{includeAnswers:false}),
    entries:workflows.entries(date).map(job=>({
     site:job.site,time:job.time,slot:job.slot,status:job.status,attempted:job.entryAttempted,
     ...(job.executionVersion?{executionVersion:job.executionVersion}:{}),

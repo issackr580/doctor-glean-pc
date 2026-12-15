@@ -26,10 +26,11 @@ export const DAILY_TASKS=Object.freeze([
 ]);
 export const taskByKey=key=>DAILY_TASKS.find(task=>task.key===key)??null;
 export const ENTRY_SITES=Object.freeze(['doctorville','medigate','intermd','bluepharm','keymedi','hmp','docple','whodadoc','dtalks']);
-export const DEFAULT_FEATURES=Object.freeze({dailyClaim:false,quizAuto:false,brand:false,entry:false,morning:false,lounge:false,survey:false});
+export const DEFAULT_FEATURES=Object.freeze({dailyClaim:false,quizAuto:false,brand:false,entry:false,lounge:false,survey:false});
 export function actionAllowed(task,url,action){
  if(!task||!allowedNavigation(task.site,url)||!action||!['claim','claim_confirm','navigate'].includes(action.type)||typeof action.selector!=='string'||!action.selector||action.selector.length>2048||typeof action.label!=='string'||action.label.length>100)return false;
  const u=new URL(url),label=action.label.replace(/\s+/g,'');
+ if(task.key==='doctorville:quiz')return false;
  if(task.kind.startsWith('brand')){
   if(u.origin!=='https://www.keymedi.com'||u.search||u.hash)return false;
   if(action.type==='navigate')return u.pathname==='/brandhall'&&action.selector==='a[data-gtm-event-name="banner_click"][data-gtm-click-location="브랜드관 포인트 배너"]'&&label==='추천콘텐츠보러가기';

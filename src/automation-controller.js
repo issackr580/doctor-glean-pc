@@ -10,11 +10,11 @@ import {EntryRunner} from './entry-runner.js';
 import {LoungeRunner} from './lounge-runner.js';
 import {DAILY_TASKS} from './automation-policy.js';
 import {kstDate,kstInstant,nextLoungePreparation} from './schedule.js';
-import {MorningSchedule} from './morning-schedule.js';
+import {IntermdFollowupSchedule} from './morning-schedule.js';
 export class AutomationController{
- constructor({file,ledger,createPage,createInspectionPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,morningRecoverySites=()=>null,morningCatalogQueued=()=>false,networkOnline=()=>true,onChange=()=>{},onEvent=()=>{},onError=()=>{},now=Date.now,traceEntry,observeEntry,medigateCounter,entryContextEpoch=()=>0,dataEnabledAt=()=>0,executionAllowed=()=>true,followupAllowed=()=>true,surveyAllowed=()=>false,surveyContext=()=>'',notifySurvey,options=new PcOptions(join(dirname(file),'pc-options-v1.json'))}){
-  Object.assign(this,{ledger,createPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,morningRecoverySites,morningCatalogQueued,networkOnline,onChange,onError,now,dataEnabledAt,executionAllowed,followupAllowed});this.store=new WorkflowStore(file,{now,policyConsumed:j=>Object.values(ledger.snapshot().jobs).some(r=>r.site==='hmp'&&r.target===j.key&&r.slot===j.slot&&r.dueAt===j.due)});this.options=options;this.active=null;this.pendingDaily=[];this.followupReads=[];this.pendingReadOnly=true;this.closed=false;
-  this.morning=new MorningSchedule(join(dirname(file),'morning-schedule-v1.json'));this.store.recover();
+ constructor({file,ledger,createPage,createInspectionPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange=()=>{},onEvent=()=>{},onError=()=>{},now=Date.now,traceEntry,observeEntry,medigateCounter,entryContextEpoch=()=>0,dataEnabledAt=()=>0,executionAllowed=()=>true,followupAllowed=()=>true,surveyAllowed=()=>false,surveyContext=()=>'',notifySurvey,options=new PcOptions(join(dirname(file),'pc-options-v1.json'))}){
+  Object.assign(this,{ledger,createPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange,onError,now,dataEnabledAt,executionAllowed,followupAllowed});this.store=new WorkflowStore(file,{now,policyConsumed:j=>Object.values(ledger.snapshot().jobs).some(r=>r.site==='hmp'&&r.target===j.key&&r.slot===j.slot&&r.dueAt===j.due)});this.options=options;this.active=null;this.pendingDaily=[];this.followupReads=[];this.pendingReadOnly=true;this.closed=false;
+  this.quizSchedule=new IntermdFollowupSchedule(join(dirname(file),'morning-schedule-v1.json'));this.store.recover();
   const common={ledger,store:this.store,createPage,createInspectionPage,isManualOpen,onChange:()=>{onChange();},onEvent,now};
   this.quiz=new DoctorvilleQuizRunner(common);
   this.daily=new DailyRunner({...common,quiz:this.quiz,shouldYield:()=>this.allowed()&&!!(this.entry.due(this.now())||this.entry.revisionDue())});
@@ -27,9 +27,9 @@ export class AutomationController{
  }
  allowed(){return !this.closed&&this.executionAllowed()&&!this.ledger.snapshot().paused&&!this.store.failed&&!this.options.failed;}
  get busy(){return !!this.active||this.daily.busy||this.entry.busy||this.lounge.busy;}
- rearm(){this.boundary=this.now();this.morningAt=this.morning.next(this.now());this.loungeAt=nextLoungePreparation(this.now());}
- snapshot(){return {features:this.store.features(),entrySites:this.store.entrySites(),automaticEntrySites:this.store.entrySites().filter(automaticEntrySite),today:this.store.day(),entries:this.store.entries(),surveys:this.survey.snapshot(),surveySettings:this.survey.settings(),surveyStorageUnavailable:!!this.survey.failed,daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:[...this.pendingDaily],nextMorning:this.store.features().morning?this.morningAt:0,nextLounge:this.store.features().lounge?this.loungeAt:0,storageUnavailable:this.store.failed||this.options.failed};}
- diagnostics(){return {...this.store.diagnostics(),storageUnavailable:this.store.failed||this.options.failed,surveys:this.survey.snapshot({diagnostics:true}),quizFuses:this.quiz.fuses.summary(),daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:[...this.pendingDaily],nextMorning:this.morningAt,nextLounge:this.loungeAt};}
+ rearm(){this.loungeAt=nextLoungePreparation(this.now());}
+ snapshot(){return {features:this.store.features(),entrySites:this.store.entrySites(),automaticEntrySites:this.store.entrySites().filter(automaticEntrySite),today:this.store.day(),entries:this.store.entries(),surveys:this.survey.snapshot(),surveySettings:this.survey.settings(),surveyStorageUnavailable:!!this.survey.failed,daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:[...this.pendingDaily],nextLounge:this.store.features().lounge?this.loungeAt:0,storageUnavailable:this.store.failed||this.options.failed};}
+ diagnostics(){return {...this.store.diagnostics(),storageUnavailable:this.store.failed||this.options.failed,surveys:this.survey.snapshot({diagnostics:true}),quizFuses:this.quiz.fuses.summary(),daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:[...this.pendingDaily],nextLounge:this.loungeAt};}
  setFeature(key,value){this.store.setFeature(key,value);if(!value){if(key==='entry')this.entry.cancel();if(key==='lounge')this.lounge.cancel();if(['dailyClaim','quizAuto','brand'].includes(key))this.daily.cancel();}this.rearm();if(key==='entry'&&value)this.entry.reserveCatalog(kstDate(this.now()),this.catalog(kstDate(this.now())));this.onChange();this.tick();}
  setEntrySites(ids){this.store.setEntrySites(ids);this.onChange();this.tick();}
  setSurveySettings(settings){this.survey.setSettings(settings);}
@@ -72,43 +72,32 @@ export class AutomationController{
   if(!readOnly&&this.pendingDaily.length&&this.pendingReadOnly){this.followupReads=[...new Set([...this.followupReads,...this.pendingDaily])];this.pendingDaily=[];}
   this.pendingDaily=[...new Set([...this.pendingDaily,...keys])];this.pendingReadOnly=readOnly;this.onChange();this.tick();return {ok:true};
  }
- quick(morningAt){
+ quick(){
+  // A stale scheduler call carrying a timestamp must never become a user gesture.
+  if(arguments.length)return {ok:false,reason:'cancelled'};
   if(!this.allowed())return {ok:false,reason:'paused'};
   const date=kstDate(this.now());
-  if(morningAt!==undefined)this.queueCatalog(date,morningAt);
   this.requestDaily();
-  if(morningAt===undefined)this.queueCatalog(date,undefined,{userInitiated:true});
+  this.queueCatalog(date,{userInitiated:true});
   return {ok:true};
- }
- catalogStarted(date,requestedAt,{morningRecovery=false}={}){
-  const row=this.store.day(date).morning;
-  if(!requestedAt||row?.catalogRequestedAt!==requestedAt||row.status==='cancelled')return;
-  const now=this.now();
-  if(!row.catalogStartedAt||morningRecovery&&!row.catalogResumeAt){
-   this.store.record(date,'morning',{...row,catalogStartedAt:row.catalogStartedAt??now,...(morningRecovery?{catalogResumeAt:row.catalogResumeAt??now}:{})});
-  }
- }
- cancelMorningCatalog(){
-  const date=kstDate(this.now()),row=this.store.day(date).morning;
-  if(row?.catalogRequestedAt&&(!row.catalogChecked||this.morningRecoverySites(date,row)?.length))this.store.record(date,'morning',{...row,status:'cancelled',reason:'cancelled'});
  }
  catalogSiteFinished(result){
   if(this.closed||!result||result.date!==kstDate(this.now()))return;
   this.entry.reserveCatalog(result.date,{[result.site]:result});
  }
- catalogFinished(date,ids,state,requestedAt,{morningRecovery=false,siteResultsApplied=false}={}){
+ catalogFinished(date,ids,state,options={}){
+  if(!options||typeof options!=='object'||options.morningRecovery)return;
+  const {siteResultsApplied=false}=options;
   if(this.closed||date!==kstDate(this.now())||state.reason!=='finished')return;
   const results=this.catalog(date);
   if(!siteResultsApplied)this.entry.reserveCatalog(date,Object.fromEntries(ids.filter(id=>results[id]).map(id=>[id,results[id]])));
-  if(ids.includes('doctorville'))this.survey.seed(date,results.doctorville);
-  const morning=this.store.day(date).morning;
-  if(morning?.catalogRequestedAt===requestedAt&&requestedAt&&morning.catalogStartedAt&&morning.status!=='cancelled'){
-   const incomplete=(this.morningRecoverySites(date,morning)?.length??0)>0;
-   const status=morning.dailyChecked?(incomplete?'unknown':'complete'):morning.status==='running'?'running':'unknown';
-   this.store.record(date,'morning',{...morning,catalogFinishedAt:this.now(),catalogChecked:!incomplete,status,reason:incomplete?'list_unconfirmed':'finished'});
-   if(!incomplete)this.finishedMorningCatalogAt=requestedAt;
+  if(ids.includes('doctorville')){
+   this.survey.seed(date,results.doctorville);
+   const quiz=this.store.day(date).quizAuto;
+   if(this.allowed()&&this.store.features().quizAuto&&!quiz?.answers&&!['complete','wrong'].includes(quiz?.status)&&
+      !this.ledger.consumed(dailyTicket({site:'doctorville',kind:'quiz'},date,0,this.now()))&&
+      !this.pendingDaily.includes('doctorville:quiz'))this.requestDaily({keys:['doctorville:quiz']});
   }
-  if(!morningRecovery&&ids.includes('doctorville')&&this.allowed()&&this.store.features().quizAuto&&!this.ledger.consumed(dailyTicket({site:'doctorville',kind:'quiz'},date,0,this.now()))&&!['complete','wrong'].includes(this.store.day(date).quizAuto?.status)&&!this.pendingDaily.includes('doctorville:quiz'))this.requestDaily({keys:['doctorville:quiz']});
   this.onChange();this.tick();
  }
  manualOpened(site){this.daily.manualOpened(site);this.entry.manualOpened(site);this.lounge.manualOpened(site);if(site==='doctorville')this.survey.cancel();}
@@ -141,29 +130,13 @@ export class AutomationController{
    }
    if(loungeDue){const at=this.loungeAt;this.loungeAt=nextLoungePreparation(now+1000);this.#work('lounge',()=>this.lounge.run(kstDate(at),at),{priority:true});return;}
    if(features.lounge&&now>this.loungeAt+80000)this.loungeAt=nextLoungePreparation(now);
-   if(this.allowed()&&features.morning&&this.morningAt&&now>=this.morningAt&&(this.networkOnline()||now>=kstInstant(kstDate(this.morningAt),'08:40'))){
-    const date=kstDate(this.morningAt),missed=this.morningAt<=this.dataEnabledAt()||now>=kstInstant(date,'08:40');this.morningAt=this.morning.next(Math.max(now,kstInstant(date,'08:40')));
-    if(!this.store.day(date).morning){this.store.record(date,'morning',{status:missed?'missed':'running',reason:missed?'missed':'scheduled',...(!missed?{catalogRequestedAt:now}:{})});if(!missed)this.quick(now);}
-   }
    if(this.catalogBusy())return;
-   if(this.allowed()&&features.morning&&this.networkOnline()){
-    const date=kstDate(now),morning=this.store.day(date).morning;
-    const at=morning?.catalogRequestedAt;
-    if(at&&this.finishedMorningCatalogAt!==at&&!morning.catalogResumeAt&&morning.status!=='cancelled'&&!this.morningCatalogQueued(date,at)){
-     const ids=this.morningRecoverySites(date,morning);
-     if(ids?.length&&this.queueCatalog(date,at,{morningRecovery:true,ids}))return;
-     if(ids?.length===0){
-      if(!morning.catalogChecked)this.store.record(date,'morning',{...morning,catalogChecked:true,catalogFinishedAt:now,status:morning.dailyChecked?'complete':morning.status,reason:'finished'});
-      this.finishedMorningCatalogAt=at;
-     }
-    }
-   }
    const prep=this.allowed()&&features.entry?this.entry.prepareDue(now):null;
    if(prep){this.#work('prepare',()=>this.entry.run(prep,{prepare:true}));return;}
    const revision=this.allowed()&&features.entry?this.entry.revisionDue():null;
    if(revision){this.#work('schedule',()=>this.entry.reviseSchedule(revision.key));return;}
    if(!this.pendingDaily.length&&!this.followupReads.length&&this.allowed()&&features.dailyClaim&&this.options.snapshot().dailyKeys.includes('intermd:quiz')){
-    const date=kstDate(now),quiz=this.store.day(date).daily['intermd:quiz'],due=this.morning.quizDue(date);
+    const date=kstDate(now),quiz=this.store.day(date).daily['intermd:quiz'],due=this.quizSchedule.quizDue(date);
     if(due>this.dataEnabledAt()&&now>=due&&now<kstInstant(date,'08:20')&&quiz?.status==='scheduled'&&quiz.checkedAt<kstInstant(date,'08:00')&&this.followupAllowed()){
      const job={...dailyTicket({site:'intermd',kind:'quiz'},date,96,now),dueAt:due,deadline:kstInstant(date,'08:20')-1};
      if(!this.ledger.consumed(job)){
@@ -181,13 +154,6 @@ export class AutomationController{
     this.#work('daily',async()=>{
      const result=await this.daily.run(keys,{readOnly});
      if(result.reason==='entry_priority'){this.pendingDaily=[...new Set([result.key,...result.remaining,...this.pendingDaily])];this.pendingReadOnly=readOnly;}
-     const morning=this.store.day().morning;
-     if(!readOnly&&morning?.status==='running'&&result.reason!=='entry_priority'){
-      const dailyChecked=result.reason==='finished';
-      const catalogIncomplete=!morning.catalogChecked&&!!morning.catalogFinishedAt;
-      const status=!dailyChecked||catalogIncomplete?'unknown':morning.catalogChecked?'complete':'running';
-      this.store.record(kstDate(this.now()),'morning',{...morning,dailyChecked,status,reason:dailyChecked&&catalogIncomplete?'list_unconfirmed':result.reason});
-     }
     });return;
    }
    const survey=this.survey.due(now);

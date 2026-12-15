@@ -32,6 +32,7 @@
       <div class="agenda-heading">
         <h2 id="schedule-title">오늘 강의</h2>
         <p id="schedule-count" class="muted"></p>
+        <p id="quiz-answer" role="status" hidden></p>
       </div>
       <div class="agenda-toolbar">
         <div class="query-controls">
@@ -42,7 +43,7 @@
         </div>
         <div class="agenda-actions">
           <button id="quick" type="button" title="오늘 강의를 조회하고, 후다닥·종근당은 자동 복구를 허용한 저장 계정의 로그인 상태도 확인해요.">오늘 한 번에 실행</button>
-          <button id="copy" type="button">목록 복사</button>
+          <button id="copy" type="button">간략 목록 복사</button>
         </div>
       </div>
       <p id="progress" role="status" aria-live="polite"></p>
@@ -104,9 +105,22 @@
       </details>
       <div class="control"><label>앱 데이터 사용 <select id="data-mode"><option value="always">항상 허용</option><option value="wifi">Wi-Fi에서만 허용</option><option value="off">모두 끄기</option></select></label><p id="data-mode-status" role="status"></p></div>
       <details class="control"><summary>로컬 사용량 진단</summary><p id="usage-status"></p><div id="survey-usage"></div><button id="usage-toggle" type="button">7일간 기록</button> <button id="usage-delete" type="button">기록 삭제</button></details>
-      <footer><span id="version"></span><button id="report" class="text-button" type="button">오류보고 저장</button><button id="update-check" type="button">PC 업데이트 확인</button><button id="update-install" type="button" hidden>다운로드·업데이트</button><button id="update-zip" type="button" hidden>받아 둔 패치 ZIP 설치</button><button id="update-page" type="button" hidden>공식 배포 페이지 열기</button><p id="update-result" role="status"></p><button id="quit" type="button">프로그램 종료</button><p>X는 트레이에 숨기기예요. 업데이트는 버튼을 누를 때만 진행해요.</p></footer>
+      <footer><span id="version"></span><button id="terms-open" type="button">이용약관</button><button id="report" class="text-button" type="button">오류보고 저장</button><button id="update-check" type="button">PC 업데이트 확인</button><button id="update-install" type="button" hidden>다운로드·업데이트</button><button id="update-zip" type="button" hidden>받아 둔 패치 ZIP 설치</button><button id="update-page" type="button" hidden>공식 배포 페이지 열기</button><p id="update-result" role="status"></p><button id="quit" type="button">프로그램 종료</button><p>X는 트레이에 숨기기예요. 업데이트는 버튼을 누를 때만 진행해요.</p></footer>
     </section>
   </main>
+  <dialog id="terms" aria-labelledby="terms-heading">
+    <h2 id="terms-heading" tabindex="-1" autofocus>이용약관 및 위험 안내</h2>
+    <p>본 프로그램은 각 사이트의 공식 서비스가 아니며, 일부 기능은 해당 사이트의 이용약관에 따라 제한되거나 금지될 수 있습니다.</p>
+    <p>이용약관 위반 시 계정 이용 제한, 참여 이력 무효화, 포인트 회수, 손해배상 등의 불이익이 발생할 수 있습니다.</p>
+    <p>사용자는 각 사이트의 이용약관과 허용 범위를 직접 확인하고, 프로그램 사용에 따른 위험을 충분히 이해한 후 본인의 판단과 책임하에 이용해야 합니다.</p>
+    <p><strong>이 약관에 동의해도 각 사이트의 자동화 허가를 받은 것은 아닙니다.</strong></p>
+    <div id="terms-decision">
+      <p>동의하면 기존 설정과 강의별 예약에 따라 작업을 재개합니다.</p>
+      <p id="terms-error" role="alert"></p>
+      <div class="query-controls"><button id="terms-quit" type="button">동의하지 않고 종료</button><button id="terms-accept" class="primary" type="button">동의하고 계속</button></div>
+    </div>
+    <button id="terms-close" type="button" hidden>닫기</button>
+  </dialog>
   <dialog id="report-dialog"><h2>오류보고 미리보기</h2><p>버전·작업 상태와 시도 결과를 확인해 주세요. 복사·저장은 현재 미리 본 내용을 사용해요.</p><textarea id="report-preview" rows="18" readonly aria-label="오류보고 미리보기"></textarea><div class="query-controls"><button id="report-copy" type="button">복사</button><button id="report-save" type="button">TXT 저장</button><button id="report-close" type="button">닫기</button></div></dialog>
   <dialog id="credential-dialog" aria-labelledby="credential-title">
     <h2 id="credential-title">계정 저장·복구</h2><p id="credential-storage"></p><p id="credential-saved"></p>

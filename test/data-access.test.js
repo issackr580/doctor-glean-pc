@@ -37,7 +37,7 @@ test('scheduler holds a due job through two wake signals in both restricted mode
   ledger.setPaused(false);controller.store.setFeature('dailyClaim',true);
   controller.store.record(date,'intermd:quiz',{status:'scheduled',reason:'intermd_quiz_before_open'},now);
   controller.daily.run=async()=>{calls++;return {reason:'finished'};};
-  now=controller.morning.quizDue(date);
+  now=controller.quizSchedule.quizDue(date);
   for(const mode of ['off','wifi']){policy.set(mode);controller.suspended();controller.resumed();controller.resumed();assert.equal(calls,0);}
   now=kstInstant(date,'08:21');policy.set('always');controller.resumed();assert.equal(calls,0);
  }finally{controller.close();}

@@ -114,24 +114,57 @@ function renderAgenda(state,events){
   const empty=node('div',undefined,'agenda-empty');
   const pending=state.pendingQueries?.some(job=>job.date===state.date);
   const running=state.collection.running&&state.collection.date===state.date;
-  const morning=isToday&&state.automation?.today?.morning;
   const checked=state.sites.filter(site=>site.selected).every(site=>{
    const result=state.results[site.id];
    return ['complete','read'].includes(resultGroup(result));
   });
   const text=running?'강의를 조회하고 있어요.':pending?'강의 조회가 대기 중이에요.':checked?'선택한 사이트에 이 날짜의 강의가 없어요.':
-   morning?.catalogRequestedAt?'오전 조회에서 강의 일정을 확인하지 못했어요.':'확인된 강의가 없어요.';
+   '확인된 강의가 없어요.';
   empty.append(node('p',text));
   if(!running&&!pending&&!checked)empty.append(node('p','「사이트·계정」에서 사이트별 조회 상태를 확인하세요.','muted'));
   slots.push(empty);
  }
  document.getElementById('lectures').replaceChildren(...slots);
 }
+const terms=document.getElementById('terms'),accept=document.getElementById('terms-accept');
+const decision=document.getElementById('terms-decision'),dismiss=document.getElementById('terms-close');
+terms.oncancel=event=>{if(!decision.hidden)event.preventDefault();};
+document.getElementById('terms-open').onclick=()=>terms.showModal();
+document.getElementById('terms-quit').onclick=()=>api.quit();
+dismiss.onclick=()=>terms.close();
+function renderTerms({revision,accepted}){
+ if(accepted&&!decision.hidden&&terms.open)terms.close();
+ decision.hidden=accepted;dismiss.hidden=!accepted;
+ if(accepted)return;
+ if(!terms.open)terms.showModal();
+ accept.onclick=async()=>{
+  accept.disabled=true;
+  try{
+   const result=await api.acceptTerms(revision);
+   if(result?.ok){await refresh();return;}
+  }catch{}finally{accept.disabled=false;}
+  document.getElementById('terms-error').textContent='동의 기록을 저장하지 못해 실행을 보류했습니다. 저장 공간과 파일 권한을 확인해 주세요.';
+ };
+}
+let clearAnswer;
+function renderQuizAnswer(state){
+ clearTimeout(clearAnswer);
+ const node=document.getElementById('quiz-answer'),quiz=state.automation.today.quizAuto;
+ const end=Date.parse(state.today+'T00:00:00+09:00')+86400000;
+ const hide=()=>{node.hidden=true;node.textContent='';};
+ hide();
+ if(state.date!==state.today||!quiz?.answers?.length||Date.now()>=end)return;
+ node.textContent='닥터빌 퀴즈 정답 '+quiz.answers.join(', ')+(quiz.status==='complete'?' · 참여 완료':' · 직접 선택·제출해 주세요.');
+ node.hidden=false;
+ clearAnswer=setTimeout(hide,Math.max(0,end-Date.now()));
+}
 async function refresh(){
  if(refreshing){repeat=true;return;}refreshing=true;
  try{
   if(!api){say('프로그램에서 이 화면을 열어 주세요.');return;}
   const state=await api.state();if(!state?.sites){say('프로그램 상태를 확인하지 못했어요.');return;}
+  renderTerms(state.terms);
+  renderQuizAnswer(state);
   renderUpdate(state.update);
   const dataMode=document.getElementById('data-mode');dataMode.value=state.dataAccess.mode;
  dataMode.onchange=()=>perform(()=>api.setDataMode(dataMode.value),'데이터 사용 설정을 적용했어요.');

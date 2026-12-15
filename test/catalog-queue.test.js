@@ -51,7 +51,7 @@ test('same-date manual refresh shares the running site but an interrupted site c
 test('a queued explicit Doctorville sweep survives a normal refresh and collapses duplicate requests',async()=>{
  let release;
  const calls=[];
- const queue=new CatalogQueue({busy:()=>false,validDate:()=>true,start:async(_date,_sites,_,options)=>{
+ const queue=new CatalogQueue({busy:()=>false,validDate:()=>true,start:async(_date,_sites,options)=>{
   calls.push(options.fullDoctorvilleApplications);
   await new Promise(resolve=>{release=resolve;});
  }});
@@ -65,7 +65,7 @@ test('a queued explicit Doctorville sweep survives a normal refresh and collapse
  assert.deepEqual(calls,[false,true]);
 });
 
-test('the pending morning batch keeps the same accounts through cookie refreshes and drops a replaced account',async()=>{
+test('the pending user batch keeps the same accounts through cookie refreshes and drops a replaced account',async()=>{
  const sites=['doctorville','keymedi','hmp','intermd','medigate'];
  for(const accountReplaced of [false,true]){
   const cookies=new Map(),accounts=new Map(),opened=[];
@@ -73,7 +73,7 @@ test('the pending morning batch keeps the same accounts through cookie refreshes
   const queue=new CatalogQueue({busy:()=>busy,validDate:()=>true,
    accountContext:site=>accounts.get(site)??0,context:site=>[accounts.get(site)??0,cookies.get(site)??0].join(':'),
    start:async(_date,ids)=>opened.push(...ids)});
-  queue.request('2026-11-30',sites,{automatic:true,morningAt:1});
+  queue.request('2026-11-30',sites,{automatic:true,userInitiated:true});
   for(const site of ['doctorville','keymedi','hmp'])cookies.set(site,1);
   if(accountReplaced)accounts.set('medigate',1);
   busy=false;queue.pump();await new Promise(resolve=>setImmediate(resolve));queue.close();

@@ -38,7 +38,8 @@ export class DailyRunner{
      else this.store.record(date,key,{status:'busy',reason:'manual_view_open'});
      completed++;continue;
     }
-    const old=this.store.day(date).daily[key];
+    const day=this.store.day(date),old=day.daily[key];
+    if(key==='doctorville:quiz'&&(old?.submitted||day.quizAuto?.submitted||['complete','wrong'].includes(day.quizAuto?.status))){completed++;continue;}
     if(!readOnly&&(old?.status==='complete'||task.kind.startsWith('brand')&&['ended','none'].includes(old?.status))&&task.kind!=='quiz'){completed++;continue;}
     if(key==='keymedi:brand2'){
      const first=this.store.day(date).daily['keymedi:brand1'];
@@ -72,7 +73,7 @@ export class DailyRunner{
      run.page=await create(task.site,controller.signal,{canRecover,onDialog:message=>dailyDialog(task,message,run.claimSent)});
      const page=run.page;
      if(task.key==='doctorville:quiz'&&quizAllowed()){
-      receipt=await this.quiz.run(page,date,{signal:controller.signal,allowed:quizAllowed,onProgress:publish,onSubmit:()=>{run.claimSent=true;emit('dispatch',{attempted:true});}});
+      receipt=await this.quiz.run(page,date,{signal:controller.signal,allowed:quizAllowed,onProgress:publish});
      }else{
       await page.load(task.url);const menuMarkers=new Set();
       while(allowed()&&this.now()-taskBegan<150000){
@@ -80,11 +81,17 @@ export class DailyRunner{
        if(page.dialogResult){receipt=page.dialogResult;break;}
        if(['login','provider'].includes(page.route)){receipt={status:'login',reason:'login_required'};break;}
        const brandSlot=task.kind==='brand2'?1:0,primary=dailyTicket(task,date,brandSlot,this.now()),confirmation=dailyTicket(task,date,1,this.now());
-       const request={site:task.site,kind:task.kind,date,autoClaim:mayAct(),attempted:this.ledger.consumed(primary),confirmationAttempted:task.key==='keymedi:attendance'&&this.ledger.consumed(confirmation),checkId:date+':'+taskBegan};
+       const request={site:task.site,kind:task.kind,date,autoClaim:!quizTask&&mayAct(),attempted:this.ledger.consumed(primary),confirmationAttempted:task.key==='keymedi:attendance'&&this.ledger.consumed(confirmation),checkId:date+':'+taskBegan};
        const context=this.receiptContext?.(task.site);
        reads++;const reply=await page.call('daily.js',[request]);
        if(reply.reason==='docple_visible_receipt'&&(!allowed()||!this.taskSelected(key)||this.ledger.snapshot().paused||context!==this.receiptContext?.(task.site))){staleReceipt=true;receipt={status:'unknown',reason:'scope_changed'};break;}
        receipt={...reply,reason:safeReason(reply.reason)};
+       // A status-only check can observe a manual completion made after the
+       // answer read. Keep the confirmed answer but retire the manual prompt.
+       if(quizTask&&reply.reason==='today_quiz_visual'&&['complete','failed'].includes(reply.status)&&allowed()){
+        receipt={status:reply.status==='complete'?'complete':'wrong',reason:reply.status==='complete'?'already_participated':reply.reason,submitted:false};
+        this.store.record(date,'quizAuto',receipt,this.now());break;
+       }
        if(reply.status==='action'){
         if(!actionAllowed(task,page.url,reply.action)){receipt={status:'unknown',reason:'policy_rejected'};break;}
         const claim=reply.action.type!=='navigate';let ticket=null;

@@ -19,10 +19,10 @@ const root=mkdtempSync(join(tmpdir(),'pc-native-automation-'));
 app.setPath('userData',root);app.setPath('sessionData',join(root,'browser'));
 const checks=[],check=(name,value)=>{assert.ok(value,name);checks.push(name);};
 const date=kstDate(),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-let attendance=0,quiz=0,quizReads=0,mode='normal',sentAfterReservation=false;
+let attendance=0,quiz=0,quizReads=0,quizSelections=0,mode='normal',sentAfterReservation=false;
 const ledger=new LocalState(join(root,'state.json')),store=new WorkflowStore(join(root,'workflows.json'));
 const fixture=body=>'<!doctype html><html><head><meta charset="utf-8"></head><body>'+body+'</body></html>';
-const quizBody='<input id="quizId" type="hidden" value="3644"><div id="quizLayerPop">'+Array.from({length:3},(_,q)=>'<p>합성 문항 '+(q+1)+'</p>'+Array.from({length:3},(_,o)=>`<input type="radio" name="answer${q+1}" id="answer${q+1}-${o+1}" value="${o+1}"><label for="answer${q+1}-${o+1}">보기 ${o+1}</label>`).join('')).join('')+'<button class="btn_answer">정답 도전</button></div><div id="modalType2" hidden></div><script>document.querySelector(".btn_answer").onclick=async()=>{await fetch("/synthetic-quiz-submit",{method:"POST"});setTimeout(()=>{let m=document.querySelector("#modalType2");m.hidden=false;m.textContent="정답입니다. 500 포인트 적립";},700);};</script>';
+const quizBody='<input id="quizId" type="hidden" value="3644"><div id="quizLayerPop">'+Array.from({length:3},(_,q)=>'<p>합성 문항 '+(q+1)+'</p>'+Array.from({length:3},(_,o)=>`<input type="radio" name="answer${q+1}" id="answer${q+1}-${o+1}" value="${o+1}"><label for="answer${q+1}-${o+1}">보기 ${o+1}</label>`).join('')).join('')+'<button class="btn_answer">정답 도전</button></div><div id="modalType2" hidden></div><script>document.addEventListener("click",e=>{if(e.target.type==="radio")console.log("SYNTHETIC_CHOICE")});document.querySelector(".btn_answer").onclick=async()=>{await fetch("/synthetic-quiz-submit",{method:"POST"});setTimeout(()=>{let m=document.querySelector("#modalType2");m.hidden=false;m.textContent="정답입니다. 500 포인트 적립";},700);};</script>';
 const names=['개원·경영','마케팅','세무·법무','의료기기','금융','어벤져스 Pack','브랜드 스테이션'];
 async function run(){
  await app.whenReady();
@@ -30,12 +30,15 @@ async function run(){
   await session.fromPartition(remotePreferences(site).partition).protocol.handle('https',async request=>{
    const url=new URL(request.url),headers={'content-type':'text/html; charset=utf-8'};
    if(url.hostname==='api.doctorville.co.kr'){
-    quizReads++;return new Response(JSON.stringify({quizNm:'합성',point:500,applyCnt:0,attemptCount:0,questionList:[{answerNum:1},{answerNum:2},{answerNum:3}]}),{headers:{'content-type':'application/json','access-control-allow-origin':'https://www.doctorville.co.kr','access-control-allow-credentials':'true'}});
+    assert.equal(request.method,'GET');assert.equal(url.pathname,'/api/product-quiz/3644');quizReads++;
+    const payload={quizNm:'합성',point:500,applyCnt:0,attemptCount:0,questionList:[{answerNum:1},{answerNum:2},{answerNum:3}]};
+    const result=mode==='quiz-conflict'?{data:payload,result:payload}:mode==='quiz-invalid'?{...payload,questionList:[{answerNum:11}]}:payload;
+    return new Response(JSON.stringify(result),{headers:{'content-type':'application/json','access-control-allow-origin':'https://www.doctorville.co.kr','access-control-allow-credentials':'true'}});
    }
    if(request.method==='POST'){
     const rows=Object.values(JSON.parse(readFileSync(join(root,'state.json'),'utf8')).jobs);
     if(url.pathname==='/synthetic-attendance-submit'){attendance++;sentAfterReservation=rows.some(r=>r.kind==='attendance'&&r.state==='attempting');}
-    if(url.pathname==='/synthetic-quiz-submit'){quiz++;check('quiz dispatch is already durable in the native ledger',rows.some(r=>r.kind==='quiz'&&r.state==='attempting'));}
+    if(url.pathname==='/synthetic-quiz-submit')quiz++;
     return new Response('{}',{headers:{'content-type':'application/json'}});
    }
    let body='';
@@ -48,7 +51,8 @@ async function run(){
    return new Response(fixture(body+'<a href="/logout">로그아웃</a>'),{headers});
   });
  }
- const pages=[],createPage=async(site,signal,options)=>{const p=new AutomationPage(site,signal,remotePreferences(site),options);pages.push(p);return p;};
+ const pages=[],createPage=async(site,signal,options)=>{const p=new AutomationPage(site,signal,remotePreferences(site),options);pages.push(p);
+  p.root.webContents.on('console-message',(...args)=>{if(args.includes('SYNTHETIC_CHOICE')||args.some(a=>a?.message==='SYNTHETIC_CHOICE'))quizSelections++;});return p;};
  const quizRunner=new DoctorvilleQuizRunner({ledger,store});
  const daily=new DailyRunner({ledger,store,createPage,quiz:quizRunner});
  check('all submission features and overall execution start disabled',Object.values(store.features()).every(v=>!v)&&ledger.snapshot().paused);
@@ -61,21 +65,40 @@ async function run(){
  await daily.run(['doctorville:attendance']);check('completed attendance is not resubmitted',attendance===1);
  check('workers retain sandbox, isolation and no privileged website bridge',pages.every(p=>p.root.isDestroyed()));
  store.setFeature('quizAuto',true);await daily.run(['doctorville:quiz']);
- check('real quiz journey uses the observed product link and original read-only API',quizReads===2);
- check('quiz waits for the delayed provider success receipt',quiz===1&&store.day().quizAuto.status==='complete'&&store.day().quizAuto.reason==='success_receipt');
- await daily.run(['doctorville:quiz']);check('quiz never submits twice on repeated daily checks',quiz===1);
+ check('dated product journey reads the quiz API only once',quizReads===1);
+ check('answers await manual submission with no selected option, POST or ledger dispatch',quizSelections===0&&quiz===0&&store.day().quizAuto.status==='pending'&&store.day().quizAuto.reason==='api_read_only_ready'&&store.day().quizAuto.answers.join(',')==='1,2,3'&&!Object.values(ledger.snapshot().jobs).some(r=>r.kind==='quiz'));
+ await daily.run(['doctorville:quiz']);check('repeat checks never select or submit',quizSelections===0&&quiz===0);
+ const lazy=await createPage('doctorville',new AbortController().signal);
+ await lazy.load('https://www.doctorville.co.kr/product/productView?pId=123');
+ await lazy.root.webContents.executeJavaScript(`{
+  document.querySelector('#quizId').remove();document.querySelector('#quizLayerPop').hidden=true;
+  const b=document.createElement('button');b.type='button';b.setAttribute('aria-controls','quizLayerPop');b.textContent='퀴즈 풀기';
+  window.opens=0;b.onclick=()=>{window.opens++;setTimeout(()=>{const e=document.createElement('input');e.type='hidden';e.id='quizId';e.value='3644';document.body.append(e);document.querySelector('#quizLayerPop').hidden=false;},30);};
+  document.body.append(b);
+ }`);
+ const read=()=>lazy.call('doctorville-quiz-read.js',[{mode:'read',date,expectedUrl:lazy.url}]);
+ await assert.rejects(lazy.call('doctorville-quiz-pilot.js',[{mode:'submit',authorized:true}]),{code:'policy_rejected'});
+ await assert.rejects(lazy.call('doctorville-quiz-read.js',[{mode:'submit',date,expectedUrl:lazy.url}]),{code:'policy_rejected'});
+ const delayed=await read();
+ check('only a uniquely targeted non-form quiz layer opens once for a lazy ID',delayed.answers?.join(',')==='1,2,3'&&await lazy.root.webContents.executeJavaScript('window.opens===1&&!document.querySelector("input:checked")')&&quizSelections===0&&quiz===0);
+ mode='quiz-conflict';check('ambiguous API response cannot surface an answer',(await read()).reason==='api_payload_ambiguous');
+ mode='quiz-invalid';check('out-of-range answer is rejected',(await read()).reason==='api_answer_num');
+ await lazy.root.webContents.executeJavaScript("document.querySelector('#quizId').remove();document.querySelector('#quizLayerPop').hidden=true;document.querySelector('[aria-controls]').type='submit';");
+ const readsBefore=quizReads;
+ check('a submit control cannot open the layer or trigger an API read',(await read()).reason==='quiz_open_missing'&&quizReads===readsBefore&&quizSelections===0&&quiz===0);
+ lazy.close();
  mode='quiz-complete';const completedPage=await createPage('doctorville',new AbortController().signal);await completedPage.load('https://www.doctorville.co.kr/product/main');
  const [quizYear,quizMonth,quizDay]=date.split('-').map(Number);
  await completedPage.current.webContents.executeJavaScript('document.querySelector(".today_quiz").innerHTML=' + JSON.stringify('<span class="date">'+date+'</span><span class="name">합성 제품</span><table><caption>'+quizYear+'년 '+quizMonth+'월</caption><tbody><tr><td class="today pass"><span class="num">'+quizDay+'</span><i class="ico_comm3 ico_clear" style="display:inline-block;width:10px;height:10px"></i></td></tr></tbody></table>'));
  const already=await quizRunner.run(completedPage,date,{signal:completedPage.signal,allowed:()=>true});
- check('provider completion from another device skips product discovery and submission',already.status==='complete'&&already.reason==='already_participated'&&quiz===1);completedPage.close();mode='normal';
+ check('provider completion from another device skips product discovery and submission',already.status==='complete'&&already.reason==='already_participated'&&quiz===0&&quizSelections===0&&quizReads===readsBefore&&store.day().quizAuto.answers?.join(',')==='1,2,3');completedPage.close();mode='normal';
  const duplicatePage=await createPage('doctorville',new AbortController().signal);await duplicatePage.load('https://www.doctorville.co.kr/product/main');
  const request={phase:'today',date,expectedUrl:duplicatePage.url};
  check('original desktop reader reproduces the duplicate-link ambiguity',(await duplicatePage.call('doctorville-quiz-journey.js',[request])).reason==='product_link_ambiguous');
  const selected=await duplicatePage.call('doctorville-quiz-page.js',[request]);
  check('PC fallback collapses only equivalent observed product links',selected.status==='navigate'&&selected.url==='https://www.doctorville.co.kr/product/productView?pId=123');
  await duplicatePage.current.webContents.executeJavaScript('document.querySelectorAll(".today_quiz a")[1].href="/product/productView?pId=456"');
- check('distinct products remain ambiguous without a submit',(await duplicatePage.call('doctorville-quiz-page.js',[request])).status==='stopped'&&quiz===1);
+ check('distinct products remain ambiguous without a submit',(await duplicatePage.call('doctorville-quiz-page.js',[request])).status==='stopped'&&quiz===0);
  await duplicatePage.current.webContents.executeJavaScript('document.querySelector(".today_quiz .date").textContent="2000-01-01"');
  check('an old calendar cannot supply a fallback quiz target',(await duplicatePage.call('doctorville-quiz-page.js',[request])).status==='stopped');duplicatePage.close();
  const cardPage=await createPage('doctorville',new AbortController().signal);await cardPage.load('https://www.doctorville.co.kr/product/main');
@@ -85,7 +108,7 @@ async function run(){
  check('dated quiz name resolves equivalent desktop cards without inventing a URL',(await cardPage.call('doctorville-quiz-page.js',[cardRequest])).url==='https://www.doctorville.co.kr/product/productView?pId=123');
  await cardPage.current.webContents.executeJavaScript('document.querySelector("article").insertAdjacentHTML("afterend",'+JSON.stringify('<article><a href="/product/productView?pId=456"><h3 class="name">합성 제품</h3></a></article>')+')');
  check('two distinct products with the same name remain unsubmitted',(await cardPage.call('doctorville-quiz-page.js',[cardRequest])).status==='stopped');cardPage.close();
- check('diagnostics never contain fixture product, account, answers or raw URLs',!/https:|합성|questionList|answerNum|quizId/.test(JSON.stringify(store.diagnostics())));
+ check('diagnostics never contain fixture product, account, answers or raw URLs',!/https:|합성|questionList|answerNum|quizId|answers/.test(JSON.stringify(store.diagnostics())));
  // Test the immutable lounge helper in a real document. The scheduler's durable
  // batch/clock boundaries are tested independently by automation.test.js.
  const signal=new AbortController(),lounge=await createPage('keymedi',signal.signal);await lounge.load('https://www.keymedi.com/drlounge');

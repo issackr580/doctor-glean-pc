@@ -204,7 +204,7 @@ export class CredentialManager{
    await recover();
   };
   page.call=async(name,args,options)=>{
-   if(name.startsWith('credential-')||options?.navigation||name==='doctorville-quiz-pilot.js'&&['submit','cancel'].includes(args?.[0]?.mode))return call(name,args,options);
+   if(name.startsWith('credential-')||options?.navigation)return call(name,args,options);
    const restored={status:'loading',reason:'document_loading',sessionRecovered:true,events:[]};
    try{
     const result=await call(name,args,options);

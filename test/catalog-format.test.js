@@ -22,3 +22,17 @@ test('the copied schedule distinguishes checked dates and current lists from unr
  assert.match(text,/목록·날짜 확인 1곳.*현재 목록만 확인 1곳.*계정 확인 필요 1곳/);
  assert.match(text,/범위 확인: 닥터빌/);assert.match(text,/미확인: 후다닥/);assert.doesNotMatch(text,/미확인: 닥터빌/);
 });
+
+test('share answer only for a verified same-day result, including after participation',()=>{
+ const now=Date.parse(date+'T23:59:59+09:00');
+ const quiz={checkedAt:now-1000,status:'pending',reason:'api_read_only_ready',answers:[1,3,2]};
+ const copy=(q=quiz,when=now,day=date)=>formatPcSchedule(day,['doctorville'],{},q,when);
+ assert.ok(copy().startsWith('닥터빌 퀴즈 정답 1, 3, 2\n\n$ '));
+ assert.ok(copy({...quiz,status:'complete',reason:'already_participated'}).startsWith('닥터빌 퀴즈 정답'));
+ for(const bad of [{checkedAt:now-86400000},{status:'unknown'},{reason:'wrong'},{answers:[0]},{answers:[]},{answers:['1']}]){
+  assert.doesNotMatch(copy({...quiz,...bad}),/퀴즈/);
+ }
+ assert.doesNotMatch(copy(quiz,now+1000),/퀴즈/);
+ assert.doesNotMatch(copy(quiz,now+1000,'2026-10-27'),/퀴즈/);
+ assert.doesNotMatch(copy(quiz,now,'2026-10-27'),/퀴즈/);
+});

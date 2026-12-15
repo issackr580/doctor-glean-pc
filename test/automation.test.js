@@ -380,18 +380,64 @@ test('a blocked entry load is terminal before dispatch, but uncertain dispatch r
   const result=store.entries()[0];assert.equal(result.status,dispatch?'unknown':'blocked');assert.equal(result.retries,0);assert.equal(clicks,dispatch?1:0);assert.equal(Object.keys(ledger.snapshot().jobs).length,dispatch?1:0);if(dispatch)assert.equal(runner.retryJob(entry.key),false);
  }
 });
-test('quiz uses observed product navigation and reserves the one daily submit before the original button',async t=>{
- const {clock,ledger,store}=setup(t);let sent=0;
- const p=page(async(name,args)=>{
-  const input=args[0];if(name==='doctorville-quiz-journey.js')return {status:'navigate',url:'https://www.doctorville.co.kr/product/productView?pId=1',productName:'테스트 제품'};
-  if(input.mode==='prepare')return {status:'ready',attemptCount:0,quizId:123};
-  if(input.mode==='submit'){assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'attempting');sent++;return {status:'success',reason:'success_receipt'};}
-  return {status:'stopped',reason:'cancelled'};
+test('quiz reads answers from the observed product with no dispatch, ticket or diagnostic leakage',async t=>{
+ const {root,clock,ledger,store}=setup(t);const calls=[];
+ const p=page(async(name,[input])=>{
+  calls.push([name,input.mode]);
+  if(name==='daily.js')return {status:'pending',reason:'today_quiz_visual'};
+  if(name==='doctorville-quiz-journey.js')return {status:'navigate',url:'https://www.doctorville.co.kr/product/productView?pId=1',productName:'테스트 제품'};
+  return {status:'ready',reason:'api_read_only_ready',answers:[1,10,3]};
  });
  const runner=new DoctorvilleQuizRunner({ledger,store,now:clock.now,sleep:clock.sleep});const signal=new AbortController().signal;
- const result=await runner.run(p,date,{signal,allowed:()=>true});assert.equal(result.status,'complete');assert.equal(sent,1);assert.equal(store.day(date).quizAuto.submitted,true);
- await runner.run(p,date,{signal,allowed:()=>true});assert.equal(sent,1);
+ const result=await runner.run(p,date,{signal,allowed:()=>true});
+ assert.deepEqual(calls,[['daily.js',undefined],['doctorville-quiz-journey.js',undefined],['doctorville-quiz-read.js','read']]);
+ assert.equal(result.status,'pending');assert.equal(store.day(date).quizAuto.submitted,false);
+ assert.deepEqual(store.day(date).quizAuto.answers,[1,10,3]);
+ assert.deepEqual(new WorkflowStore(join(root,'workflows.json')).day(date).quizAuto.answers,[1,10,3]);
+ assert.equal(Object.keys(ledger.snapshot().jobs).length,0);assert.equal(runner.fuses.summary().quizRecords,0);
  assert.doesNotMatch(JSON.stringify(store.diagnostics()),/테스트 제품|pId|quizId|answers/);
+});
+test('quiz rejects unconfirmed, malformed and stale answer results without creating attempts',async t=>{
+ for(const scenario of ['late','cancelled','wrong_product','unexpected_submit','invalid_choice','empty','oversize']){
+  const {clock,ledger,store}=setup(t),controller=new AbortController();
+  const p=page(async(name)=>{
+   if(name==='daily.js')return {status:'pending'};
+   if(name==='doctorville-quiz-journey.js')return {status:'navigate',url:'https://www.doctorville.co.kr/product/productView?pId=1',productName:'합성 제품'};
+   if(scenario==='late')clock.advance(86400000);
+   if(scenario==='cancelled')controller.abort();
+   if(scenario==='wrong_product')p.url='https://www.doctorville.co.kr/product/productView?pId=2';
+   const answers=scenario==='invalid_choice'?[0]:scenario==='empty'?[]:scenario==='oversize'?Array(21).fill(1):[1];
+   return {status:'ready',reason:scenario==='unexpected_submit'?'success_receipt':'api_read_only_ready',answers};
+  });
+  const result=await new DoctorvilleQuizRunner({ledger,store,now:clock.now,sleep:clock.sleep}).run(p,date,{signal:controller.signal,allowed:()=>true});
+  assert.equal(result.status,'unknown',scenario);assert.equal(store.day(date).quizAuto?.answers,undefined);
+  assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
+ }
+});
+test('doctorville quiz never treats a generic daily action as an allowed navigation or a submission',async t=>{
+ const {clock,ledger,store}=setup(t);store.setFeature('dailyClaim',true);
+ let requests=[];
+ const p=page(async(name,[input])=>{
+  requests.push([name,input.autoClaim,input.phase]);return {status:'action',action:{type:'navigate',selector:'.btn_answer',label:'퀴즈 제출'}};
+ });
+ await new DailyRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(['doctorville:quiz']);
+ assert.deepEqual(requests,[['daily.js',false,undefined]]);
+ assert.equal(store.day(date).daily['doctorville:quiz'].reason,'policy_rejected');assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
+});
+test('status-only quiz check clears manual prompt after direct participation while keeping the dated answer',async t=>{
+ const {clock,ledger,store}=setup(t);
+ store.record(date,'quizAuto',{status:'pending',reason:'api_read_only_ready',answers:[2,1]},clock.now());
+ const p=page(async()=>({status:'complete',reason:'today_quiz_visual'}));
+ await new DailyRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(['doctorville:quiz'],{readOnly:true});
+ assert.equal(store.day(date).quizAuto.status,'complete');assert.deepEqual(store.day(date).quizAuto.answers,[2,1]);
+});
+test('legacy submitted quiz is neither retried nor overwritten during a one-click run',async t=>{
+ const {clock,ledger,store}=setup(t);store.setFeature('quizAuto',true);
+ const attempted={status:'unknown',reason:'unknown_result',submitted:true};
+ for(const key of ['quizAuto','doctorville:quiz'])store.record(date,key,attempted,clock.now());
+ const prior=store.day(date);let pages=0;
+ await new DailyRunner({ledger,store,createPage:async()=>{pages++;throw Error('legacy submit');},now:clock.now,sleep:clock.sleep}).run(['doctorville:quiz']);
+ assert.equal(pages,0);assert.deepEqual(store.day(date),prior);
 });
 test('quiz already completed on another device never starts ambiguous product discovery or reserves a submit',async t=>{
  const {clock,ledger,store}=setup(t);let discovery=0;
@@ -399,7 +445,7 @@ test('quiz already completed on another device never starts ambiguous product di
  const result=await new DoctorvilleQuizRunner({ledger,store,now:clock.now,sleep:clock.sleep}).run(p,date,{signal:new AbortController().signal,allowed:()=>true});
  assert.equal(result.status,'complete');assert.equal(result.reason,'already_participated');assert.equal(discovery,0);assert.equal(Object.keys(ledger.snapshot().jobs).length,0);assert.equal(store.day(date).quizAuto.submitted,false);
 });
-test('a quiz product redirect during preparation rebuilds the original form after authentication',async t=>{
+test('a quiz product redirect resumes only the answer read after authentication',async t=>{
  const {root,clock,ledger,store}=setup(t);store.setFeature('quizAuto',true);
  const manager=recoveryManager(root,clock.now,'doctorville');const loads=[];let preparations=0,recoveries=0,submits=0;
  manager.recover=async()=>{recoveries++;return {status:'authenticated'};};
@@ -409,11 +455,11 @@ test('a quiz product redirect during preparation rebuilds the original form afte
    if(name==='credential-login.js')return {status:'authenticated'};
    if(name==='daily.js')return {status:'pending',reason:'today_quiz_visual'};
    if(name==='doctorville-quiz-journey.js')return {status:'navigate',url:product,productName:'합성 제품'};
-   if(input.mode==='prepare'){
+   if(input.mode==='read'){
     if(++preparations===1){p.url=siteById('doctorville').loginUrl;p.route='provider';p.version++;throw Error('page_changed');}
-    return {status:'ready',attemptCount:0,quizId:123};
+    return {status:'ready',reason:'api_read_only_ready',answers:[2,1]};
    }
-   if(input.mode==='submit'){assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'attempting');submits++;return {status:'success',reason:'success_receipt'};}
+   if(input.mode==='submit')submits++;
    return {status:'stopped',reason:'cancelled'};
   });p.signal=signal;p.load=async url=>{loads.push(url);p.url=url;p.route='quiz';p.version++;};
   return manager.wrapPage(site,p,options);
@@ -421,36 +467,31 @@ test('a quiz product redirect during preparation rebuilds the original form afte
  const quiz=new DoctorvilleQuizRunner({ledger,store,now:clock.now,sleep:clock.sleep});
  await new DailyRunner({ledger,store,createPage,quiz,now:clock.now,sleep:clock.sleep}).run(['doctorville:quiz']);
  assert.deepEqual(loads,['https://www.doctorville.co.kr/product/main',product,product]);
- assert.deepEqual([recoveries,preparations,submits,store.day(date).quizAuto.status],[1,2,1,'complete']);
+ assert.deepEqual([recoveries,preparations,submits,store.day(date).quizAuto.status],[1,2,0,'pending']);
+ assert.deepEqual(store.day(date).quizAuto.answers,[2,1]);assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
 });
-test('desktop quiz duplicate-link recovery still reserves the daily submit before the original handler',async t=>{
+test('desktop quiz duplicate-link recovery retains answers without selecting or submitting',async t=>{
  const {clock,ledger,store}=setup(t);let sent=0;
  const p=page(async(name,[input])=>{
   if(name==='daily.js')return {status:'pending',reason:'today_quiz_visual'};
   if(name==='doctorville-quiz-journey.js')return {status:'stopped',reason:'product_link_ambiguous'};
   if(name==='doctorville-quiz-page.js')return {status:'navigate',reason:'today_product_link',productName:'합성 제품',url:'https://www.doctorville.co.kr/product/productView?pId=123'};
-  if(input.mode==='prepare')return {status:'ready',quizId:721,attemptCount:0};
-  if(input.mode==='submit'){assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'attempting');sent++;return {status:'success',reason:'success_receipt'};}
+  if(input.mode==='read')return {status:'ready',reason:'api_read_only_ready',answers:[2,3,1]};
+  if(input.mode==='submit')sent++;
   return {status:'stopped',reason:'cancelled'};
  });
  const runner=new DoctorvilleQuizRunner({ledger,store,now:clock.now,sleep:clock.sleep});
- assert.equal((await runner.run(p,date,{signal:new AbortController().signal,allowed:()=>true})).status,'complete');
- await runner.run(p,date,{signal:new AbortController().signal,allowed:()=>true});assert.equal(sent,1);
+ assert.equal((await runner.run(p,date,{signal:new AbortController().signal,allowed:()=>true})).status,'pending');
+ await runner.run(p,date,{signal:new AbortController().signal,allowed:()=>true});assert.equal(sent,0);
+ assert.deepEqual(store.day(date).quizAuto.answers,[2,3,1]);assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
 });
 test('genuinely ambiguous quiz products remain unsubmitted without consuming a ticket',async t=>{
  const {clock,ledger,store}=setup(t);let prepared=0;
- const p=page(async(name,[input])=>{if(input.mode==='prepare')prepared++;return {status:'stopped',reason:'product_link_ambiguous'};});
+ const p=page(async(name,[input])=>{if(input.mode==='read')prepared++;return {status:'stopped',reason:'product_link_ambiguous'};});
  const result=await new DoctorvilleQuizRunner({ledger,store,now:clock.now,sleep:clock.sleep}).run(p,date,{signal:new AbortController().signal,allowed:()=>true});
  assert.equal(result.reason,'product_link_ambiguous');assert.equal(prepared,0);assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
 });
 
-test('morning completion waits for both the daily run and its queued catalog',async t=>{
- const {root,clock,ledger,store}=setup(t,'08:09');store.setFeature('morning',true);let queries=0;
- const c=new AutomationController({file:join(root,'workflows.json'),ledger,createPage:async()=>{throw Error('unexpected_page');},isManualOpen:()=>false,catalog:()=>({}),catalogBusy:()=>false,queueCatalog:()=>queries++,yieldCatalog:()=>{},now:clock.now});t.after(()=>c.close());clearInterval(c.timer);
- c.daily.run=async()=>({reason:'finished'});clock.set(c.morningAt);c.tick();await new Promise(resolve=>setImmediate(resolve));
- assert.equal(queries,1);assert.equal(c.store.day().morning.status,'running');assert.equal(c.store.day().morning.dailyChecked,true);
- const at=c.store.day().morning.catalogRequestedAt;assert.ok(at);c.catalogStarted(date,at-1);assert.equal(c.store.day().morning.catalogStartedAt,undefined);c.catalogFinished(date,[],{reason:'finished'},at);assert.equal(c.store.day().morning.status,'running');c.catalogStarted(date,at);c.catalogFinished(date,[],{reason:'finished'},at);assert.equal(c.store.day().morning.status,'complete');assert.equal(c.store.day().morning.catalogChecked,true);
-});
 test('controller pauses dispatch and preserves the original non-storage error for reporting',t=>{
  const {root,clock,ledger}=setup(t),error=TypeError('synthetic scheduling failure'),observed=[];ledger.setPaused(false);
  const c=new AutomationController({file:join(root,'workflows.json'),ledger,createPage:async()=>{throw Error('unexpected_page');},isManualOpen:()=>false,catalog:()=>({}),catalogBusy:()=>{throw error;},queueCatalog:()=>{},yieldCatalog:()=>{},onError:value=>observed.push(value),now:clock.now});

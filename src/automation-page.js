@@ -13,6 +13,7 @@ import {waitFor,boundedWork as bounded} from './async-work.js';
 import {credentialPageState} from './credential-page-state.js';
 import {isCredentialRequest,bareDoctorvilleProvider} from './credential-policy.js';
 import {credentialProviderLanding} from './credential-provider-landing.js';
+import {doctorvilleQuizRead} from './doctorville-quiz-read.js';
 import {doctorvilleQuizPage} from './doctorville-quiz-page.js';
 import {credentialDocpleSession} from './credential-session-page.js';
 import {pcEntrySource} from './entry-page.js';
@@ -22,7 +23,7 @@ import {doctorvilleDetailNavigation} from './automation-policy.js';
 import {doctorvilleSurveySource} from './doctorville-survey-page.js';
 import {doctorvilleSurveyId} from './survey-policy.js';
 const assets=new Map();
-const NAMES=new Set(['daily.js','auto-entry.js','pc-entry.js','keymedi-lounge.js','doctorville-quiz-pilot.js','doctorville-quiz-journey.js','doctorville-quiz-page.js','credential-login.js','credential-keymedi-proof.js','credential-background-keymedi-proof.js','credential-page-state.js','credential-docple-session.js']);
+const NAMES=new Set(['daily.js','auto-entry.js','pc-entry.js','keymedi-lounge.js','doctorville-quiz-read.js','doctorville-quiz-journey.js','doctorville-quiz-page.js','credential-login.js','credential-keymedi-proof.js','credential-background-keymedi-proof.js','credential-page-state.js','credential-docple-session.js']);
 const failure=code=>Object.assign(Error(code),{code});
 const destinationKind=raw=>{try{const u=new URL(raw);return u.protocol==='http:'?'insecure':u.protocol==='https:'?'unapproved_https':'other_scheme';}catch{return 'invalid';}};
 const networkKind=code=>code===-105?'dns':code===-7||code===-118?'timeout':code<=-200&&code>=-299?'tls':[-100,-101,-102,-106,-109,-111,-130].includes(code)?'connection':'other';
@@ -223,6 +224,8 @@ export class AutomationPage{
    const input=args?.[0],keys=['site','mode','nonce','pageTag','expectedUrl','diagnostics','backgroundRecovery','backgroundSubmitted'];
    if(this.site!=='doctorville'||!bareDoctorvilleProvider(this.url)||navigation||args?.length!==1||!input||Object.keys(input).some(key=>!keys.includes(key))||input.site!=='doctorville'||input.mode!=='verify'||input.backgroundRecovery!==true||input.backgroundSubmitted!==false)throw failure('policy_rejected');
   }else if((name!=='pc-registration.js'&&!NAMES.has(name))||!allowedNavigation(this.site,this.url))throw failure('policy_rejected');
+  const quizRead=name==='doctorville-quiz-read.js';
+  if(quizRead&&(this.site!=='doctorville'||navigation||args?.length!==1||args[0]?.mode!=='read'||args[0].expectedUrl!==this.url))throw failure('policy_rejected');
   if(name==='pc-registration.js'&&(args?.length!==2||args[0]?.site!==this.site||args[1]!=='inspect'||navigation))throw failure('policy_rejected');
   // This credential-prefixed session read cannot dispatch an attendance action.
   // It retains native document binding and bypasses the recovery wrapper itself.
@@ -234,6 +237,7 @@ export class AutomationPage{
   if(entry&&identityInvalid(args?.[0]))throw failure('policy_rejected');
   if(official&&!['preflight','inspect','click','schedule-inspect','open_target','open_catalog','entry_probe','playback_start','playback_probe'].includes(args?.[1]))throw failure('policy_rejected');
   const assetKey=(this.site==='hmp'&&name==='auto-entry.js'?'hmp/':'')+(official&&name==='auto-entry.js'?'identity/'+name:name);
+  if(quizRead&&!assets.has(assetKey))assets.set(assetKey,doctorvilleQuizRead.toString());
   if(!assets.has(assetKey))assets.set(assetKey,name==='pc-registration.js'?`(job)=>(${pcEntrySource()})(job,'registration-inspect')`:landing?credentialProviderLanding.toString():name==='pc-entry.js'?pcEntrySource():name==='credential-page-state.js'?credentialPageState.toString():name==='credential-docple-session.js'?credentialDocpleSession.toString():name==='doctorville-quiz-page.js'?doctorvilleQuizPage.toString():readFileSync(new URL('../vendor/'+(name==='keymedi-lounge.js'?'direction161/':official&&name==='auto-entry.js'?'identity/':name.startsWith('credential-')?'credentials/':'automation/')+name,import.meta.url),'utf8'));
   if(this.site==='hmp'&&name==='auto-entry.js'&&!assets.get(assetKey).includes("key:'hmp:2:'"))assets.set(assetKey,hmpEntrySource(assets.get(assetKey)));
   const contents=this.current.webContents,url=this.url,version=this.version;
@@ -245,10 +249,11 @@ export class AutomationPage{
   const nonce=randomUUID().replaceAll('-','');
   const binding=entry?`if(${JSON.stringify(!!expectedDocument)}&&window.__pcEntryDocument!==${JSON.stringify(expectedDocument?.tag??'')})return JSON.stringify({value:{status:'blocked',reason:'page_changed'},tag:''});window.__pcEntryDocument??=${JSON.stringify(nonce)};`:'';
   const result=`(${assets.get(assetKey)})(...${JSON.stringify(args)})`;
-  const script=`(()=>{if(location.href!==${JSON.stringify(url)})return null;${binding}return JSON.stringify(${entry?'{value:'+result+',tag:window.__pcEntryDocument}':result});})()`;
+  const script=quizRead?`(async()=>JSON.stringify(await ${result}))()`:
+   `(()=>{if(location.href!==${JSON.stringify(url)})return null;${binding}return JSON.stringify(${entry?'{value:'+result+',tag:window.__pcEntryDocument}':result});})()`;
   let encoded;
   this.#alive();if(!authorize())throw failure('scope_changed');
-  try{encoded=await bounded(entry?contents.executeJavaScriptInIsolatedWorld(1003,[{code:script}]):contents.executeJavaScript(script,false),this.signal,10000);}
+  try{encoded=await bounded(entry||quizRead?contents.executeJavaScriptInIsolatedWorld(quizRead?1004:1003,[{code:script}]):contents.executeJavaScript(script,false),this.signal,10000);}
   catch(error){if(navigation&&!this.closed&&!this.signal.aborted&&this.version!==version)return {status:'unknown',reason:'navigation_unconfirmed',navigationObserved:true};throw error;}
   this.#alive();
   if(!navigation&&(this.version!==version||this.url!==url)){if(reading)return {status:'loading',submitted:false,documentChanged:true};throw failure('page_changed');}
