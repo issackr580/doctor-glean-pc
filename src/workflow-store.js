@@ -2,11 +2,17 @@ import {automaticEntrySite} from './entry-support.js';
 import {migrateEntryPolicy} from './hmp-policy.js';
 import {docpleKey,validDocpleEvent} from './docple-policy.js';
 import {createHash} from 'node:crypto';
+import {dirname,join} from 'node:path';
 import {legacyEntryKey,officialEntryKey,officialIdentity,identityInvalid,bindIdentityCatalog,priorIdentityKeys} from './entry-identity.js';
 import {snapshotIdentityState} from './identity-snapshot.js';
 import {atomicJson,readJson} from './atomic-json.js';
 import {kstDate,kstInstant} from './schedule.js';
 import {DEFAULT_FEATURES,DAILY_TASKS,ENTRY_SITES,safeReason} from './automation-policy.js';
+// Schema v2 validates the exact key set. Keep the retired flag false on disk
+// for existing workflows and rollback, but never expose it as a setting.
+const storedFeatures={...DEFAULT_FEATURES,morning:false};
+const quizAnswers=answers=>Array.isArray(answers)&&answers.length>0&&answers.length<=20&&
+ Array.from(answers).every(n=>Number.isInteger(n)&&n>=1&&n<=10);
 const clone=value=>structuredClone(value);
 const STATUSES=new Set(['idle','running','reserved','attempting','complete','pending','none','offday','scheduled','login','ended','unknown','blocked','busy','cancelled','network','clicked','manual_clicked','expired','not_open','target_missing','button_missing','ambiguous','not_registered','lecture_ended','wrong','success','stopped','missed']);
 const validDate=value=>{try{kstInstant(value,'00:00');return true;}catch{return false;}};
@@ -37,7 +43,7 @@ export function cleanEntryInspection(raw,now=Date.now()){
  return out;
 }
 function valid(data){
- if(!data||![1,2].includes(data.schemaVersion)||Object.keys(data).sort().join('|')!=='days|entries|entrySites|features|schemaVersion'||!Array.isArray(data.entrySites)||data.entrySites.length>9||data.entrySites.some(id=>!ENTRY_SITES.includes(id))||new Set(data.entrySites).size!==data.entrySites.length||!data.features||Object.keys(data.features).sort().join('|')!==Object.keys(DEFAULT_FEATURES).sort().join('|')||Object.values(data.features).some(value=>typeof value!=='boolean')||!data.days||Array.isArray(data.days)||!data.entries||Array.isArray(data.entries)||Object.keys(data.days).length>9||Object.keys(data.entries).length>400)return false;
+ if(!data||![1,2].includes(data.schemaVersion)||Object.keys(data).sort().join('|')!=='days|entries|entrySites|features|schemaVersion'||!Array.isArray(data.entrySites)||data.entrySites.length>9||data.entrySites.some(id=>!ENTRY_SITES.includes(id))||new Set(data.entrySites).size!==data.entrySites.length||!data.features||Object.keys({morning:false,...data.features}).sort().join('|')!==Object.keys(storedFeatures).sort().join('|')||Object.values(data.features).some(value=>typeof value!=='boolean')||!data.days||Array.isArray(data.days)||!data.entries||Array.isArray(data.entries)||Object.keys(data.days).length>9||Object.keys(data.entries).length>400)return false;
  const receipt=row=>row&&typeof row==='object'&&!Array.isArray(row)&&number(row.checkedAt)&&JSON.stringify(cleanReceipt(row,row.checkedAt))===JSON.stringify(row);
  for(const [day,row] of Object.entries(data.days)){
   if(!validDate(day)||!row||typeof row!=='object'||!row.daily||Array.isArray(row.daily)||Object.keys(row).some(key=>!['daily','morning','lounge','quizAuto','survey'].includes(key))||Object.keys(row.daily).some(key=>!DAILY_TASKS.some(task=>task.key===key)))return false;
@@ -59,7 +65,15 @@ function valid(data){
  return true;
 }
 export class WorkflowStore{
- constructor(file,{commit=atomicJson,snapshot=snapshotIdentityState,now=Date.now,policyConsumed=()=>false}={}){this.now=now;this.policyConsumed=policyConsumed;this.file=file;this.commit=commit;this.failed=false;this.selectionEpoch=0;this.data=readJson(file,{schemaVersion:2,features:{...DEFAULT_FEATURES},entrySites:ENTRY_SITES.filter(id=>!['docple','whodadoc','dtalks'].includes(id)),days:{},entries:{}},valid);snapshot(file);snapshotIdentityState(file,'before-entry-policy-v156');this.migrateEntryPolicies();}
+ constructor(file,{commit=atomicJson,snapshot=snapshotIdentityState,now=Date.now,policyConsumed=()=>false}={}){this.now=now;this.policyConsumed=policyConsumed;this.file=file;this.commit=commit;this.failed=false;this.selectionEpoch=0;this.data=readJson(file,{schemaVersion:2,features:{...storedFeatures},entrySites:ENTRY_SITES.filter(id=>!['docple','whodadoc','dtalks'].includes(id)),days:{},entries:{}},valid);snapshot(file);snapshotIdentityState(file,'before-entry-policy-v156');this.migrateEntryPolicies();
+  // Keep the bounded answer cache separate from the strict workflow receipt
+  // schema. A missing or malformed cache never invalidates user settings.
+  this.answerFile=join(dirname(file),'doctorville-quiz-answer-v1.json');
+  try{
+   this.answer=readJson(this.answerFile,null,r=>r?.version===1&&validDate(r.date)&&
+    number(r.checkedAt)&&kstDate(r.checkedAt)===r.date&&quizAnswers(r.answers),1024);
+  }catch{this.answer=null;}
+ }
  #save(next){
   const today=kstDate(this.now()),first=kstDate(this.now()-7*86400000);
   for(const day of Object.keys(next.days))if(day<first||day>today)delete next.days[day];
@@ -69,6 +83,12 @@ export class WorkflowStore{
  }
  migrateEntryPolicies(){
   const next=clone(this.data);next.schemaVersion=2;let retired=false;
+  next.features.morning=false;
+  for(const day of Object.values(next.days)){
+   const old=day.morning;
+   if(old&&['scheduled','reserved','pending','running','attempting','unknown'].includes(old.status))
+    day.morning=cleanReceipt({...old,status:'cancelled',reason:'cancelled'},old.checkedAt);
+  }
   for(const [key,row] of Object.entries(next.entries)){
    const migrated=migrateEntryPolicy(row,this.now(),this.policyConsumed(row));
    retired||=migrated.policyClosed==='automatic_entry_retired'&&row.policyClosed!==migrated.policyClosed;
@@ -78,7 +98,7 @@ export class WorkflowStore{
   if(retired)snapshotIdentityState(this.file,'before-auto-entry-trim');
   this.#save(next);
  }
- features(){return {...this.data.features};}
+ features(){const {morning,...features}=this.data.features;return features;}
  recover(){
   const next=clone(this.data);let changed=false;
   for(const row of Object.values(next.days))for(const group of [row.daily,row])for(const [key,value] of Object.entries(group))if(['running','attempting'].includes(value?.status)){group[key]=cleanReceipt({...value,status:'unknown',reason:'unknown_result'},value.checkedAt);changed=true;}
@@ -87,14 +107,18 @@ export class WorkflowStore{
  setFeature(key,value){if(!Object.hasOwn(DEFAULT_FEATURES,key)||typeof value!=='boolean')throw Error('invalid_setting');const next=clone(this.data);next.features[key]=value;this.#save(next);if(key==='entry')this.selectionEpoch++;}
  entrySites(){return [...this.data.entrySites];}
  setEntrySites(ids){if(!Array.isArray(ids)||ids.some(id=>!ENTRY_SITES.includes(id))||new Set(ids).size!==ids.length)throw Error('invalid_setting');const next=clone(this.data);next.entrySites=[...new Set([...ids,...this.data.entrySites.filter(id=>!automaticEntrySite(id))])];this.#save(next);this.selectionEpoch++;}
- day(day=kstDate(this.now())){
+ day(day=kstDate(this.now()),{includeAnswers=true}={}){
   const raw=this.data.days[day]??{daily:{}};const daily={};
   for(const task of DAILY_TASKS)if(raw.daily[task.key])daily[task.key]=cleanReceipt(raw.daily[task.key],raw.daily[task.key].checkedAt);
   const out={daily};for(const key of ['morning','lounge','quizAuto','survey'])if(raw[key])out[key]=cleanReceipt(raw[key],raw[key].checkedAt);
+  const quiz=out.quizAuto;
+  if(includeAnswers&&this.answer?.date===day&&kstDate(this.now())===day&&quiz&&
+    (quiz.status==='pending'&&quiz.reason==='api_read_only_ready'&&this.answer.checkedAt===quiz.checkedAt||
+     quiz.status==='complete'&&this.answer.checkedAt<=quiz.checkedAt))quiz.answers=[...this.answer.answers];
   return out;
  }
  record(day,key,raw,now=Date.now()){
-  if(!validDate(day)||!number(now)||!DAILY_TASKS.some(task=>task.key===key)&&!['morning','lounge','quizAuto','survey'].includes(key))throw Error('invalid_task');
+  if(!validDate(day)||!number(now)||!DAILY_TASKS.some(task=>task.key===key)&&!['lounge','quizAuto','survey'].includes(key))throw Error('invalid_task');
   const next=clone(this.data);next.days[day]??={daily:{}};if(key==='docple:attendance'){
    const old=next.days[day].daily[key];
    if(old?.status==='complete'&&(raw.status!=='complete'||raw.reason==='docple_visible_receipt'))return old;
@@ -104,7 +128,13 @@ export class WorkflowStore{
   }
   const row=cleanReceipt(raw,now);
   if(DAILY_TASKS.some(task=>task.key===key))next.days[day].daily[key]=row;else next.days[day][key]=row;
-  this.#save(next);return row;
+  this.#save(next);
+  if(key==='quizAuto'&&row.status==='pending'&&row.reason==='api_read_only_ready'&&row.submitted!==true&&
+     kstDate(now)===day&&day===kstDate(this.now())&&quizAnswers(raw.answers)){
+   this.answer={version:1,date:day,checkedAt:now,answers:[...raw.answers]};
+   try{atomicJson(this.answerFile,this.answer,1024);}catch{/* Retain only in memory. */}
+  }
+  return row;
  }
  entries(day=kstDate(this.now())){return Object.values(this.data.entries).filter(row=>row.date===day).map(clone);}
  entryKey(event){if(identityInvalid(event))throw Error('invalid_event');const keys=priorIdentityKeys(this.entries(event.date),event);if(keys.length===1)return keys[0];if(event.site==='docple')return docpleKey(event);return officialEntryKey(event)??legacyEntryKey(event);}
@@ -120,5 +150,5 @@ export class WorkflowStore{
  diagnostics(){const from=kstDate(this.now()-6*86400000),through=kstDate(this.now());
   const docpleIssues=Object.entries(this.data.days).filter(([day,row])=>day>=from&&day<=through&&row.daily['docple:attendance']?.firstIssue).map(([date,row])=>({date,...row.daily['docple:attendance'].firstIssue}));
   const morningHandoffs=Object.entries(this.data.days).filter(([day,row])=>day>=from&&day<=through&&row.morning).map(([date,row])=>({date,...cleanReceipt(row.morning,row.morning.checkedAt)}));
-  return {docpleIssues,morningHandoffs,features:this.features(),entrySites:this.entrySites(),automaticEntrySites:this.entrySites().filter(automaticEntrySite),today:this.day(),entries:this.entries().map(({key,site,date,time,status,due,deadline,nextAt,slot,retries,doctorvilleArrival,doctorvilleChannelConsumed,attempts,receipt,preflight,inspection,lastStartedAt,executionFinishedAt,executionVersion,sourceCommit,scheduleChanges,entryClosesAt,hmpRepeatSchema,hmpTiming,hmpAttempts,repeatSchema,repeatFirstEntryAt,schedulePairSchema,schedulePlan,scheduleSlot,scheduleConsumed})=>({key,site,date,time,status,due,deadline,nextAt,slot,retries,...(doctorvilleChannelConsumed===true?{doctorvilleChannelConsumed:true}:{}),...(['waiting_room','broadcast_room'].includes(doctorvilleArrival)?{doctorvilleArrival}:{}),attempts:attempts?.map(item=>cleanReceipt(item,item.checkedAt)),receipt:receipt?cleanReceipt(receipt,receipt.checkedAt):undefined,...(preflight?{preflight:cleanReceipt(preflight,preflight.checkedAt)}:{}),...(inspection?{inspection:cleanEntryInspection(inspection,inspection.checkedAt)}:{}),...(lastStartedAt!==undefined?{lastStartedAt,executionFinishedAt,executionVersion,...(sourceCommit?{sourceCommit}:{})}:{}),...(hmpRepeatSchema?{hmpRepeatSchema,hmpTiming,hmpAttempts:hmpAttempts?.map(r=>({hmpRepeatSchema:r.hmpRepeatSchema,slot:r.slot,due:r.due,at:r.at,entryAttempted:typeof r.entryAttempted==='boolean'?r.entryAttempted:undefined,status:STATUSES.has(r.status)?r.status:'unknown',playback:r.playback}))}:{}),...(repeatSchema?{repeatSchema,repeatFirstEntryAt}:{}),...(schedulePairSchema?{schedulePairSchema,schedulePlan:clone(schedulePlan),scheduleSlot,scheduleConsumed:[...scheduleConsumed]}:{}),...(scheduleChanges?{scheduleChanges:clone(scheduleChanges)}:{}),...(entryClosesAt?{entryClosesAt}:{})})),storageUnavailable:this.failed};}
+  return {docpleIssues,morningHandoffs,features:this.features(),entrySites:this.entrySites(),automaticEntrySites:this.entrySites().filter(automaticEntrySite),today:this.day(through,{includeAnswers:false}),entries:this.entries().map(({key,site,date,time,status,due,deadline,nextAt,slot,retries,doctorvilleArrival,doctorvilleChannelConsumed,attempts,receipt,preflight,inspection,lastStartedAt,executionFinishedAt,executionVersion,sourceCommit,scheduleChanges,entryClosesAt,hmpRepeatSchema,hmpTiming,hmpAttempts,repeatSchema,repeatFirstEntryAt,schedulePairSchema,schedulePlan,scheduleSlot,scheduleConsumed})=>({key,site,date,time,status,due,deadline,nextAt,slot,retries,...(doctorvilleChannelConsumed===true?{doctorvilleChannelConsumed:true}:{}),...(['waiting_room','broadcast_room'].includes(doctorvilleArrival)?{doctorvilleArrival}:{}),attempts:attempts?.map(item=>cleanReceipt(item,item.checkedAt)),receipt:receipt?cleanReceipt(receipt,receipt.checkedAt):undefined,...(preflight?{preflight:cleanReceipt(preflight,preflight.checkedAt)}:{}),...(inspection?{inspection:cleanEntryInspection(inspection,inspection.checkedAt)}:{}),...(lastStartedAt!==undefined?{lastStartedAt,executionFinishedAt,executionVersion,...(sourceCommit?{sourceCommit}:{})}:{}),...(hmpRepeatSchema?{hmpRepeatSchema,hmpTiming,hmpAttempts:hmpAttempts?.map(r=>({hmpRepeatSchema:r.hmpRepeatSchema,slot:r.slot,due:r.due,at:r.at,entryAttempted:typeof r.entryAttempted==='boolean'?r.entryAttempted:undefined,status:STATUSES.has(r.status)?r.status:'unknown',playback:r.playback}))}:{}),...(repeatSchema?{repeatSchema,repeatFirstEntryAt}:{}),...(schedulePairSchema?{schedulePairSchema,schedulePlan:clone(schedulePlan),scheduleSlot,scheduleConsumed:[...scheduleConsumed]}:{}),...(scheduleChanges?{scheduleChanges:clone(scheduleChanges)}:{}),...(entryClosesAt?{entryClosesAt}:{})})),storageUnavailable:this.failed};}
 }

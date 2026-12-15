@@ -62,7 +62,7 @@ async function duplicateWindows(){
   scheduler.daily.run=async()=>{starts++;return {reason:'finished'};};return scheduler;
  };
  let scheduler=make();scheduler.store.record(date,'intermd:quiz',{status:'scheduled',reason:'intermd_quiz_before_open'},pre);
- const due=legacy?kstInstant(date,'08:01'):scheduler.morning.quizDue(date);now=due;
+ const due=legacy?kstInstant(date,'08:01'):scheduler.quizSchedule.quizDue(date);now=due;
  const preload=join(temp,'test-preload.cjs');
  writeFileSync(preload,"const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('wake',()=>ipcRenderer.invoke('fixture:wake'));");
  const windows=[0,1].map(()=>new BrowserWindow({show:false,webPreferences:{preload,contextIsolation:true,sandbox:true}}));
@@ -75,7 +75,7 @@ async function duplicateWindows(){
   scheduler.close();scheduler=make();await fire();
   report.twoWindows={offline,beforeRestart,afterRestart:starts};
   equal(offline,legacy?1:0);equal(beforeRestart,1);equal(starts,legacy?2:1);
-  if(!legacy)equal(scheduler.morning.quizDue(date),due);
+  if(!legacy)equal(scheduler.quizSchedule.quizDue(date),due);
  }finally{ipcMain.removeHandler('fixture:wake');windows.forEach(w=>w.destroy());scheduler.close();}
 }
 

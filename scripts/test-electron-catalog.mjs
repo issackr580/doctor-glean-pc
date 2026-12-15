@@ -39,6 +39,7 @@ const previousStart=kstInstant(yesterday,'18:00');
 const previousLecture={site:'doctorville',date:yesterday,time:'18:00',title:'합성 전날 강의',url:'https://www.doctorville.co.kr/seminar/seminarDetail?seminarId=701'};
 const previousReceipt=cleanReceipt({status:'clicked',reason:'clicked',attempted:true,navigationObserved:true},previousStart+1000);
 seededStore.putEntry({...previousLecture,key:seededStore.entryKey(previousLecture),start:previousStart,due:previousStart,deadline:previousStart+60_000,nextAt:0,status:'clicked',slot:0,retries:0,entryAttempted:true,doctorvilleArrival:'waiting_room',receipt:previousReceipt,attempts:[previousReceipt]});
+seededStore.record(today,'quizAuto',{status:'pending',reason:'api_read_only_ready',submitted:false,answers:[2,1,3]});
 seededStore.record(yesterday,'doctorville:attendance',{status:'complete',reason:'confirmed'},previousStart);
 const previousResult={status:'ok',coverage:true,events:[previousLecture]};
 new CatalogStore(join(dataDirectory,'catalog-v1.json')).record('doctorville',yesterday,previousResult,previousStart);
@@ -89,11 +90,32 @@ try{
  await until(()=>control.webContents.executeJavaScript('typeof window.doctorGlean?.state==="function"'));
  const evaluate=script=>control.webContents.executeJavaScript(script);
  const state=()=>evaluate('window.doctorGlean.state()');
+ await until(()=>evaluate("document.querySelector('#terms').open"));
+ const locked=await state();
+ check('new terms explain account and point risk and require explicit consent',
+   !locked.terms.accepted&&await evaluate("['공식 서비스','포인트 회수','자동화 허가'].every(t=>document.querySelector('#terms').textContent.includes(t))"));
+ check('unaccepted terms block one-click, direct query, enabling automation and stale consent',
+   (await evaluate('window.doctorGlean.quickRun()')).reason==='terms_required'&&
+   (await evaluate('window.doctorGlean.collect()')).reason==='terms_required'&&
+   (await evaluate('window.doctorGlean.setPaused(false)')).reason==='terms_required'&&
+   !(await evaluate("window.doctorGlean.acceptTerms('outdated')")).ok&&requests.length===0);
+ check('startup can acknowledge an update while consent remains pending',
+   (await evaluate('window.doctorGlean.updateReady()')).ok&&!(await state()).terms.accepted);
+ await evaluate("document.querySelector('#terms-accept').click()");
+ await until(()=>evaluate("!document.querySelector('#terms').open"));
  const initial=await state();
+ check('consent preserves pause, entries and account settings',initial.terms.accepted&&initial.paused===locked.paused&&
+  initial.automation.entries.some(row=>row.key===seededKey&&row.status==='reserved')&&
+  JSON.stringify(initial.automation.entrySites)===JSON.stringify(locked.automation.entrySites)&&
+  JSON.stringify(initial.options)===JSON.stringify(locked.options)&&requests.length===0);
+ check('same-day quiz answer appears with direct participation instructions',
+   await evaluate("document.querySelector('#quiz-answer').textContent.includes('2, 1, 3 · 직접 선택·제출')"));
+ check('obsolete morning feature cannot be enabled by a legacy IPC call',
+   !(await evaluate("window.doctorGlean.setFeature('morning',true)")).ok&&!('morning' in initial.automation.features));
  check('control preload and real IPC ready',initial.sites.length===10);
  check('application version comes from its package',initial.version===appMetadata.version);
  check('automatic features are available but initially disabled',initial.automationAvailable&&initial.paused&&Object.values(initial.automation.features).every(value=>!value));
- await until(()=>evaluate('document.querySelectorAll("#features input").length===6'));
+ await until(()=>evaluate('document.querySelectorAll("#features input").length===5'));
  check('control offers feature settings and a visible full quit button',await evaluate('!!document.querySelector("#quit")&&document.querySelectorAll("#entry-sites input").length===9'));
  check('Docple catalog and entry start opt-in while existing attendance choice remains',!initial.sites.find(s=>s.id==='docple').selected&&!initial.automation.entrySites.includes('docple')&&initial.options.dailyKeys.includes('docple:attendance'));
  check('date memo is saved only for its chosen date',(await evaluate(`window.doctorGlean.saveMemo(${JSON.stringify(today)},'SYNTHETIC_LOCAL_MEMO')`)).ok&&(await state()).options.memos[today]==='SYNTHETIC_LOCAL_MEMO');
@@ -219,8 +241,15 @@ try{
    check('session storage acknowledgement is visible',finished.sites.find(s=>s.id==='doctorville').session.save==='flushed');
   }else{window.close();await until(async()=>!(await state()).sites.find(site=>site.id===id).open);}
  }
- await evaluate('window.doctorGlean.collect()');
+ await evaluate('window.doctorGlean.selectDaily([])');
+ await evaluate('window.doctorGlean.setPaused(false)');
+ const requestsBeforeQuick=requests.length;
+ await evaluate("document.querySelector('#quick').click()");
+ await until(()=>requests.slice(requestsBeforeQuick).some(r=>r.site==='keymedi'));
  const done=await until(async()=>{const s=await state();return !s.collection.running&&s.collection.reason==='finished'&&!s.pendingQueries.length&&s.results.doctorville&&s.results.keymedi?s:null;},40_000);
+ check('user quick button starts the selected query after acceptance',done.date===today&&!done.paused);
+ await evaluate('window.doctorGlean.setPaused(true)');
+ await evaluate(`window.doctorGlean.selectDaily(${JSON.stringify(initial.options.dailyKeys)})`);
  for(const id of ['doctorville','keymedi']){
   check(id+' login session shared with hidden reader',done.results[id].events.length===1);
   check(id+' only selected day collected',done.results[id].events.every(row=>row.date===today));
@@ -267,6 +296,7 @@ try{
  writeFileSync(new URL('../verification/catalog-preview-'+edition.id+'.png',import.meta.url),(await control.webContents.capturePage()).toPNG());
  await evaluate('window.doctorGlean.copySchedule()');
  check('real clipboard receives compact schedule',(await clipboard.readText()).includes(syntheticClock.replace(':','')+' 닥빌 키메'));
+ check('clipboard starts with today’s confirmed answers',(await clipboard.readText()).startsWith('닥터빌 퀴즈 정답 2, 1, 3\n\n$ '));
  check('copy omits deselected sites',!(await clipboard.readText()).includes('미확인: 한미'));
  modes.doctorville='entry-ready';
  const entryBefore=(await state()).automation.entries.find(row=>row.key===seededKey);

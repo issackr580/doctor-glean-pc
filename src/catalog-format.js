@@ -1,9 +1,16 @@
 import {SITES,validDate,dedupe,timeGroups,hmpTime,hmpSlotStatus,registrationStatus,registrationLabel,endedSlot} from '../vendor/engine/core.js';
 import {collectionSummary,resultGroup,siteLabel} from './catalog-presentation.js';
 
-export function formatPcSchedule(date,selected,results){
+import {kstDate} from './schedule.js';
+
+export function formatPcSchedule(date,selected,results,quiz,now=Date.now()){
  if(!validDate(date)||!Array.isArray(selected)||selected.some(id=>!SITES.some(site=>site.id===id)))throw Error('invalid_schedule');
  const day=new Date(date+'T00:00:00Z'),lines=[`$ ${day.getUTCMonth()+1}/${day.getUTCDate()} ${'일월화수목금토'[day.getUTCDay()]} $`,''];
+ if(date===kstDate(now)&&Number.isSafeInteger(quiz?.checkedAt)&&quiz.checkedAt>=0&&quiz.checkedAt<=now&&kstDate(quiz.checkedAt)===date&&
+    (quiz.status==='complete'||quiz.status==='pending'&&quiz.reason==='api_read_only_ready')&&
+    Array.isArray(quiz.answers)&&quiz.answers.length>0&&quiz.answers.length<=20&&Array.from(quiz.answers).every(n=>Number.isInteger(n)&&n>=1&&n<=10)){
+  lines.unshift('닥터빌 퀴즈 정답 '+quiz.answers.join(', '),'');
+ }
  const events=dedupe(selected.flatMap(id=>results[id]?.events??[])).filter(event=>event.date===date&&selected.includes(event.site));
  const buckets=new Map(),add=(time,rows)=>buckets.set(time,[...(buckets.get(time)??[]),...rows]);
  for(const event of events)if(event.site!=='hmp')add(event.time,[event]);

@@ -80,7 +80,8 @@ main { max-width: 1040px; padding: 20px 26px 36px; }
 #message, #progress { min-height: 0; }
 #message:empty, #progress:empty, #schedule-count:empty { margin: 0; }
 #message:not(:empty), #progress:not(:empty) { margin: 8px 0; }
-.agenda-heading { display: flex; align-items: baseline; gap: 10px; }
+.agenda-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; }
+#quiz-answer { margin: 0 0 0 auto; font-size: 13px; color: var(--accent); }
 .agenda-date { margin: 0 0 3px; font-size: 13px; font-weight: 600; color: var(--accent); }
 #schedule-title { font-size: 28px; line-height: 1.22; margin: 0; }
 #schedule-count { margin: 0; color: var(--secondary); }

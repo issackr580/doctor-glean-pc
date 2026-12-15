@@ -69,7 +69,7 @@ export class CatalogRunner{
    this.last={running:false,date:run.date,site:run.site,reason,completed:run.completed,total:run.ids.length};this.onChange(this.snapshot());
   }
  }
- async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],userInitiatedSites=[],observedQuickSites=[],morningRecoverySites=[],morningLoginTimes={},quickRecoveryCurrent=()=>true}={}){
+ async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],userInitiatedSites=[],observedQuickSites=[],quickRecoveryCurrent=()=>true}={}){
   const today=kstDate(this.now()),max=kstDate(kstInstant(today,'00:00')+7*86_400_000);
   kstInstant(date,'00:00');
   if(date<today||date>max||!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!Object.hasOwn(PROFILES,id))||new Set(ids).size!==ids.length)throw Error('invalid_catalog_request');
@@ -116,10 +116,9 @@ export class CatalogRunner{
       if(checkpoint?.waitingForEmptyCalendar&&previous)previous={...previous,calendarSignature:'',calendarObserved:0,calendarReads:0};
       return true;
      };
-     // Morning recovery has its own durable per-site retry across restarts.
      let retried=false;
      const retryRead=async owner=>{
-      if(retried||morningRecovery||since!==undefined||remaining()<=2000||
+      if(retried||remaining()<=2000||
          this.context(id)!==owner||!quickRecoveryCurrent(id))return false;
       retried=true;
       await this.sleep(2000,siteController.signal);
@@ -143,17 +142,13 @@ export class CatalogRunner{
       }
       return false;
      };
-     const morningRecovery=morningRecoverySites.includes(id);
-     const since=morningLoginTimes[id];
      const userInitiated=run.quickSites.has(id),tracked=userInitiated||run.userSites.has(id);
      const checkQuickOwner=()=>{if(tracked&&!quickRecoveryCurrent(id))throw Object.assign(Error(),{code:'cancelled'});};
      await ready();checkQuickOwner();
      const resuming=tracked&&run.startedQuick.has(id);
      if(userInitiated)run.startedQuick.add(id);
-     // A recovered morning list skips proactive login and its native admission.
-     // A real login obstacle can still use a first, durably checked attempt.
-     const prepared=morningRecovery||resuming?null:await boundCatalog(this.prepareCollection(id,siteController.signal,{userInitiated}),siteController.signal,remaining());
-     recoveryAttempted=resuming||prepared?.recoveryHandled===true||morningRecovery&&!Number.isSafeInteger(since);
+     const prepared=resuming?null:await boundCatalog(this.prepareCollection(id,siteController.signal,{userInitiated}),siteController.signal,remaining());
+     recoveryAttempted=resuming||prepared?.recoveryHandled===true;
      let recoveryOutcome=prepared?.status;
      await ready();checkQuickOwner();
      if(await readNative()){run.completed++;this.#publish(run);continue;}
@@ -228,7 +223,7 @@ export class CatalogRunner{
         if(tracked)run.startedQuick.add(id);
         run.page.close();run.page=null;
         this.#publish(run,{reason:'recovering_login'});
-        const result=await boundCatalog(this.recoverLogin(id,siteController.signal,{since}),siteController.signal,remaining());
+        const result=await boundCatalog(this.recoverLogin(id,siteController.signal),siteController.signal,remaining());
         if(!this.#owns(run))return;
         await ready();checkQuickOwner();
         recoveryOutcome=result?.status;

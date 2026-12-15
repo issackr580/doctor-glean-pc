@@ -3,17 +3,20 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {MorningSchedule} from '../src/morning-schedule.js';
+import {IntermdFollowupSchedule} from '../src/morning-schedule.js';
 import {kstInstant} from '../src/schedule.js';
 import {UsageMeter} from '../src/resource-use.js';
 import {CatalogStore} from '../src/catalog-store.js';
 import {verifyHandoffInputs} from '../scripts/v161-inputs.mjs';
 const temp=t=>{const root=mkdtempSync(join(tmpdir(),'dg161-'));t.after(()=>rmSync(root,{recursive:true,force:true}));return join(root,'state');};
-test('morning slot survives restart, keeps earlier valid due and closes at 08:40 KST',t=>{
- const file=temp(t),date='2026-11-18',at=s=>kstInstant(date,s),s=new MorningSchedule(file),first=s.next(at('06:00'));
- assert.ok(first>=at('08:10')&&first<=at('08:12'));assert.equal(new MorningSchedule(file).next(at('08:25')),first);
- const saved=JSON.parse(readFileSync(file));saved.at=at('08:10');writeFileSync(file,JSON.stringify(saved));assert.equal(new MorningSchedule(file).next(at('07:00')),saved.at);
- assert.ok(s.next(at('08:40'))>=kstInstant('2026-11-19','08:10'));
+test('legacy due time is removed on restart without changing the InterMD follow-up seed',t=>{
+ const file=temp(t),date='2026-11-18',s=new IntermdFollowupSchedule(file),due=s.quizDue(date);
+ assert.ok(due>=kstInstant(date,'08:00:30')&&due<=kstInstant(date,'08:02:30'));
+ const original=JSON.parse(readFileSync(file));
+ writeFileSync(file,JSON.stringify({...original,date,at:kstInstant(date,'08:10')}));
+ const restored=new IntermdFollowupSchedule(file);
+ assert.equal(restored.next,undefined);assert.equal(restored.quizDue(date),due);
+ assert.deepEqual(JSON.parse(readFileSync(file)),original);
 });
 test('usage requires opt in, expires across restart and only exports bounded counters',t=>{
  const file=temp(t);let now=10000;const m=new UsageMeter(file,()=>now);

@@ -79,11 +79,11 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
   accountContext:site=>credentials.vault.epoch(site),resultValid:(day,site)=>results.findLast(row=>row.day===day&&row.site===site)?.status==='ok',
   validDate:day=>day===date,
   busy:()=>held||controller.busy||catalog.snapshot().running||credentials.busy,
-  start:(day,ids,_morningAt,options)=>catalog.start(day,ids,options)});
+  start:(day,ids,options)=>catalog.start(day,ids,options)});
  const ledger=new LocalState(join(directory,'state.json'));ledger.setPaused(false);
  controller=new AutomationController({file:join(directory,'workflow.json'),ledger,now,isManualOpen:()=>false,
   createPage:()=>{throw Error('unexpected_daily_page');},catalog:()=>({}),catalogBusy:()=>catalog.snapshot().running||credentials.busy,
-  queueCatalog:(day,morningAt,options)=>queue.request(day,selected,{automatic:true,morningAt,...options}),
+  queueCatalog:(day,options)=>queue.request(day,selected,{automatic:true,...options}),
   onChange:()=>queueMicrotask(()=>queue.pump()),yieldCatalog(){}});
  controller.options.selectDaily([]);clearInterval(controller.timer);
  t.after(()=>{queue.close();controller.close();rmSync(directory,{recursive:true,force:true});});
@@ -114,11 +114,11 @@ test('one explicit quick run restores both opted-in accounts and reads today’s
  s.controller.quick();await s.settle();assert.deepEqual(s.posts,sites);
 });
 
-test('the morning run cannot use a user-click exception for yesterday’s cancelled CKD attempt',async t=>{
+test('a stale morning callback cannot use a user-click exception for yesterday’s cancelled CKD attempt',async t=>{
  const s=scenario(t,{selected:['ckd']});previousAttempt(s.credentials,'ckd',yesterday,'cancelled');
- s.controller.quick(s.now());await s.settle();
+ assert.equal(s.controller.quick(s.now()).ok,false);await s.settle();
  assert.deepEqual(s.opens,[]);assert.deepEqual(s.posts,[]);
- assert.deepEqual(s.reads,[{site:'ckd',day:date,member:false}]);
+ assert.deepEqual(s.reads,[]);
 });
 
 test('an unresolved POST, rate limit, or withdrawn site consent cannot trigger a second submit in quick run',async t=>{
@@ -196,18 +196,17 @@ test('one click keeps ordinary sites queued, restores expired sessions and creat
  assert.equal(Object.keys(s.controller.ledger.snapshot().jobs).length,0);
 });
 
-test('morning restart recovers a confirmed login obstacle only if this morning has no durable credential attempt',async t=>{
+test('retired morning queue messages never start a catalog or credential recovery',async t=>{
  for(const previous of [false,true]){
   const s=scenario(t,{selected:['hmp'],privateList:true,lectureTime:'13:00'});
   const since=s.now()-120_000;
   if(previous)previousAttempt(s.credentials,'hmp',since+500,'authenticated');
   s.reloadAttempts();
   s.controller.store.setFeature('entry',true);s.controller.store.setEntrySites(['hmp']);
-  s.queue.request(date,['hmp'],{automatic:true,morningRecovery:true,morningAt:since});await s.settle();
-  assert.deepEqual(s.posts,previous?[]:['hmp']);
-  assert.equal(s.opens.length,previous?0:1);
-  assert.equal(s.controller.store.entries(date).length,previous?0:1);
-  if(previous)assert.equal(s.results.at(-1).reason,'credential_unconfirmed');
+  assert.equal(s.queue.request(date,['hmp'],{automatic:true,morningRecovery:true,morningAt:since}),false);
+  await s.settle();
+  assert.deepEqual(s.posts,[]);assert.deepEqual(s.opens,[]);assert.deepEqual(s.reads,[]);
+  assert.deepEqual(s.controller.store.entries(date),[]);
  }
 });
 
