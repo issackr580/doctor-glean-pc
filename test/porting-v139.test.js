@@ -117,10 +117,19 @@ test('read-only refresh never joins a queued write batch',t=>{
  c.requestDaily({keys:['doctorville:attendance'],readOnly:false});c.requestDaily({keys:['keymedi:attendance'],readOnly:true});assert.deepEqual(c.pendingDaily,['doctorville:attendance']);assert.deepEqual(c.followupReads,['keymedi:attendance']);assert.equal(c.pendingReadOnly,false);
  c.cancel();assert.deepEqual(c.followupReads,[]);
 });
-test('six-mission layout commits exactly the observed six category attempts before one original batch call',async t=>{
- const s=harness(t);s.set(at('00:00:04'));s.store.setFeature('lounge',true);let sends=0;
- const page={url:'',route:'lounge',version:0,async load(url){this.url=url;this.version++;},async call(_name,[input]){if(input.mode==='claim'){assert.equal(Object.values(s.ledger.snapshot().jobs).filter(r=>r.state==='attempting').length,6);assert.equal(input.mask,95);sends++;return {sentMask:95};}return {status:'ready',total:6,missionMask:95,current:sends?6:0,eligibleMask:sends?0:95,successMask:sends?95:0};},close(){}};
- await new LoungeRunner({...s,createPage:async()=>page}).run(date,s.now());assert.equal(sends,1);assert.equal(s.store.day(date).lounge.missionTotal,6);assert.equal(s.store.day(date).lounge.status,'complete');
+test('six-mission layout commits observed categories individually and skips the missing slot',async t=>{
+ const s=harness(t);s.set(at('00:00:04'));s.store.saveLoungeConsent(true);const sends=[];
+ const page={url:'',route:'lounge',version:0,async load(url){this.url=url;this.version++;},async call(_name,[input]){
+  if(input.mode==='claim'){
+   const active=Object.values(s.ledger.snapshot().jobs).filter(r=>r.state==='attempting');
+   assert.equal(active.length,1);assert.equal(input.mask,1<<active[0].slot);
+   sends.push(input.mask);return {status:'ready',sentMask:input.mask};
+  }
+  const successMask=sends.reduce((mask,bit)=>mask|bit,0);
+  return {status:'ready',total:6,missionMask:95,current:sends.length,eligibleMask:95&~successMask,successMask};
+ },close(){}};
+ await new LoungeRunner({...s,createPage:async()=>page}).run(date,s.now());
+ assert.deepEqual(sends,[1,2,4,8,16,64]);assert.equal(s.store.day(date).lounge.missionTotal,6);assert.equal(s.store.day(date).lounge.status,'complete');
 });
 test('survey discovery uses the reviewed catalog identity and never invents a countdown or resets forty reads',t=>{
  const s=setup(t),options=new PcOptions(join(s.root,'options.json')),file=join(s.root,'surveys.json'),runner=new SurveyRunner({file,options,now:s.now,allowed:()=>true});

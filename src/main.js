@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {MedigateCountPages} from './medigate-counter.js';
 import {bindPowerEvents} from './power-events.js';
 import {guardSession} from './hidden-resources.js';
@@ -369,6 +370,11 @@ function showControl(){
   control.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   control.webContents.on('will-navigate',event=>event.preventDefault());
   control.webContents.on('will-attach-webview',event=>event.preventDefault());
+  control.webContents.on('did-start-loading',()=>{loungeApproval=null;});
+  control.on('hide',()=>{
+    loungeApproval=null;
+    if(!control.webContents.isDestroyed())control.webContents.send('pc:lounge-reset');
+  });
   control.on('close',event=>{if(!quitting){event.preventDefault();control.hide();}});
   const window=control;
   window.loadURL(controlUrl).catch(error=>{if(!quitting&&control===window&&!window.isDestroyed())operationError(error,'control');});
@@ -567,6 +573,8 @@ function registerIPC(channel,handler){
   });
 }
 const remoteChannels=new Set('update-check update-install update-page collect collect-site daily quick-run survey-open doctorville-application doctorville-applications-refresh credential-save credential-recover entry-preflight entry-preflight-upcoming registration-request open-site open-login finish-login'.split(' ').map(k=>'pc:'+k));
+let loungeApproval=null;
+function visibleControl(){return !!control&&!control.isDestroyed()&&control.isVisible()&&!control.isMinimized();}
 function ipc(){
   registerIPC('pc:accept-terms',revision=>{
    const pending=!terms.accepted;
@@ -645,7 +653,28 @@ function ipc(){
     if(typeof value!=='boolean')return {ok:false,reason:'invalid_setting'};
     if(value){catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();}state.setPaused(value);if(!value)automation?.resumed();updateTray();notify();return {ok:true,state:buildState()};
   });
-  registerIPC('pc:set-feature',(key,value)=>{automation.setFeature(key,value);if(!value&&key==='dailyClaim')catalogQueue.invalidateAutomatic();return {ok:true,state:buildState()};});
+  registerIPC('pc:lounge-notice',()=>{
+    if(!visibleControl())return {ok:false};
+    automation.store.loungeSettings.dismissNotice();notify();return {ok:true};
+  });
+  registerIPC('pc:lounge-prepare',()=>{
+    loungeApproval=null;
+    const settings=automation.store.loungeSettings.snapshot();
+    if(!visibleControl()||settings.enabled||settings.storageUnavailable)return {ok:false};
+    loungeApproval=randomUUID();return {ok:true,token:loungeApproval};
+  });
+  registerIPC('pc:lounge-cancel',()=>{loungeApproval=null;return {ok:true};});
+  registerIPC('pc:lounge-save',token=>{
+    const expected=loungeApproval;loungeApproval=null;
+    if(!expected||expected!==token||!visibleControl())return {ok:false};
+    try{automation.enableLounge();return {ok:true};}finally{notify();}
+  });
+  registerIPC('pc:set-feature',(key,value)=>{
+    if(key==='lounge'){
+      if(value!==false)return {ok:false,reason:'invalid_setting'};
+      loungeApproval=null;
+    }
+    automation.setFeature(key,value);if(!value&&key==='dailyClaim')catalogQueue.invalidateAutomatic();return {ok:true,state:buildState()};});
   registerIPC('pc:set-entry-sites',ids=>{automation.setEntrySites(ids);return {ok:true,state:buildState()};});
   registerIPC('pc:daily',readOnly=>{if(typeof readOnly!=='boolean')return {ok:false,reason:'invalid_setting'};return automation.requestDaily({readOnly});});
   registerIPC('pc:quick-run',()=>automation.quick());

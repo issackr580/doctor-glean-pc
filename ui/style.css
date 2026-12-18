@@ -145,3 +145,18 @@ main { max-width: 1040px; padding: 20px 26px 36px; }
   .app-brand h1 { font-size: 16px; }
   .app-nav [role=tab] { padding-inline: 5px; }
 }
+
+#lounge-settings, #lounge-warning, #lounge-notice { word-break: keep-all; overflow-wrap: anywhere; text-wrap: pretty; }
+#lounge-warning-heading:focus, #lounge-notice-heading:focus { outline: none; }
+#lounge-settings { border-block: 1px solid #dfebe6; padding: 14px 0; }
+#lounge-settings .section-heading { margin: 0 0 6px; gap: 10px; }
+#lounge-settings h3 { margin: 0; }
+#lounge-settings p { margin: 5px 0; color: #4d645b; font-size: 13px; }
+#lounge-settings #lounge-feedback, #lounge-notice-error { color: #86511c; font-weight: 600; }
+#lounge-status { font-size: 12px; font-weight: 600; border-radius: 6px; padding: 4px 9px; background: #eff3f2; }
+#lounge-status[data-state=active] { background: #dff3e9; color: #09624a; }
+#lounge-status[data-state=paused], #lounge-status[data-state=pending] { background: #fff1d9; color: #86511c; }
+#lounge-save:disabled { cursor: default; }
+#lounge-close { font-size: 22px; line-height: 1; }
+#lounge-notice ol, #lounge-warning ul { font-size: 14px; padding-left: 24px; margin: 8px 0; line-height: 1.7; }
+#lounge-notice .query-controls, #lounge-warning .query-controls { justify-content: flex-end; }

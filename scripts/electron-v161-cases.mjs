@@ -55,14 +55,14 @@ export async function v161Cases(check){
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;
  const network=new BrowserWindow({show:false,webPreferences:{...remotePreferences('keymedi'),partition:ratePartition}});
  hiddenResources(network.webContents,{allowed:traffic.allowed,response:d=>{if(new URL(d.url).origin===origin)traffic.response({...d,url:'https://www.keymedi.com'+new URL(d.url).pathname});}});
- const guarded=new AutomationPage('keymedi',controller.signal,{...remotePreferences('keymedi'),partition:ratePartition},{traffic,onDialog:()=>{prompts++;return {accept:true};}});
+ const guarded=new AutomationPage('keymedi',controller.signal,{...remotePreferences('keymedi'),partition:ratePartition},{purpose:'lounge',traffic,onDialog:()=>{prompts++;return {accept:true};}});
  try{
   await guarded.load('https://www.keymedi.com/drlounge');guarded.allowPopups();const wc=guarded.root.webContents;
   await network.loadURL(origin);await network.webContents.executeJavaScript("fetch('/rate-limit').then(r=>r.status,()=>0)");
   assert.ok(gate.status('keymedi')?.until>Date.now(),'Chromium headers reached main gate');
   await wc.executeJavaScript("window.open('/after');confirm('synthetic');true");
   await network.webContents.executeJavaScript("fetch('/after').then(()=>0,()=>0)");
-  await assert.rejects(guarded.call('keymedi-lounge.js',[{mode:'claim'}]));
+  await assert.rejects(guarded.call('keymedi-lounge.js',[{mode:'claim',mask:1}],{authorize:()=>true,expectedDocument:{url:guarded.url,version:guarded.version}}),{code:'site_wait'});
   check('v161 Chromium 429 blocks open-window popup, confirm and outgoing fetch',prompts===0&&extra===0&&guarded.windows.length===1);
  }finally{guarded.close();network.destroy();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));rmSync(root,{recursive:true,force:true});}
  const partition='lounge161-'+randomUUID(),ses=session.fromPartition(partition);let apiCalls=0;
@@ -70,16 +70,17 @@ export async function v161Cases(check){
   if(new URL(req.url).hostname==='api.keymedi.com'){apiCalls++;return new Response(JSON.stringify({code:0,data:{mission:{updated_at:apiCalls===1?'2026-11-08 23:59:59':'2026-11-09 00:01:05',period_at:'2026-11-09 00:01:04'}}}),{headers:{'access-control-allow-origin':'*','content-type':'application/json'}});}
   return new Response('<meta charset="utf-8"><a href="#" onclick="window.opens++;return false">미션 보기</a><script>window.opens=0;window.clock=Date.now();Date.now=()=>window.clock</script>',{headers:{'content-type':'text/html;charset=utf-8'}});
  });
- const p=new AutomationPage('keymedi',new AbortController().signal,{...remotePreferences('keymedi'),partition});
+ const p=new AutomationPage('keymedi',new AbortController().signal,{...remotePreferences('keymedi'),partition},{purpose:'lounge'});
  try{
   await p.load('https://www.keymedi.com/drlounge');const wc=p.root.webContents;
-  for(let i=0;i<20;i++){await p.call('keymedi-lounge.js',[{mode:'open'}]);await wc.executeJavaScript('window.clock+=100');}
+  const open=()=>p.call('keymedi-lounge.js',[{mode:'open'}],{authorize:()=>true,expectedDocument:{url:p.url,version:p.version}});
+  for(let i=0;i<20;i++){await open();await wc.executeJavaScript('window.clock+=100');}
   check('v161 first 2s of panel polls open once',await wc.executeJavaScript('window.opens')===1);
-  await wc.executeJavaScript('window.clock+=1001');for(let i=0;i<2;i++)await p.call('keymedi-lounge.js',[{mode:'open'}]);
+  await wc.executeJavaScript('window.clock+=1001');for(let i=0;i<2;i++)await open();
   check('v161 panel retries once after 3s without diagnostic HTTP',await wc.executeJavaScript('window.opens')===2&&apiCalls===0);
   const names=['개원·경영','마케팅','세무·법무','의료기기','금융','어벤져스 Pack','브랜드 스테이션'];
   await wc.executeJavaScript('document.body.insertAdjacentHTML("beforeend",'+JSON.stringify('<section><h3>미션 보기</h3><div><span>0 / 7</span></div>'+names.map(n=>'<dl><dt>'+n+' 체험하기</dt><dd><button>포인트 받기</button></dd></dl>').join('')+'</section>')+')');
-  await p.call('keymedi-lounge.js',[{mode:'open'}]);check('v161 visible panel has zero new open calls',await wc.executeJavaScript('window.opens')===2);
+  await open();check('v161 visible panel has zero new open calls',await wc.executeJavaScript('window.opens')===2);
   for(const expected of ['2026-11-08 23:59:59','2026-11-09 00:01:05']){
    await wc.executeJavaScript("fetch('https://api.keymedi.com/api/drlounge/getMainInfo',{method:'POST'}).then(r=>r.text()).then(()=>true)");
    let observed;

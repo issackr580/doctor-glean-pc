@@ -1,4 +1,4 @@
-const FEATURES=[['dailyClaim','출석·캡슐 자동 수령'],['quizAuto','닥터빌 당일 퀴즈 정답 확인 · 직접 제출'],['brand','키메디 브랜드관 · 하루 최대 2회'],['entry','오늘 강의 자동 입장'],['lounge','평일 00:01:04 닥터라운지 미션']];
+const FEATURES=[['dailyClaim','출석·캡슐 자동 수령'],['quizAuto','닥터빌 당일 퀴즈 정답 확인 · 직접 제출'],['brand','키메디 브랜드관 · 하루 최대 2회'],['entry','오늘 강의 자동 입장']];
 import {dailyEvidenceLabel,entrySummary,entrySessionSummary,entryFailureLabel,entryEvidenceLabel,preflightLabel,entryRunVersion,canRegisterEntry,canPreflightEntry,registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
 import {automaticEntrySite} from '../src/entry-support.js';
 const LABELS={complete:'완료',success:'완료',pending:'직접 참여 가능',none:'오늘 참여 기회 없음',offday:'진행 없는 날',scheduled:'시작 전',login:'로그인 필요',ended:'배너 없음 · 오늘 종료',running:'확인 중',reserved:'예약됨',attempting:'버튼 실행 · 결과 확인 중',clicked:'입장 버튼 실행',manual_clicked:'직접 입장 기록',expired:'기한 종료',cancelled:'취소됨',blocked:'사이트에서 직접 확인 필요',ambiguous:'대상 강의 확인 필요',not_registered:'미신청',lecture_ended:'강의 종료',not_open:'입장 버튼 아직 없음',button_missing:'입장 버튼 확인 필요',target_missing:'대상 강의 확인 필요',busy:'다른 창 사용 중',network:'연결 확인 필요',wrong:'오답 안내 · 자동 재제출 안 함',missed:'실행 기한 지남',stopped:'확인 종료',unknown:'결과 확인 필요'};
@@ -9,7 +9,7 @@ function el(tag,text,className){const node=document.createElement(tag);if(text!=
 function button(label,action){const b=el('button',label);b.type='button';b.onclick=action;return b;}
 export function renderAutomation(state,api,perform){
  const a=state.automation;if(!a)return;
- const features=document.getElementById('features');
+ const features=document.getElementById('standard-features');
  features.replaceChildren(...FEATURES.map(([key,label])=>{
   const row=el('label',undefined,'feature');const check=document.createElement('input');check.type='checkbox';check.checked=a.features[key];check.onchange=()=>perform(()=>api.setFeature(key,check.checked),'자동 실행 기능 설정을 저장했어요.');row.append(check,document.createTextNode(label));return row;
  }));
@@ -54,10 +54,26 @@ export function renderAutomation(state,api,perform){
  batch.disabled=!api.preflightUpcoming||!!a.active||state.collection.running||!!state.credentials?.active||!a.entries.some(job=>job.status==='reserved'&&job.start>Date.now());
  const progress=a.preflight,progressInfo=el('p',progress?`예약 사전 검사 ${progress.running?'진행 중':'종료'} · 처리 ${progress.completed}/${progress.total}건 · 건너뜀 ${progress.skipped}건`+(progress.ready!==undefined?` · 버튼 확인 ${progress.ready} · 시작 전 대기 ${progress.waiting} · 로그인 필요 ${progress.login} · 확인 필요 ${progress.unresolved}`:'')+(progress.reason==='cancelled'||progress.reason==='entry_priority'?' · 중단됨, 남은 예약은 다시 검사해 주세요.':'')+' · 로그인·입장 제출 없음':'예정 예약을 최대 40건·2분 동안 읽기만 확인해요. 정시 작업이 우선해요.','muted');
  document.getElementById('entry-results').replaceChildren(overview,sessionInfo,batch,progressInfo,...entries);
- const lounge=a.today.lounge;
- const loungeReason={mission_unavailable:'미션 영역을 찾지 못했어요',mission_loading:'미션 표시가 준비되지 않았어요',progress_unavailable:'완료 수를 확인하지 못했어요',mission_changed:'사이트 미션 구성 확인 필요',stale_document:'개시 후 새 화면 미확인',no_target:'실행 가능한 미션 미확인',site_wait:'사이트가 요청한 대기 적용'}[lounge?.reason];
- const loungeProgress=lounge?.providerComplete===undefined?'사이트 미션 수 미확인':'사이트 미션 '+lounge.providerComplete+'/'+lounge.missionTotal;
- const loungeClicks=(lounge?.sentMask??0).toString(2).replace(/0/g,'').length;
- const loungeAction=loungeClicks?'PC 버튼 실행 요청 '+loungeClicks+'개':lounge?.attemptMask===0?'PC 버튼 실행 없음':'PC 버튼 실행 결과 미확인';
- document.getElementById('lounge-result').textContent=lounge?['오늘 닥터라운지',lounge.status==='complete'?'':LABELS[lounge.status]??'결과 확인 필요',loungeReason,loungeAction,loungeProgress,lounge.status==='complete'?'포인트 적립 미확인':''].filter(Boolean).join(' · '):a.features.lounge?'다음 준비 '+new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric'}).format(a.nextLounge):'닥터라운지 자동 실행 꺼짐';
+ const lounge=a.today.lounge,result=document.getElementById('lounge-result');
+ if(!lounge){
+  const settings=a.loungeSettings;
+  const next=settings?.scheduled&&a.nextLounge>0?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric',second:'numeric'}).format(a.nextLounge):'';
+  result.textContent='닥터라운지 · '+(!settings||settings.storageUnavailable?'설정 확인 필요':!settings.enabled?'사용 안 함':settings.paused?'일시 중지':next?'다음 준비 '+next:'사용 중');
+  return;
+ }
+ const reason={
+  mission_unavailable:'미션 영역을 찾지 못했어요',mission_loading:'미션 표시가 준비되지 않았어요',progress_unavailable:'완료 수를 확인하지 못했어요',
+  mission_changed:'사이트 미션 구성이 달라 중단했어요',stale_document:'개시 후 새 화면 미확인',no_target:'수령 가능한 미션 미확인',
+  site_wait:'사이트가 요청한 대기 적용',forbidden:'사이트에서 접근을 제한했어요',network_error:'네트워크 연결 확인 필요',
+  challenge:'추가 인증이 필요해 중단했어요. 키메디에서 직접 확인해 주세요',manual_confirmation:'사이트 확인창이 떠서 중단했어요. 키메디에서 직접 확인해 주세요',
+  progress_conflict:'미션별 상태와 합계가 달라 중단했어요',invalid_response:'사이트 응답을 확인하지 못했어요',storage_error:'저장 상태 확인 필요',
+  duplicate_prevented:'이미 시도한 미션 제외',provider_result_unconfirmed:'포인트 지급 결과 미확인',cancelled:'작업 중지',
+  login_required:'키메디 로그인 확인 필요',manual_view_open:'직접 사용 중인 창이 있어 중단했어요',
+ }[lounge.reason];
+ const count=mask=>mask.toString(2).replace(/0/g,'').length;
+ const clicks=lounge.sentMask?'PC 클릭 '+count(lounge.sentMask)+'개':lounge.attemptMask===0?'PC 클릭 없음':'PC 클릭 결과 미확인';
+ const loungeProgress=lounge.providerComplete===undefined?'':'사이트 미션 '+lounge.providerComplete+'/'+lounge.missionTotal;
+ // Older receipts can infer successMask from the provider total alone.
+ const receipts=lounge.eligibleMask!==undefined&&lounge.successMask?'사이트 수령 확인 '+count(lounge.successMask)+'개 (기존 수령 포함)':'포인트 적립 미확인';
+ result.textContent=['오늘 닥터라운지',reason||(lounge.status==='complete'?'':LABELS[lounge.status]??'결과 확인 필요'),clicks,loungeProgress,receipts].filter(Boolean).join(' · ');
 }

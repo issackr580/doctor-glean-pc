@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync,writeFileSync,readFileSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
+import {exerciseLounge} from './electron-lounge-cases.mjs';
 import {AutomationPage} from '../src/automation-page.js';
 import {DailyRunner} from '../src/daily-runner.js';
 import {DoctorvilleQuizRunner} from '../src/doctorville-quiz-runner.js';
@@ -23,7 +24,6 @@ let attendance=0,quiz=0,quizReads=0,quizSelections=0,mode='normal',sentAfterRese
 const ledger=new LocalState(join(root,'state.json')),store=new WorkflowStore(join(root,'workflows.json'));
 const fixture=body=>'<!doctype html><html><head><meta charset="utf-8"></head><body>'+body+'</body></html>';
 const quizBody='<input id="quizId" type="hidden" value="3644"><div id="quizLayerPop">'+Array.from({length:3},(_,q)=>'<p>합성 문항 '+(q+1)+'</p>'+Array.from({length:3},(_,o)=>`<input type="radio" name="answer${q+1}" id="answer${q+1}-${o+1}" value="${o+1}"><label for="answer${q+1}-${o+1}">보기 ${o+1}</label>`).join('')).join('')+'<button class="btn_answer">정답 도전</button></div><div id="modalType2" hidden></div><script>document.addEventListener("click",e=>{if(e.target.type==="radio")console.log("SYNTHETIC_CHOICE")});document.querySelector(".btn_answer").onclick=async()=>{await fetch("/synthetic-quiz-submit",{method:"POST"});setTimeout(()=>{let m=document.querySelector("#modalType2");m.hidden=false;m.textContent="정답입니다. 500 포인트 적립";},700);};</script>';
-const names=['개원·경영','마케팅','세무·법무','의료기기','금융','어벤져스 Pack','브랜드 스테이션'];
 async function run(){
  await app.whenReady();
  for(const site of ['doctorville','keymedi']){
@@ -47,7 +47,6 @@ async function run(){
    if(url.pathname==='/product/productView')body=quizBody;
    if(url.pathname==='/seminar/synthetic')body=`<main><article><h2>합성 입장 강의</h2><p class="date">${date} 13:00</p><button>입장하기</button></article></main>`;
    if(url.pathname==='/brandhall')body='<main><h1>브랜드관</h1><p>브랜드 콘텐츠 목록</p></main>';
-   if(url.pathname==='/drlounge')body='<main><a>미션 보기</a><section><h3>미션 보기</h3><div id="progress">0 / 7</div>'+names.map(name=>`<dl><dt>${name} 체험하기</dt><dd><button>포인트 받기</button></dd></dl>`).join('')+'</section></main><script>let n=0;for(const b of document.querySelectorAll("button"))b.onclick=()=>{b.disabled=true;b.textContent="성공";document.querySelector("#progress").textContent=++n+" / 7";};</script>';
    return new Response(fixture(body+'<a href="/logout">로그아웃</a>'),{headers});
   });
  }
@@ -109,16 +108,7 @@ async function run(){
  await cardPage.current.webContents.executeJavaScript('document.querySelector("article").insertAdjacentHTML("afterend",'+JSON.stringify('<article><a href="/product/productView?pId=456"><h3 class="name">합성 제품</h3></a></article>')+')');
  check('two distinct products with the same name remain unsubmitted',(await cardPage.call('doctorville-quiz-page.js',[cardRequest])).status==='stopped');cardPage.close();
  check('diagnostics never contain fixture product, account, answers or raw URLs',!/https:|합성|questionList|answerNum|quizId|answers/.test(JSON.stringify(store.diagnostics())));
- // Test the immutable lounge helper in a real document. The scheduler's durable
- // batch/clock boundaries are tested independently by automation.test.js.
- const signal=new AbortController(),lounge=await createPage('keymedi',signal.signal);await lounge.load('https://www.keymedi.com/drlounge');
- const outside=await lounge.root.webContents.executeJavaScript('({require:typeof require,bridge:typeof doctorGlean,process:typeof process,visibility:document.visibilityState})');
- check('hidden worker is script-visible while Node and control bridge remain absent',outside.require==='undefined'&&outside.bridge==='undefined'&&outside.process==='undefined'&&outside.visibility==='visible');
- const before=await lounge.call('keymedi-lounge.js',[{mode:'inspect'}]);check('immutable lounge identifies exactly seven eligible categories',before.status==='ready'&&before.eligibleMask===127);
- const dispatch=await lounge.call('keymedi-lounge.js',[{mode:'claim',mask:127,lease:'synthetic-native-run',opensAt:Date.now()-1000,closesAt:Date.now()+10000}]);
- check('seven original reward handlers run in one document',dispatch.sentMask===127&&(await lounge.call('keymedi-lounge.js',[{mode:'inspect'}])).current===7);
- check('same lounge document cannot submit those categories again',(await lounge.call('keymedi-lounge.js',[{mode:'claim',mask:127,lease:'synthetic-native-run',opensAt:Date.now()-1000,closesAt:Date.now()+10000}])).sentMask===0);
- await assert.rejects(lounge.load('https://outside.example.invalid/'));check('automation worker rejects an unrelated origin',true);lounge.close();
+ await exerciseLounge(check,root,date);
  const manual=new BrowserWindow({show:true,webPreferences:remotePreferences('doctorville')});await manual.loadURL('https://www.doctorville.co.kr/seminar/synthetic');
  const observed=[],job={key:'a'.repeat(64),site:'doctorville',date,time:'13:00',title:'합성 입장 강의',status:'reserved',due:1,deadline:8e15};
  const stop=watchManualEntry(manual,'doctorville',{jobs:()=>[job],onClick:key=>observed.push(key),interval:50});await sleep(150);
