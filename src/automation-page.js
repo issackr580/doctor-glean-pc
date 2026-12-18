@@ -78,8 +78,9 @@ export class AutomationPage{
     if(this.closed||this.signal.aborted||this.dialogResult)return;
     if(method==='Network.requestWillBeSent'){
      if(['Document','XHR','Fetch','Preflight'].includes(p.type)&&siteURL(p.request.url))pending.add(p.requestId);
-    }else if(method==='Network.responseReceived'&&siteURL(p.response.url)){
-     const status=p.response.status;
+    }else if(method==='Network.responseReceived'&&siteURL(p.response.url)||
+             method==='Network.responseReceivedExtraInfo'&&pending.has(p.requestId)){
+     const status=p.response?.status??p.statusCode;
      if(status===429||status===403)stop(status===429?'site_wait':'forbidden');
      else if(pending.has(p.requestId)&&status>=500)stop('network_error');
     }else if(method==='Network.loadingFailed'&&pending.delete(p.requestId))stop('network_error');
@@ -302,7 +303,11 @@ export class AutomationPage{
   if(!authorize())throw failure('scope_changed');
   try{encoded=await bounded(entry||quizRead?contents.executeJavaScriptInIsolatedWorld(quizRead?1004:1003,[{code:script}]):contents.executeJavaScript(script,false),this.signal,10000);}
   catch(error){if(navigation&&!this.closed&&!this.signal.aborted&&this.version!==version)return {status:'unknown',reason:'navigation_unconfirmed',navigationObserved:true};throw error;}
-  this.#alive();
+  // A 429 may close the shared traffic gate while the original handler is
+  // running. Preserve its returned click bit, then terminate via dialogResult.
+  if(lounge&&args[0].mode==='claim'&&!this.signal.aborted&&!this.closed&&this.traffic&&!this.traffic.allowed())
+   this.dialogResult??={status:'blocked',reason:'site_wait'};
+  else this.#alive();
   if(!navigation&&(this.version!==version||this.url!==url)){if(reading)return {status:'loading',submitted:false,documentChanged:true};throw failure('page_changed');}
   if(typeof encoded!=='string'||encoded.length>500000)throw failure('invalid_response');
   let value;try{value=JSON.parse(encoded);}catch{throw failure('invalid_response');}

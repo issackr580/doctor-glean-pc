@@ -62,7 +62,7 @@ export async function v161Cases(check){
   assert.ok(gate.status('keymedi')?.until>Date.now(),'Chromium headers reached main gate');
   await wc.executeJavaScript("window.open('/after');confirm('synthetic');true");
   await network.webContents.executeJavaScript("fetch('/after').then(()=>0,()=>0)");
-  await assert.rejects(guarded.call('keymedi-lounge.js',[{mode:'inspect'}]),{code:'site_wait'});
+  await assert.rejects(guarded.call('keymedi-lounge.js',[{mode:'claim',mask:1}],{authorize:()=>true,expectedDocument:{url:guarded.url,version:guarded.version}}),{code:'site_wait'});
   check('v161 Chromium 429 blocks open-window popup, confirm and outgoing fetch',prompts===0&&extra===0&&guarded.windows.length===1);
  }finally{guarded.close();network.destroy();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));rmSync(root,{recursive:true,force:true});}
  const partition='lounge161-'+randomUUID(),ses=session.fromPartition(partition);let apiCalls=0;

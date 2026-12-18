@@ -14,9 +14,11 @@ export async function exerciseLounge(check,root,date){
  const partition='pc-lounge-synthetic',address='https://www.keymedi.com/drlounge';
  const opensAt=kstInstant(date,'00:01:04'),closesAt=opensAt+20000;
  let size=7,loads=0,posts=0;
+ const delayed=Promise.withResolvers();
  await session.fromPartition(partition).protocol.handle('https',request=>{
   if(request.method==='POST'){
    posts++;
+   if(new URL(request.url).pathname==='/delayed')return delayed.promise;
    const code=Number(new URL(request.url).pathname.slice(1));
    return code===0?Response.error():new Response('{}',{status:code});
   }
@@ -84,7 +86,7 @@ export async function exerciseLounge(check,root,date){
   await assert.rejects(claim(1,{},()=>false),{code:'scope_changed'});
   for(const input of [{mask:127},{missionMask:95},{date:'1999-01-01'},{requireFreshDocument:false},{opensAt:opensAt+10},{closesAt:opensAt+1}])assert.equal((await claim(1,input)).sentMask,0);
   check('a batch, revoked consent, mismatched layout, expired or stale document cannot click',await js('clicks.length===0'));
-  await js(`bs[0].onclick=()=>{clicks.push(0);bs[1].setAttribute('aria-disabled','true')};
+  await js(`bs[0].onclick=()=>{clicks.push(0);bs[1].setAttribute('aria-disabled','true');window.pending=fetch('/delayed',{method:'POST'}).then(()=>window.paid=true)};
    bs[2].disabled=true;bs[3].textContent='체험하기';bs[4].parentElement.insertAdjacentHTML('afterbegin','<div>미달성</div>');
    bs[5].parentElement.inert=true;true`);
   assert.equal((await inspect()).eligibleMask,67);
@@ -93,7 +95,8 @@ export async function exerciseLounge(check,root,date){
   check('pending claim is consumed, disabled, changed, unachieved and experience controls are skipped',await js('clicks.join() === "0"'));
   assert.equal((await claim(64)).sentMask,64);
   const result=await inspect();
-  check('next eligible claim may complete before prior payment and proves only its own success',result.current===2&&result.successMask===64&&await js('clicks.join()==="0,6"'));
+  check('next eligible claim may complete before prior payment and proves only its own success',result.current===2&&result.successMask===64&&await js('!window.paid&&clicks.join()==="0,6"'));
+  delayed.resolve(new Response('{}'));await js('window.pending');
   await js('document.querySelector("#progress").textContent="7 / 7"');
   const aggregate=await inspect();
   check('aggregate count alone never confirms an individual reward or permits another click',aggregate.successMask===64&&aggregate.eligibleMask===0);
