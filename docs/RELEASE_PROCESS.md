@@ -209,3 +209,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.62 게시 확인
 
 [최종 빌드와 검증 기록](releases/0.1.0-preview.62.md)에 두 에디션의 확인 결과를 정리했다. 약관 동의와 네트워크 제한을 독립적으로 검사하고, 약관이 개정될 때마다 기존 활성 설정과 이력을 불러온 재시작 검사를 포함한다.
+
+## preview.63 게시 확인
+
+[검증 기록](releases/0.1.0-preview.63.md)에 실행 소스, 첨부 파일과 호환 범위를 기록했다. ZIP 파일 시각과 권한을 고정하고 로컬과 GitHub Actions의 전체 ZIP 2개, 패치 2개와 소스 ZIP의 SHA-256이 모두 일치해야 첨부하도록 확인했다. 공개 배포용은 PC 업데이트 정책이 요구하는 preview 채널에 게시했다. 개발자용은 지정 협업자 전용 Draft로 유지한다. 업데이트 피드에는 PC 전용 기존 키로 서명했다.
