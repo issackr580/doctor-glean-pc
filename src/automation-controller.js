@@ -1,3 +1,4 @@
+import {loungeReport} from './lounge-settings.js';
 import {automaticEntrySite} from './entry-support.js';
 import {dailyTicket} from './task-ticket.js';
 import {PcOptions} from './pc-options.js';
@@ -28,9 +29,15 @@ export class AutomationController{
  allowed(){return !this.closed&&this.executionAllowed()&&!this.ledger.snapshot().paused&&!this.store.failed&&!this.options.failed;}
  get busy(){return !!this.active||this.daily.busy||this.entry.busy||this.lounge.busy;}
  rearm(){this.loungeAt=nextLoungePreparation(this.now());}
- snapshot(){return {features:this.store.features(),entrySites:this.store.entrySites(),automaticEntrySites:this.store.entrySites().filter(automaticEntrySite),today:this.store.day(),entries:this.store.entries(),surveys:this.survey.snapshot(),surveySettings:this.survey.settings(),surveyStorageUnavailable:!!this.survey.failed,daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:[...this.pendingDaily],nextLounge:this.store.features().lounge?this.loungeAt:0,storageUnavailable:this.store.failed||this.options.failed};}
- diagnostics(){return {...this.store.diagnostics(),storageUnavailable:this.store.failed||this.options.failed,surveys:this.survey.snapshot({diagnostics:true}),quizFuses:this.quiz.fuses.summary(),daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:[...this.pendingDaily],nextLounge:this.loungeAt};}
- setFeature(key,value){this.store.setFeature(key,value);if(!value){if(key==='entry')this.entry.cancel();if(key==='lounge')this.lounge.cancel();if(['dailyClaim','quizAuto','brand'].includes(key))this.daily.cancel();}this.rearm();if(key==='entry'&&value)this.entry.reserveCatalog(kstDate(this.now()),this.catalog(kstDate(this.now())));this.onChange();this.tick();}
+ loungeState(){
+  const settings=this.store.loungeSettings.snapshot(),paused=!!this.sleeping||!this.allowed();
+  const scheduled=settings.enabled&&!paused&&this.loungeAt>0;
+  return {loungeSettings:{...settings,paused,scheduled},nextLounge:scheduled?this.loungeAt:0};
+ }
+ enableLounge(){this.store.saveLoungeConsent(true);this.rearm();this.onChange();this.tick();}
+ snapshot(){return {features:this.store.features(),entrySites:this.store.entrySites(),automaticEntrySites:this.store.entrySites().filter(automaticEntrySite),today:this.store.day(),entries:this.store.entries(),surveys:this.survey.snapshot(),surveySettings:this.survey.settings(),surveyStorageUnavailable:!!this.survey.failed,daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:[...this.pendingDaily],...this.loungeState(),storageUnavailable:this.store.failed||this.options.failed};}
+ diagnostics(){return {...this.store.diagnostics(),storageUnavailable:this.store.failed||this.options.failed,surveys:this.survey.snapshot({diagnostics:true}),quizFuses:this.quiz.fuses.summary(),daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:[...this.pendingDaily],...this.loungeState(),lounge:{...loungeReport(this.store.day().lounge),evidenceUnavailable:!!this.store.loungeEvidence.unavailable}};}
+ setFeature(key,value){if(key==='lounge'&&value===false)this.lounge.cancel();this.store.setFeature(key,value);if(!value){if(key==='entry')this.entry.cancel();if(['dailyClaim','quizAuto','brand'].includes(key))this.daily.cancel();}this.rearm();if(key==='entry'&&value)this.entry.reserveCatalog(kstDate(this.now()),this.catalog(kstDate(this.now())));this.onChange();this.tick();}
  setEntrySites(ids){this.store.setEntrySites(ids);this.onChange();this.tick();}
  setSurveySettings(settings){this.survey.setSettings(settings);}
  async preflightEntry(key){

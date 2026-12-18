@@ -64,10 +64,28 @@
       <div class="section-heading panel-heading"><h2 class="panel-title">자동 실행</h2>
         <div class="query-controls"><button id="resume" class="primary" type="button">자동 실행 허용</button><button id="stop" type="button">전체 중지</button></div>
       </div>
-      <details class="control"><summary>자동 실행 설정</summary>
+      <details class="control" id="automation-settings"><summary>자동 실행 설정</summary>
         <p id="automation-state">자동 실행을 중지한 상태예요.</p>
         <p class="muted">기능을 선택하고 자동 실행을 허용해 주세요. PC가 켜져 있고 이 프로그램이 실행 중이어야 해요. 절전·종료로 기한을 놓친 작업은 몰아서 실행하지 않아요.</p>
-        <div id="features" class="features"></div>
+        <div id="features">
+          <div id="standard-features" class="features"></div>
+          <section id="lounge-settings" aria-labelledby="lounge-title">
+            <div class="section-heading">
+              <h3 id="lounge-title">키메디 자정 포인트</h3>
+              <span id="lounge-status" role="status">설정 필요</span>
+            </div>
+            <div class="section-heading">
+              <label class="feature"><input type="checkbox" id="lounge-enabled" disabled>평일 자정 포인트 자동 실행</label>
+              <button id="lounge-save" type="button" class="primary" disabled>저장</button>
+            </div>
+            <p id="lounge-feedback" role="status"></p>
+            <p id="lounge-reset-info">이번 업데이트 후에는 기존에 사용하셨더라도 다시 체크하고 위험 안내를 확인한 뒤 저장해야 실행됩니다.</p>
+            <p>한국 시간 기준 평일 자정에 키메디 닥터라운지 미션을 확인하고, 수령 가능한 미션의 포인트 받기 버튼을 하나씩 순서대로 처리합니다.</p>
+            <p><strong>00:00:04 준비 · 00:01:04 수령 시도</strong></p>
+            <p>모바일판과 PC판에서 같은 계정으로 중복 실행될 수 있으니 한 기기에서만 켜 주세요.</p>
+            <p>선착순 포인트 수령은 보장되지 않으며, PC 상태, 인터넷 연결, 사이트 상황 등에 따라 일부 미션이 실패할 수 있습니다. 사이트 이용약관 및 운영정책을 확인한 후 사용하시기 바랍니다.</p>
+          </section>
+        </div>
         <h3>자동 입장 사이트</h3><div id="entry-sites" class="features"></div><p class="muted">조회 후 오늘 예약을 갱신해요. 클릭·강의창 이동·재생 확인은 각각 기록해요. 한미는 시작·25분에 입장하고, 25분 회차의 명확한 실패 때만 35분에 한 번 더 확인해요. 후다닥·디톡스·닥플은 직접 열기와 조회를 이용할 수 있어요.</p>
       </details>
       <section class="schedule"><h2>오늘 자동 입장 예약·실행</h2><div id="entry-results"></div><p id="lounge-result" class="muted"></p></section>
@@ -105,9 +123,47 @@
       </details>
       <div class="control"><label>앱 데이터 사용 <select id="data-mode"><option value="always">항상 허용</option><option value="wifi">Wi-Fi에서만 허용</option><option value="off">모두 끄기</option></select></label><p id="data-mode-status" role="status"></p></div>
       <details class="control"><summary>로컬 사용량 진단</summary><p id="usage-status"></p><div id="survey-usage"></div><button id="usage-toggle" type="button">7일간 기록</button> <button id="usage-delete" type="button">기록 삭제</button></details>
-      <footer><span id="version"></span><button id="terms-open" type="button">이용약관</button><button id="report" class="text-button" type="button">오류보고 저장</button><button id="update-check" type="button">PC 업데이트 확인</button><button id="update-install" type="button" hidden>다운로드·업데이트</button><button id="update-zip" type="button" hidden>받아 둔 패치 ZIP 설치</button><button id="update-page" type="button" hidden>공식 배포 페이지 열기</button><p id="update-result" role="status"></p><button id="quit" type="button">프로그램 종료</button><p>X는 트레이에 숨기기예요. 업데이트는 버튼을 누를 때만 진행해요.</p></footer>
+      <footer><span id="version"></span><button id="terms-open" type="button">이용약관</button><button id="report" class="text-button" type="button">오류보고 저장</button><button id="lounge-notice-open" type="button">업데이트 내역</button><button id="update-check" type="button">PC 업데이트 확인</button><button id="update-install" type="button" hidden>다운로드·업데이트</button><button id="update-zip" type="button" hidden>받아 둔 패치 ZIP 설치</button><button id="update-page" type="button" hidden>공식 배포 페이지 열기</button><p id="update-result" role="status"></p><button id="quit" type="button">프로그램 종료</button><p>X는 트레이에 숨기기예요. 업데이트는 버튼을 누를 때만 진행해요.</p></footer>
     </section>
   </main>
+  <dialog id="lounge-warning" aria-labelledby="lounge-warning-heading">
+    <div class="section-heading">
+      <h2 id="lounge-warning-heading" tabindex="-1" autofocus>키메디 자정 포인트 사용 전 주의사항</h2>
+      <button id="lounge-close" type="button" aria-label="닫기" class="text-button">×</button>
+    </div>
+    <p>이 기능을 켜면 평일 자정에 프로그램이 키메디 포인트 수령을 자동으로 시도합니다.</p>
+    <p>사이트 이용약관 또는 운영정책에 따라 다음과 같은 불이익이 발생할 수 있습니다.</p>
+    <ul>
+      <li>계정 이용 제한 또는 정지</li>
+      <li>포인트 지급 취소 및 회수</li>
+      <li>이벤트 참여 제한</li>
+      <li>기타 사이트 운영정책에 따른 불이익</li>
+    </ul>
+    <p>본 기능의 사용 여부는 사용자가 직접 결정하며, 이용에 따른 책임은 사용자에게 있습니다.</p>
+    <p>키메디에서 허용하는 범위 내에서만 사용하시기 바랍니다.</p>
+    <p>계속하려면 ‘위험을 이해했습니다’를 누른 뒤 설정 화면에서 ‘저장’을 눌러 주세요.</p>
+    <div class="query-controls">
+      <button id="lounge-cancel" type="button">취소</button>
+      <button id="lounge-accept" type="button" class="primary">위험을 이해했습니다</button>
+    </div>
+  </dialog>
+  <dialog id="lounge-notice" aria-labelledby="lounge-notice-heading">
+    <h2 id="lounge-notice-heading" tabindex="-1" autofocus>업데이트 후 꼭 확인해 주세요</h2>
+    <p><strong>키메디 자정 포인트 사용 설정 변경</strong></p>
+    <p>이번 업데이트부터 키메디 자정 포인트 자동 실행 기능이 기본적으로 꺼집니다.</p>
+    <p>기존에 사용하셨던 분도 반드시 다시 설정해야 작동합니다.</p>
+    <h3>설정 방법</h3>
+    <ol>
+      <li>키메디 자정 포인트 설정 메뉴 열기<br><strong>자동 실행 → 자동 실행 설정 → 키메디 자정 포인트</strong></li>
+      <li>‘평일 자정 포인트 자동 실행’ 체크</li>
+      <li>사용 위험 안내 확인 및 동의</li>
+      <li>설정 저장</li>
+    </ol>
+    <p>기존 실행 시작 시각은 그대로 유지되며, 미션별 포인트 수령 시도를 하나씩 순서대로 처리하도록 변경했습니다.</p>
+    <p>이미 저장된 로그인 정보와 기타 설정은 유지됩니다.</p>
+    <p id="lounge-notice-error" role="alert"></p>
+    <div class="query-controls"><button id="lounge-notice-ok" type="button" class="primary">확인</button></div>
+  </dialog>
   <dialog id="terms" aria-labelledby="terms-heading">
     <h2 id="terms-heading" tabindex="-1" autofocus>이용약관 및 위험 안내</h2>
     <p>본 프로그램은 각 사이트의 공식 서비스가 아니며, 일부 기능은 해당 사이트의 이용약관에 따라 제한되거나 금지될 수 있습니다.</p>

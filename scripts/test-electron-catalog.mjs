@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {kstDate,kstInstant} from '../src/schedule.js';
 import {resolveEdition} from '../src/edition.js';
 import {weekendCases} from './electron-weekend-cases.mjs';
+import {loungeSettingsCases} from './electron-lounge-settings-cases.mjs';
 import {WorkflowStore,cleanReceipt} from '../src/workflow-store.js';
 import {CatalogStore} from '../src/catalog-store.js';
 import {SurveyRunner} from '../src/survey-runner.js';
@@ -31,6 +32,8 @@ const later=kstDate(kstInstant(today,'12:00')+14*86_400_000);
 const yesterday=kstDate(kstInstant(today,'00:00')-1);
 // Keep synthetic enrollment open regardless of the developer's daytime clock.
 const syntheticClock='23:50';
+const loungeMarker=join(dataDirectory,'lounge-settings-v1.json');
+assert.ok(!existsSync(loungeMarker),'catalog needs a fresh synthetic edition profile');
 const seededStore=new WorkflowStore(join(dataDirectory,'workflows-v1.json')),seededEvent={site:'doctorville',date:today,time:syntheticClock,title:'합성 닥터빌 강의 1'},seededKey=seededStore.entryKey(seededEvent),seededStart=kstInstant(today,syntheticClock);
 seededStore.putEntry({key:seededKey,...seededEvent,start:seededStart,due:seededStart-3000000,deadline:seededStart+600000,nextAt:seededStart-3000000,status:'reserved',slot:0,retries:0,attempts:[],entryAttempted:false,scheduleChanges:[{oldTime:'23:40',time:syntheticClock,oldStart:seededStart-600000,start:seededStart,oldDue:seededStart-3600000,due:seededStart-3000000,oldDeadline:seededStart,deadline:seededStart+600000,checkedAt:Date.now()-300000}]});
 const historicalEvent={site:'hmp',date:today,time:'00:00',title:'합성 이전 실행 강의'},historicalAt=Date.now()-120000;
@@ -41,6 +44,11 @@ const previousReceipt=cleanReceipt({status:'clicked',reason:'clicked',attempted:
 seededStore.putEntry({...previousLecture,key:seededStore.entryKey(previousLecture),start:previousStart,due:previousStart,deadline:previousStart+60_000,nextAt:0,status:'clicked',slot:0,retries:0,entryAttempted:true,doctorvilleArrival:'waiting_room',receipt:previousReceipt,attempts:[previousReceipt]});
 seededStore.record(today,'quizAuto',{status:'pending',reason:'api_read_only_ready',submitted:false,answers:[2,1,3]});
 seededStore.record(yesterday,'doctorville:attendance',{status:'complete',reason:'confirmed'},previousStart);
+// Restore the on-disk shape of a preview.62 user without changing the other seeded receipts.
+const legacyWorkflow=JSON.parse(readFileSync(seededStore.file,'utf8'));
+legacyWorkflow.features.lounge=true;
+writeFileSync(seededStore.file,JSON.stringify(legacyWorkflow));
+rmSync(loungeMarker,{force:true});
 const previousResult={status:'ok',coverage:true,events:[previousLecture]};
 new CatalogStore(join(dataDirectory,'catalog-v1.json')).record('doctorville',yesterday,previousResult,previousStart);
 const seededSurvey=new SurveyRunner({file:join(dataDirectory,'surveys-v1.json'),options:new PcOptions(join(dataDirectory,'pc-options-v1.json')),allowed:()=>true,now:()=>previousStart});
@@ -92,6 +100,12 @@ try{
  const state=()=>evaluate('window.doctorGlean.state()');
  await until(()=>evaluate("document.querySelector('#terms').open"));
  const locked=await state();
+ check('terms take priority over the upgrade notice and block lounge settings IPC',
+   !locked.automation.features.lounge&&!locked.automation.loungeSettings.scheduled&&
+   await evaluate("!document.querySelector('#lounge-notice').open&&!document.querySelector('#lounge-warning').open")&&
+   (await evaluate('window.doctorGlean.prepareLounge()')).reason==='terms_required'&&
+   (await evaluate("window.doctorGlean.saveLounge('invalid')")).reason==='terms_required'&&
+   (await evaluate('window.doctorGlean.dismissLoungeNotice()')).reason==='terms_required');
  check('new terms explain account and point risk and require explicit consent',
    !locked.terms.accepted&&await evaluate("['공식 서비스','포인트 회수','자동화 허가'].every(t=>document.querySelector('#terms').textContent.includes(t))"));
  check('unaccepted terms block one-click, direct query, enabling automation and stale consent',
@@ -137,6 +151,7 @@ try{
  check('agenda is the only panel visible when the app opens',await evaluate(`!document.querySelector('#panel-agenda').hidden &&
   ['automation','sites','settings'].every(name=>document.getElementById('panel-'+name).hidden) &&
   document.querySelector('#schedule-title').textContent==='오늘 강의'`));
+ await loungeSettingsCases({control,evaluate,state,check,until,requests});
  await evaluate(`document.getElementById('tab-agenda').focus();
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
  check('keyboard navigation opens automation and retains tab focus',await evaluate(`document.activeElement.id==='tab-automation' &&

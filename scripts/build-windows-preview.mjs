@@ -1,3 +1,4 @@
+import {reproducibleZip} from './reproducible-zip.mjs';
 import {downloadArtifact} from '@electron/get';
 import {extract} from '@electron-internal/extract-zip';
 import {readFileSync,mkdirSync,cpSync,rmSync,renameSync,writeFileSync,readdirSync} from 'node:fs';
@@ -56,8 +57,15 @@ if(!edition.developer){
 const guide=`${edition.name} ${pkg.version} — Windows x64 검증판
 
 첫 설치: 전체 ZIP을 새 폴더에 풀고 ${edition.executable}를 실행해 주세요.
-이전 preview.27 이하에서 이번 버전까지는 같은 에디션 작은 패치를 한 번 적용해 주세요. 이후에는 설정·도움말 → PC 업데이트 확인으로 설치할 수 있어요. ${edition.developer?'GitHub에서 설치하거나 「기본 브라우저에서 받기」로 공식 Draft를 열어 주세요. Google 로그인은 기본 브라우저에서 진행하고, 받은 작은 패치 ZIP을 「받아 둔 패치 ZIP 설치」에서 선택해 주세요.':'「다운로드·업데이트」를 눌러 설치해 주세요.'} 강의 입장·로그인·직접 사용하는 사이트 창은 먼저 마쳐 주세요. 로그인·설정·예약·시도 기록은 유지해요.
+이전 preview.27 이하에서 이번 버전까지는 같은 에디션 작은 패치를 한 번 적용해 주세요. 이후에는 설정·도움말 → PC 업데이트 확인으로 설치할 수 있어요. ${edition.developer?'GitHub에서 설치하거나 「기본 브라우저에서 받기」로 공식 Draft를 열어 주세요. Google 로그인은 기본 브라우저에서 진행하고, 받은 작은 패치 ZIP을 「받아 둔 패치 ZIP 설치」에서 선택해 주세요.':'「다운로드·업데이트」를 눌러 설치해 주세요.'} 강의 입장·로그인·직접 사용하는 사이트 창은 먼저 마쳐 주세요. 로그인 정보와 강의별 예약, 시도 기록은 유지해요. 키메디 자정 포인트를 제외한 다른 설정도 유지해요.
 패치 전에는 관리 창 또는 트레이의 프로그램 종료를 눌러 완전히 끝내 주세요. X는 숨기기예요.
+
+키메디 자정 포인트 사용자 필독
+preview.63부터 키메디 자정 포인트는 기존에 사용하던 분도 처음에는 꺼져 있어요. 업데이트 안내 확인만으로 켜지지 않아요.
+자동 실행 → 자동 실행 설정 → 키메디 자정 포인트에서 「평일 자정 포인트 자동 실행」을 체크해 주세요.
+주의사항을 읽고 동의하면 「위험을 이해했습니다」를 누른 뒤 설정 화면에서 「저장」을 눌러 주세요.
+선착순 포인트 수령은 보장되지 않아요. PC 상태, 인터넷 연결, 사이트 상황에 따라 실패할 수 있어요.
+사이트 이용약관과 운영정책을 확인해 주세요. 모바일판과 함께 사용한다면 같은 계정에서는 한 기기에서만 켜 주세요.
 
 이용약관과 위험 안내
 본 프로그램은 각 사이트의 공식 서비스가 아니며, 일부 기능은 해당 사이트의 이용약관에 따라 제한되거나 금지될 수 있습니다.
@@ -65,7 +73,7 @@ const guide=`${edition.name} ${pkg.version} — Windows x64 검증판
 사용자는 각 사이트의 이용약관과 허용 범위를 직접 확인하고, 프로그램 사용에 따른 위험을 충분히 이해한 후 본인의 판단과 책임하에 이용해야 합니다.
 앱 약관 동의와 각 사이트의 자동화 허가는 별개입니다.
 
-변경된 약관에 한 번 동의해야 자동 작업을 실행할 수 있어요. 동의 후에도 기존 기능 선택과 일시정지 상태, 강의별 예약을 유지해요. 설정·도움말 → 이용약관에서 약관을 다시 볼 수 있어요.
+변경된 약관에 한 번 동의해야 자동 작업을 실행할 수 있어요. 동의 후에도 일시정지 상태와 강의별 예약을 유지해요. 키메디 자정 포인트는 별도로 동의하고 저장해 주세요. 설정·도움말 → 이용약관에서 약관을 다시 볼 수 있어요.
 
 계정 저장·복구
 1. 사이트 카드의 계정 저장·복구를 누르고 아이디·비밀번호를 입력해 주세요.
@@ -94,7 +102,7 @@ const guide=`${edition.name} ${pkg.version} — Windows x64 검증판
 - 오늘 강의에서 간략 목록 복사를 누르면 한국 시간 기준 오늘 확인한 닥터빌 정답을 간략 목록 맨 위에 넣어요. 오늘 정답을 확인하지 못하면 정답 줄을 생략해요.
 - 선택한 사이트의 신청된 강의에 자동 입장해요. 한미는 시작 10분 전에 준비하고 시작 시각과 25분 뒤에 입장해요. 25분 회차의 명확한 실패를 확인한 경우에만 35분 회차를 한 번 더 열어요. 디톡스는 직접 입장할 수 있어요.
 - 예약 취소·직접 입장 기록·미실행 예약의 원래 기한 내 다시 예약을 제공해요.
-- 키메디 닥터라운지는 켠 뒤 다음 평일 준비 시각부터 적용돼요. 한국 시간 00:00:04에 준비하고 00:01:04부터 기한 내 실제 포인트 버튼만 눌러요.
+- 키메디 닥터라운지는 켠 뒤 다음 평일 준비 시각부터 적용돼요. 한국 시간 00:00:04에 준비하고 00:01:04부터 기한 안에 수령 가능한 미션을 하나씩 처리해요. 버튼을 눌러도 지급을 확인할 수 없으면 미확인으로 남겨요.
 - 클릭·강의창 이동·영상 진행 관찰·사이트 완료를 구분해요. 불확실 응답을 완료로 바꾸지 않아요.
 
 예약 검증과 PC 실행 결과
@@ -137,7 +145,7 @@ function inventory(path,prefix=''){
 }
 const files=inventory(folder);
 const zip=join(out,name+'.zip');
-const script="import sys,zipfile\nfrom pathlib import Path\nroot=Path(sys.argv[1])\nwith zipfile.ZipFile(sys.argv[2],'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:\n for p in sorted(root.rglob('*')):\n  if p.is_file():z.write(p,str(p.relative_to(root.parent)))\n";
+const script=reproducibleZip;
 const result=spawnSync(process.platform==='win32'?'python':'python3',['-c',script,folder,zip],{stdio:'inherit'});
 if(result.status!==0)throw Error('zip_build_failed');
 writeFileSync(join(out,'SHA256SUMS.txt'),sha(readFileSync(zip))+'  '+name+'.zip\n');

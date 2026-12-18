@@ -8,6 +8,9 @@ const source=JSON.parse(readFileSync(new URL('../vendor/automation/manifest.json
 const nativeReasons=['collection_in_progress_or_cached','docple_visible_receipt','hmp_login_before_claim','site_wait','idle','running','finished','cancelled','suspended','manual_view_open','entry_priority','network_error','time_limit','storage_error','duplicate_prevented','unknown_result','disabled','paused','expired','reserved','attempting','clicked','confirmed','unknown','manual_clicked','retry_pending','not_registered','lecture_ended','provider_result_unconfirmed','today_status','list_unconfirmed','login_required','session_required','operation_unavailable','date_mismatch','scheduled','missed','read_only','no_banner','already_complete','no_target','page_changed','navigation_unconfirmed','policy_rejected','submission_reserved','discovery_started','success_receipt','scope_changed','worker_closed','task_limit','claim_not_authorized','manual_confirmation','site_dialog','confirmation_started','claim_started','brand_previous_no_banner','brand_daily_limit','brand_previous_unconfirmed','opens_later','day_changed'];
 const reasons=new Set([...source.reasons,...nativeReasons]);
 export const safeReason=value=>reasons.has(value)?value:'provider_result_unconfirmed';
+// These extra observations belong in the lounge sidecar only. Older builds
+// validate every workflow receipt against the original reason allowlist.
+export const safeLoungeReason=value=>['forbidden','challenge','invalid_response'].includes(value)?value:safeReason(value);
 export function doctorvilleDetailNavigation(from,raw){
  try{
   const before=new URL(from),next=new URL(raw),origin='https://www.doctorville.co.kr';

@@ -1,3 +1,4 @@
+import {reproducibleZip} from './reproducible-zip.mjs';
 import {readdirSync,lstatSync,readFileSync,mkdirSync,writeFileSync,mkdtempSync,cpSync,rmSync} from 'node:fs';
 import {resolve,dirname,join,relative,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -8,7 +9,7 @@ const repository=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const ROOT_FILES=['package.json','package-lock.json','README.md','CONTRIBUTING.md','AGENTS.md','SECURITY.md','.gitignore','.gitattributes','.editorconfig','.nvmrc'];
 const AREAS=['src','ui','editions','vendor','test','scripts','docs','.github'];
 const extensions=new Set(['.js','.mjs','.cjs','.json','.md','.html','.css','.png','.yml','.yaml']);
-const prohibited=/(?:^|\/)(?:node_modules|verification|attachments|browser|private|user-data|identity-state-snapshots|\.git)(?:\/|$)|(?:^|\/)(?:pc-terms-v1|doctorville-quiz-answer-v1|site-wait-v1|morning-schedule-v1|usage-v1|pc-options-v1|quiz-action-fuses-v1|credential-action-fuses-v1|surveys-v1|credentials-v1|credential-attempts-v1|registration-attempts-v1|state-v1|workflows-v1|catalog-v1|developer-diagnostics-v1)\.json$|(?:^|\/)(?:\.env(?:\..*)?|credential\.json)$|\.(?:exe|dll|zip|pem|key|jks|keystore|p12|pfx|dmp|log)$/i;
+const prohibited=/(?:^|\/)(?:node_modules|verification|attachments|browser|private|user-data|identity-state-snapshots|\.git)(?:\/|$)|(?:^|\/)(?:lounge-settings-v1|lounge-missions-v1|pc-terms-v1|doctorville-quiz-answer-v1|site-wait-v1|morning-schedule-v1|usage-v1|pc-options-v1|quiz-action-fuses-v1|credential-action-fuses-v1|surveys-v1|credentials-v1|credential-attempts-v1|registration-attempts-v1|state-v1|workflows-v1|catalog-v1|developer-diagnostics-v1)\.json$|(?:^|\/)(?:\.env(?:\..*)?|credential\.json)$|\.(?:exe|dll|zip|pem|key|jks|keystore|p12|pfx|dmp|log)$/i;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 export function sourceInventory(root=repository){
  root=resolve(root);const files={};
@@ -35,7 +36,7 @@ export function exportSource(root=repository,out=resolve(repository,'../output/p
   for(const file of Object.keys(files)){mkdirSync(dirname(join(folder,file)),{recursive:true});cpSync(join(root,file),join(folder,file));}
   writeFileSync(join(folder,'SOURCE_MANIFEST.json'),JSON.stringify(manifest,null,2)+'\n');
   const zip=join(out,name+'.zip'),python=process.env.DOCTOR_GLEAN_PYTHON??(process.platform==='win32'?'python':'python3');
-  const program="import sys,zipfile\nfrom pathlib import Path\nr=Path(sys.argv[1])\nwith zipfile.ZipFile(sys.argv[2],'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:\n for p in sorted(r.rglob('*')):\n  if p.is_file():z.write(p,str(p.relative_to(r.parent)))\n";
+  const program=reproducibleZip;
   const result=spawnSync(python,['-c',program,folder,zip],{stdio:'inherit'});if(result.status!==0)throw Error('source_zip_failed');
   const bytes=readFileSync(zip),report={...manifest,zip:name+'.zip',bytes:bytes.length,sha256:hash(bytes)};
   writeFileSync(join(out,'SOURCE_SHA256SUMS.txt'),report.sha256+'  '+report.zip+'\n');writeFileSync(join(out,'SOURCE_VERIFICATION.json'),JSON.stringify(report,null,2)+'\n');return report;

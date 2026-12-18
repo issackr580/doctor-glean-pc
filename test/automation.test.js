@@ -207,7 +207,7 @@ test('unknown entry dispatch is not retried while unexecuted failures keep a bou
 test('lounge waits for the current mission period after a stale completion',async t=>{
  for(const rollover of [false,true]){
   const {clock,ledger,store,root}=setup(t,'00:01:04');
-  store.setFeature('lounge',true);
+  store.saveLoungeConsent(true);
   const yesterday=kstDate(clock.now()-86400000);
   let loads=0,claims=0;
   const p=page(async(_name,[input])=>{
@@ -215,9 +215,9 @@ test('lounge waits for the current mission period after a stale completion',asyn
    if(input.mode==='claim'){
     claims++;
     assert.ok(today);
-    return {sentMask:95};
+    return {status:'ready',sentMask:input.mask};
    }
-   const complete=!today||claims>0;
+   const complete=!today||claims===6;
    const period=today?date:yesterday;
    const providerObservation=loads===2?{status:'pending'}:{
     status:'observed',providerPeriodAt:period+' 00:00:00',providerUpdatedAt:period+' 00:01:01'
@@ -231,21 +231,30 @@ test('lounge waits for the current mission period after a stale completion',asyn
   assert.equal(saved.reason,rollover?'confirmed':'date_mismatch');
   assert.equal(saved.status,rollover?'complete':'unknown');
   assert.equal(saved.successMask,rollover?95:0);
-  assert.equal(claims,Number(rollover));
+  assert.equal(claims,rollover?6:0);
   assert.equal(loads,rollover?3:4);
  }
 });
-test('lounge never claims before opening and durably reserves all seven categories',async t=>{
- const {clock,ledger,store}=setup(t,'00:00:02');store.setFeature('lounge',true);let sent=0,loads=0;
+test('lounge claims one category per inspection after opening, with no delay between independent clicks',async t=>{
+ const {clock,ledger,store}=setup(t,'00:00:02');store.saveLoungeConsent(true);let loads=0;const sent=[],order=[];
  const p=page(async(_name,[input])=>{
-  if(input.mode==='claim'){assert.ok(clock.now()>=at('00:01:04'));assert.equal(Object.values(ledger.snapshot().jobs).filter(j=>j.state==='attempting').length,7);assert.equal(input.mask,127);sent++;return {status:'ready',current:0,total:7,eligibleMask:127,successMask:0,sentMask:127};}
-  return {status:'ready',current:sent?7:0,total:7,eligibleMask:127,successMask:sent?127:0};
+  if(clock.now()>=at('00:01:04'))order.push(input.mode);
+  if(input.mode==='claim'){
+   assert.equal(clock.now(),at('00:01:04'));
+   const jobs=Object.values(ledger.snapshot().jobs);
+   assert.equal(jobs.length,sent.length+1);assert.equal(jobs.filter(j=>j.state==='attempting').length,1);
+   sent.push(input.mask);return {status:'ready',sentMask:input.mask};
+  }
+  const done=sent.length===7;
+  return {status:'ready',current:done?7:0,total:7,missionMask:127,eligibleMask:done?0:127,successMask:done?127:0};
  });p.load=async()=>{loads++;p.url='https://www.keymedi.com/drlounge';p.route='lounge';p.version++;};
- const runner=new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep});await runner.run(date,at('00:00:02'));assert.equal(sent,1);assert.ok(loads>=2);assert.equal(store.day(date).lounge.status,'complete');
- await runner.run(date,at('00:00:02'));assert.equal(sent,1);
+ const runner=new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep});await runner.run(date,at('00:00:02'));
+ assert.deepEqual(sent,[1,2,4,8,16,32,64]);assert.equal(loads,2);assert.equal(store.day(date).lounge.status,'complete');
+ assert.deepEqual(order,[...sent.flatMap(()=>['inspect','claim']),'inspect']);
+ await runner.run(date,at('00:00:02'));assert.equal(sent.length,7);
 });
 test('lounge recovers a saved session once and still requires a fresh opening page',async t=>{
- const {clock,ledger,store,root}=setup(t,'00:00:04');store.setFeature('lounge',true);
+ const {clock,ledger,store,root}=setup(t,'00:00:04');store.saveLoungeConsent(true);
  let signedIn=false,logins=0,claims=0,fresh=false;const loads=[];
  const manager=new CredentialManager({directory:root,applicationId:'lounge-fixture',now:clock.now,
   protect:{available:()=>true,encrypt:value=>Buffer.from(value),decrypt:bytes=>bytes.toString()},
@@ -266,10 +275,10 @@ test('lounge recovers a saved session once and still requires a fresh opening pa
    if(input.mode==='claim'){
     assert.ok(fresh&&clock.now()>=at('00:01:04'));
     const saved=JSON.parse(readFileSync(join(root,'state.json'),'utf8'));
-    assert.equal(Object.values(saved.jobs).filter(j=>j.state==='attempting').length,6);
-    claims++;return {sentMask:95};
+    assert.equal(Object.values(saved.jobs).filter(j=>j.state==='attempting').length,1);
+    claims++;return {status:'ready',sentMask:input.mask};
    }
-   const complete=!fresh||claims>0;
+   const complete=!fresh||claims===6;
    return {status:'ready',total:6,missionMask:95,current:complete?6:0,successMask:complete?95:0,eligibleMask:complete?0:95};
   });
   p.signal=signal;
@@ -287,10 +296,10 @@ test('lounge recovers a saved session once and still requires a fresh opening pa
  await new LoungeRunner({ledger:new LocalState(join(root,'state.json')),store:restarted,createPage:make,now:clock.now,sleep:clock.sleep}).run(date,clock.now());
  assert.equal(loads.length,3);assert.equal(loads[0],at('00:00:04'));assert.ok(loads[1]<at('00:01:04'));
  assert.equal(loads[2],at('00:01:04'));
- assert.equal(logins,1);assert.equal(claims,1);
+ assert.equal(logins,1);assert.equal(claims,6);
 });
 test('lounge reports server wait without opening a login worker or claiming',async t=>{
- const {clock,ledger,store,root}=setup(t,'00:00:04');store.setFeature('lounge',true);
+ const {clock,ledger,store,root}=setup(t,'00:00:04');store.saveLoungeConsent(true);
  const manager=new CredentialManager({directory:root,applicationId:'lounge-wait-fixture',now:clock.now,
   protect:{available:()=>true,encrypt:value=>Buffer.from(value)},automaticAllowed:()=>true,isManualOpen:()=>false,
   siteAvailable:()=>false,createPage:async()=>assert.fail('unexpected login worker')});
@@ -306,11 +315,11 @@ test('lounge reports server wait without opening a login worker or claiming',asy
 });
 test('lounge does not open a recovery window after a claim or when its deadline has passed',async t=>{
  for(const afterClaim of [true,false]){
-  const {clock,ledger,store}=setup(t,afterClaim?'00:01:04':'00:01:24');store.setFeature('lounge',true);
+  const {clock,ledger,store}=setup(t,afterClaim?'00:01:04':'00:01:24');store.saveLoungeConsent(true);
   let recoveries=0,claims=0;
   const p=page(async(_name,[input])=>{
    if(input.mode==='claim'){
-    claims++;p.route='login';return {sentMask:95};
+    claims++;p.route='login';return {status:'ready',sentMask:input.mask};
    }
    return {status:'ready',total:6,missionMask:95,current:0,eligibleMask:95,successMask:0};
   });
@@ -318,24 +327,24 @@ test('lounge does not open a recovery window after a claim or when its deadline 
   p.recoverLoungeSession=async()=>{recoveries++;return false;};
   await new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(date,clock.now());
   assert.equal(claims,Number(afterClaim));assert.equal(recoveries,0);
-  assert.equal(store.day(date).lounge.sentMask,afterClaim?95:0);
-  if(afterClaim)assert.equal(store.day(date).lounge.reason,'provider_result_unconfirmed');
+  assert.equal(store.day(date).lounge.sentMask,afterClaim?1:0);
+  if(afterClaim)assert.equal(store.day(date).lounge.reason,'login_required');
  }
 });
 test('lounge rejects malformed eligibility and never sends after its deadline',async t=>{
- const {clock,ledger,store}=setup(t,'00:01:04');store.setFeature('lounge',true);let sent=0;
- const p=page(async(_name,[input])=>{if(input.mode==='claim')sent++;return {status:'ready',total:7,current:0,eligibleMask:'127',successMask:0};});p.load=async()=>{p.url='https://www.keymedi.com/drlounge';p.route='lounge';};
+ const {clock,ledger,store}=setup(t,'00:01:04');store.saveLoungeConsent(true);let sent=0;
+ const p=page(async(_name,[input])=>{if(input.mode==='claim')sent++;return {status:'ready',total:7,missionMask:127,current:0,eligibleMask:'127',successMask:0};});p.load=async()=>{p.url='https://www.keymedi.com/drlounge';p.route='lounge';};
  await new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(date,at('00:00:02'));assert.equal(sent,0);
 });
 test('lounge saves the post-opening obstacle and read counts without any claim',async t=>{
  for(const [status,reason] of [['waiting','mission_unavailable'],['waiting','progress_unavailable'],['blocked','mission_changed'],['ready','no_target']]){
-  const {clock,ledger,store,root}=setup(t,'00:00:04');store.setFeature('lounge',true);let loads=0,reads=0;
+  const {clock,ledger,store,root}=setup(t,'00:00:04');store.saveLoungeConsent(true);let loads=0,reads=0;
   const p=page(async(_name,[input])=>{
    if(input.mode==='claim')assert.fail('unexpected claim');
    if(input.mode==='open')return {status:'opening'};
    reads++;
    if(clock.now()<at('00:01:04'))return {status:'waiting',reason:'mission_loading'};
-   if(status==='ready')return {status,current:1,total:7,eligibleMask:0,successMask:1};
+   if(status==='ready')return {status,current:1,total:7,missionMask:127,eligibleMask:0,successMask:1};
    return {status,reason};
   });
   p.load=async()=>{loads++;p.version++;p.route='lounge';};
@@ -343,32 +352,32 @@ test('lounge saves the post-opening obstacle and read counts without any claim',
   const row=new WorkflowStore(join(root,'workflows.json')).day(date).lounge;
   assert.equal(row.reason,reason);assert.equal(row.attemptMask,0);assert.equal(row.sentMask,0);
   assert.equal(row.providerComplete,status==='ready'?1:undefined);
-  assert.equal(row.reads,reads);assert.equal(row.navigations,loads);assert.equal(loads,5);assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
+  assert.equal(row.reads,reads);assert.equal(row.navigations,loads);assert.equal(loads,status==='blocked'?2:5);assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
  }
 });
 test('pre-opening lounge completion waits for a new opening GET before deciding today',async t=>{
  for(const total of [6,7])for(const remainsComplete of [false,true]){
-  const {clock,ledger,store}=setup(t,'00:00:04');store.setFeature('lounge',true);const mask=total===6?95:127;let sent=0,loads=0,fresh=false;
+  const {clock,ledger,store}=setup(t,'00:00:04');store.saveLoungeConsent(true);const mask=total===6?95:127;let sent=0,loads=0,fresh=false;
   const p=page(async(_name,[input])=>{
-   if(input.mode==='claim'){assert.ok(fresh&&clock.now()>=at('00:01:04'));assert.equal(Object.values(ledger.snapshot().jobs).filter(j=>j.state==='attempting').length,total);sent++;return {sentMask:mask};}
-   const complete=!fresh||remainsComplete||sent>0;
+   if(input.mode==='claim'){assert.ok(fresh&&clock.now()>=at('00:01:04'));assert.equal(Object.values(ledger.snapshot().jobs).filter(j=>j.state==='attempting').length,1);sent++;return {status:'ready',sentMask:input.mask};}
+   const complete=!fresh||remainsComplete||sent===total;
    return {status:'ready',total,missionMask:mask,current:complete?total:0,eligibleMask:complete?0:mask,successMask:complete?mask:0};
   });p.load=async()=>{loads++;fresh=clock.now()>=at('00:01:04');p.version++;p.route='lounge';};
   await new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(date,clock.now());
-  assert.ok(loads>=2);assert.equal(sent,remainsComplete?0:1);assert.equal(store.day(date).lounge.status,'complete');assert.ok(store.day(date).lounge.finishedAt>=at('00:01:04'));
+  assert.ok(loads>=2);assert.equal(sent,remainsComplete?0:total);assert.equal(store.day(date).lounge.status,'complete');assert.ok(store.day(date).lounge.finishedAt>=at('00:01:04'));
  }
 });
 test('cancelling during a stale lounge completion does not claim or mark today complete',async t=>{
- const {clock,ledger,store}=setup(t,'00:00:04');store.setFeature('lounge',true);let sent=0;
+ const {clock,ledger,store}=setup(t,'00:00:04');store.saveLoungeConsent(true);let sent=0;
  const p=page(async(_name,[input])=>{if(input.mode==='claim')sent++;return {status:'ready',total:6,missionMask:95,current:6,eligibleMask:0,successMask:95};});
  const runner=new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:async()=>runner.cancel()});
  await runner.run(date,clock.now());assert.equal(sent,0);assert.equal(store.day(date).lounge.status,'unknown');assert.equal(store.day(date).lounge.successMask,0);assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
 });
 test('a lounge GET begun before opening cannot become fresh just by finishing after opening',async t=>{
- const {clock,ledger,store}=setup(t);clock.set(at('00:01:04')-50);store.setFeature('lounge',true);let loads=0,sent=0,postOpening=false;
- const p=page(async(_name,[input])=>{if(input.mode==='claim'){assert.ok(postOpening);sent++;return {sentMask:95};}const complete=!postOpening||sent>0;return {status:'ready',total:6,missionMask:95,current:complete?6:0,eligibleMask:complete?0:95,successMask:complete?95:0};});
+ const {clock,ledger,store}=setup(t);clock.set(at('00:01:04')-50);store.saveLoungeConsent(true);let loads=0,sent=0,postOpening=false;
+ const p=page(async(_name,[input])=>{if(input.mode==='claim'){assert.ok(postOpening);sent++;return {status:'ready',sentMask:input.mask};}const complete=!postOpening||sent===6;return {status:'ready',total:6,missionMask:95,current:complete?6:0,eligibleMask:complete?0:95,successMask:complete?95:0};});
  p.load=async()=>{loads++;postOpening=clock.now()>=at('00:01:04');if(loads===1)clock.advance(100);p.version++;p.route='lounge';};
- await new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(date,clock.now());assert.ok(loads>=2);assert.equal(sent,1);assert.equal(store.day(date).lounge.status,'complete');
+ await new LoungeRunner({ledger,store,createPage:async()=>p,now:clock.now,sleep:clock.sleep}).run(date,clock.now());assert.ok(loads>=2);assert.equal(sent,6);assert.equal(store.day(date).lounge.status,'complete');
 });
 test('a blocked entry load is terminal before dispatch, but uncertain dispatch remains consumed',async t=>{
  for(const dispatch of [false,true]){

@@ -2,6 +2,7 @@ import {DocpleRequestInitiators} from './docple-request-initiator.js';
 import {docpleTodayReceipt} from './docple-receipt.js';
 import {hiddenResources,observeResourceBytes,enableObservedNetwork} from './hidden-resources.js';
 import {resourceCount} from './resource-use.js';
+import {keymediLoungePage} from './keymedi-lounge-page.js';
 import {hmpEntrySource} from './hmp-browser.js';
 import {automaticEntrySite} from './entry-support.js';
 import {BrowserWindow} from 'electron';
@@ -29,7 +30,8 @@ const destinationKind=raw=>{try{const u=new URL(raw);return u.protocol==='http:'
 const networkKind=code=>code===-105?'dns':code===-7||code===-118?'timeout':code<=-200&&code>=-299?'tls':[-100,-101,-102,-106,-109,-111,-130].includes(code)?'connection':'other';
 const dtalksLoginRedirect=raw=>{try{const u=new URL(raw);return u.origin==='http://www.dtalks.kr'&&!u.username&&!u.password&&!u.port&&!u.hash&&u.pathname==='/login.do'&&u.searchParams.getAll('backUrl').length<=1&&[...u.searchParams.keys()].every(k=>k==='backUrl');}catch{return false;}};
 export class AutomationPage{
- constructor(site,signal,preferences,{traffic,surveyRead,onDocple429Initiator,onDialog=()=>({accept:false,status:'unknown',reason:'manual_confirmation'}),onDiagnostic=()=>{},externalEntryAllowed=()=>false}={}){
+ constructor(site,signal,preferences,{purpose,traffic,surveyRead,onDocple429Initiator,onDialog=()=>({accept:false,status:'unknown',reason:'manual_confirmation'}),onDiagnostic=()=>{},externalEntryAllowed=()=>false}={}){
+  this.lounge=purpose==='lounge'&&site==='keymedi';
   if(surveyRead&&(site!=='doctorville'||!['survey','survey_reminder'].includes(surveyRead.phase)||typeof surveyRead.id!=='string'||!/^[1-9]\d{0,9}$/.test(surveyRead.id)))throw failure('policy_rejected');
   Object.assign(this,{site,signal,preferences,traffic,surveyRead,onDialog,onDiagnostic,externalEntryAllowed});this.onDocple429Initiator=site==='docple'?onDocple429Initiator:undefined;this.navigationBlocks=new WeakMap();this.pendingLoads=new WeakMap();this.secureLoginFallbackUsed=false;this.entryDispatchArmed=false;this.windows=[];this.generation=0;this.popupAllowed=false;this.focusPopup=false;this.closed=false;this.dialogResult=null;this.dialogs=0;
   this.runtime={navigationBlocked:0,popupDenied:0,mainFrameFailures:0,consoleErrors:0,credentialRequestObservationSupported:['doctorville','dtalks','whodadoc','hmp','docple'].includes(site),credentialNetworkEnabled:false,credentialRequests:0,credentialResponses:0,credentialHttpStatus:0,credentialNetworkFailures:0};this.root=this.#create();this.current=this.root;this.abort=()=>this.close();signal.addEventListener('abort',this.abort,{once:true});
@@ -58,13 +60,32 @@ export class AutomationPage{
   contents.on('render-process-gone',()=>this.#diagnostic('renderer_gone'));
   contents.on('did-fail-load',(_event,code,_description,_url,main)=>{if(main!==false&&code!==-3){this.runtime.mainFrameFailures=Math.min(1000,this.runtime.mainFrameFailures+1);this.#diagnostic('network_error',{mainFrame:true,networkKind:networkKind(code)});}});
   contents.on('console-message',(event,details)=>{const level=typeof details==='number'?details:details?.level??event.level;if(level==='error'||level===3)this.runtime.consoleErrors=Math.min(1000,this.runtime.consoleErrors+1);});
-  contents.setWindowOpenHandler(({url})=>{if((!this.traffic||this.traffic.allowed())&&(!this.channelAuthorized||this.channelAuthorized()&&this.current===window)&&this.popupAllowed&&this.windows.length<3&&(allowedPopup(this.site,url,contents.getURL())||this.entryDispatchArmed&&!this.entryFrameAllowed&&this.externalEntryAllowed(this.site,url)))return {action:'allow',overrideBrowserWindowOptions:{show:false,width:1100,height:1800,webPreferences:{...this.preferences,backgroundThrottling:false}}};this.runtime.popupDenied=Math.min(1000,this.runtime.popupDenied+1);return {action:'deny'};});
+  contents.setWindowOpenHandler(({url})=>{
+   if(this.lounge){this.dialogResult??={status:'blocked',reason:'manual_confirmation'};return {action:'deny'};}
+   if((!this.traffic||this.traffic.allowed())&&(!this.channelAuthorized||this.channelAuthorized()&&this.current===window)&&this.popupAllowed&&this.windows.length<3&&(allowedPopup(this.site,url,contents.getURL())||this.entryDispatchArmed&&!this.entryFrameAllowed&&this.externalEntryAllowed(this.site,url)))return {action:'allow',overrideBrowserWindowOptions:{show:false,width:1100,height:1800,webPreferences:{...this.preferences,backgroundThrottling:false}}};this.runtime.popupDenied=Math.min(1000,this.runtime.popupDenied+1);return {action:'deny'};});
   contents.on('did-create-window',child=>{try{this.#guard(child);if(this.focusPopup&&(this.site!=='doctorville'||!this.entryDispatchArmed||this.current===window))this.current=child;this.#diagnostic('popup_opened',{popup:true});}catch{child.destroy();this.dialogResult={status:'unknown',reason:'worker_closed'};}});
   // Browser dialogs are read only to fixed classifications, never logged raw.
   // Unknown confirmations are dismissed; only a task-specific original claim
   // confirmation can be accepted by the host's callback.
   contents.debugger.attach('1.3');contents.debugger.sendCommand('Page.enable').catch(()=>{});observeResourceBytes(contents,survey?.phase);
   if(this.credentialNetwork||this.onDocple429Initiator)enableObservedNetwork(contents).catch(()=>{this.runtime.credentialNetworkEnabled=false;});
+  // Only this dedicated worker observes lounge failures. Keep request IDs,
+  // never payloads or addresses. A late failure also blocks the next dispatch.
+  if(this.lounge){
+   const pending=new Set(),siteURL=raw=>{try{const u=new URL(raw);return u.protocol==='https:'&&/(^|\.)keymedi\.com$/.test(u.hostname);}catch{return false;}};
+   const stop=reason=>{this.dialogResult??={status:'blocked',reason};};
+   contents.debugger.on('message',(_event,method,p)=>{
+    if(this.closed||this.signal.aborted||this.dialogResult)return;
+    if(method==='Network.requestWillBeSent'){
+     if(['Document','XHR','Fetch','Preflight'].includes(p.type)&&siteURL(p.request.url))pending.add(p.requestId);
+    }else if(method==='Network.responseReceived'&&siteURL(p.response.url)){
+     const status=p.response.status;
+     if(status===429||status===403)stop(status===429?'site_wait':'forbidden');
+     else if(pending.has(p.requestId)&&status>=500)stop('network_error');
+    }else if(method==='Network.loadingFailed'&&pending.delete(p.requestId))stop('network_error');
+    else if(method==='Network.loadingFinished')pending.delete(p.requestId);
+   });
+  }
   let topFrame='';
   const requests=new Set(),response=status=>{this.runtime.credentialResponses=Math.min(1000,this.runtime.credentialResponses+1);if(Number.isInteger(status)&&status>=100&&status<=599)this.runtime.credentialHttpStatus=status;};
   const initiators=this.onDocple429Initiator?new DocpleRequestInitiators():null;
@@ -85,6 +106,12 @@ export class AutomationPage{
    const obstacle=params.url===contents.getURL()&&allowedNavigation(this.site,params.url)?entryDialogObstacle(params.message):{status:'blocked',reason:'manual_confirmation'};
    this.lastEntryDialog={...obstacle,generation:this.generation};
    this.#diagnostic('dialog_observed',obstacle);
+   if(this.lounge){
+    const challenge=/captcha|보안문자|인증번호|추가인증|본인인증|캡차/i.test(params.message.replace(/\s+/g,''));
+    this.dialogResult??={status:'blocked',reason:challenge?'challenge':'manual_confirmation'};
+    contents.debugger.sendCommand('Page.handleJavaScriptDialog',{accept:false}).catch(()=>{});
+    return;
+   }
    this.dialogs++;let decision={accept:false,status:'unknown',reason:'manual_confirmation'};
    if((!this.traffic||this.traffic.allowed())&&!this.closed&&!this.signal.aborted&&this.dialogs<=5&&allowedNavigation(this.site,contents.getURL()))try{
     if(this.credentialDialog&&this.waitingForLoginForm&&params.frameId===topFrame&&['alert','confirm'].includes(params.type)&&obstacle.status==='login')decision={accept:false};
@@ -111,11 +138,16 @@ export class AutomationPage{
    await bounded(this.current.loadURL('about:blank'),this.signal,5000);
    await bounded(this.current.webContents.debugger.sendCommand('Page.enable'),this.signal,5000);
   }
-  if(this.site==='keymedi'&&url==='https://www.keymedi.com/drlounge'&&!this.loungeObserverInstalled){
+  if(this.lounge){
+   this.#alive();
+   if(this.dialogResult)throw failure(this.dialogResult.reason);
+   if(!this.current.webContents.getURL())await bounded(this.current.loadURL('about:blank'),this.signal,2000);
+   try{await bounded(enableObservedNetwork(this.current.webContents),this.signal,2000);}catch{throw failure('network_error');}
+  }
+  if(this.lounge&&url==='https://www.keymedi.com/drlounge'&&!this.loungeObserverInstalled){
    this.#alive();
    const source=readFileSync(new URL('../vendor/direction161/keymedi-lounge.js',import.meta.url),'utf8');
-   try{if(!this.current.webContents.getURL())await bounded(this.current.loadURL('about:blank'),this.signal,2000);
-    await bounded(this.current.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:'('+source+')({mode:"observe_start"})'}),this.signal,2000);this.loungeObserverInstalled=true;}catch{/* Observation is optional. */}
+   try{await bounded(this.current.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:'('+source+')({mode:"observe_start"})'}),this.signal,2000);this.loungeObserverInstalled=true;}catch{/* Observation is optional. */}
   }
   this.#alive();if(this.surveyRead?!this.allowsEntryNavigation(url):!allowedNavigation(this.site,url))throw failure('policy_rejected');const window=this.current,contents=window.webContents,blockedBefore=this.navigationBlocks.get(contents)??0,context={secureLoginRedirect:false};this.pendingLoads.set(contents,context);
   const loading=window.loadURL(url).catch(async error=>{
@@ -206,7 +238,14 @@ export class AutomationPage{
   const ok=await bounded(contents.executeJavaScriptInIsolatedWorld(1003,[{code:'('+docpleTodayReceipt+')('+JSON.stringify(date)+')'}]),this.signal,3000);
   return ok===true&&!this.closed&&!this.signal.aborted&&this.url===url&&this.version===version;
  }
- async call(name,args,{navigation=false,expectedDocument,authorize=()=>true}={}){
+ async call(name,args,{navigation=false,expectedDocument,authorize}={}){
+  const lounge=name==='keymedi-lounge.js';
+  if(lounge){
+   const mode=args?.[0]?.mode;
+   if(!this.lounge||navigation||args?.length!==1||!['inspect','open','claim'].includes(mode)||
+      mode!=='inspect'&&(!expectedDocument||typeof authorize!=='function'))throw failure('policy_rejected');
+  }
+  authorize??=()=>true;
   if(this.surveyRead){
    const {id,phase}=this.surveyRead;
    const {url,version}=await this.ready();
@@ -219,6 +258,12 @@ export class AutomationPage{
   }
   if(name==='daily.js'&&this.site==='docple'&&args[0]?.kind==='attendance'&&!args[0].phase&&!args[0].action&&await this.hasDocpleReceipt(args[0].date))return {status:'complete',reason:'docple_visible_receipt'};
   await this.ready();
+  if(lounge&&args[0].mode!=='inspect'){
+   // Flush already observed network failures on the same debugger channel
+   // before authorizing another action. Never wait for pending payouts.
+   const state=await bounded(this.current.webContents.debugger.sendCommand('Runtime.evaluate',{expression:'document.readyState'}),this.signal,2000);
+   if(state.result?.value!=='complete')throw failure('page_changed');
+  }
   const landing=name==='credential-provider-landing.js';
   if(landing){
    const input=args?.[0],keys=['site','mode','nonce','pageTag','expectedUrl','diagnostics','backgroundRecovery','backgroundSubmitted'];
@@ -248,11 +293,13 @@ export class AutomationPage{
   if(expectedDocument&&(expectedDocument.url!==url||expectedDocument.version!==version))throw failure('page_changed');
   const nonce=randomUUID().replaceAll('-','');
   const binding=entry?`if(${JSON.stringify(!!expectedDocument)}&&window.__pcEntryDocument!==${JSON.stringify(expectedDocument?.tag??'')})return JSON.stringify({value:{status:'blocked',reason:'page_changed'},tag:''});window.__pcEntryDocument??=${JSON.stringify(nonce)};`:'';
-  const result=`(${assets.get(assetKey)})(...${JSON.stringify(args)})`;
+  const result=lounge?`(${keymediLoungePage})(${JSON.stringify(args[0])},${assets.get(assetKey)})`:`(${assets.get(assetKey)})(...${JSON.stringify(args)})`;
   const script=quizRead?`(async()=>JSON.stringify(await ${result}))()`:
    `(()=>{if(location.href!==${JSON.stringify(url)})return null;${binding}return JSON.stringify(${entry?'{value:'+result+',tag:window.__pcEntryDocument}':result});})()`;
   let encoded;
-  this.#alive();if(!authorize())throw failure('scope_changed');
+  this.#alive();
+  if(lounge&&this.dialogResult)throw failure(this.dialogResult.reason);
+  if(!authorize())throw failure('scope_changed');
   try{encoded=await bounded(entry||quizRead?contents.executeJavaScriptInIsolatedWorld(quizRead?1004:1003,[{code:script}]):contents.executeJavaScript(script,false),this.signal,10000);}
   catch(error){if(navigation&&!this.closed&&!this.signal.aborted&&this.version!==version)return {status:'unknown',reason:'navigation_unconfirmed',navigationObserved:true};throw error;}
   this.#alive();

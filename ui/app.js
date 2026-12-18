@@ -6,10 +6,12 @@ import {setupCredentials,renderCredentials,openCredential,credentialLabel,result
 import {setupReports} from './report-view.js';
 import {setupPortOptions} from './port-options.js';
 import {setupUpdates} from './update-view.js';
+import {setupLounge} from './lounge-view.js';
 import {setupWindowsStartup} from './windows-startup-view.js';
 import {loginFinishMessage} from '../src/login-status.js';
 const api=window.doctorGlean,message=document.getElementById('message');let refreshing=false,repeat=false,updateReadySent=false;
 const renderUpdate=setupUpdates(api);
+const lounge=setupLounge(api,refresh);
 const renderPortOptions=setupPortOptions(api,perform);
 function say(text){message.textContent=text;}
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
@@ -25,6 +27,7 @@ function sessionLabel(site){
 function setupNavigation(){
  const tabs=[...document.querySelectorAll('.app-nav [role="tab"]')];
  function activate(selected){
+  if(selected.id!=='tab-automation')lounge.discard();
   for(const tab of tabs){
    const active=tab===selected;
    tab.setAttribute('aria-selected',String(active));
@@ -229,6 +232,7 @@ async function refresh(){
   renderAutomation(state,api,perform);renderPortOptions(state);
   renderCredentials(state);
   if(!updateReadySent){updateReadySent=true;api.updateReady().catch(()=>{updateReadySent=false;});}
+  lounge.render(state);
   if(!state.collection.running&&state.collection.reason==='finished'&&message.textContent==='강의를 조회하고 있어요.')say('강의 조회를 마쳤어요.');
  }finally{refreshing=false;if(repeat){repeat=false;refresh().catch(()=>say('프로그램 상태를 확인하지 못했어요.'));}}
 }

@@ -38,3 +38,5 @@ doctor-glean-pc-developer-diagnostics*.json
 **/site-wait-v1.json*
 **/usage-v1.json
 **/morning-schedule-v1.json
+**/lounge-settings-v1.json
+**/lounge-missions-v1.json

@@ -65,14 +65,13 @@ function setup(t,{sites=ids,day=date}={}){
 function legacy(s,status){
  const app=s.launch(),at=kstInstant(date,'08:11');
  app.automation.store.setFeature('dailyClaim',true);
- app.automation.store.setFeature('lounge',true);
  app.automation.store.setFeature('entry',true);
  app.automation.store.setEntrySites(ids);
  app.automation.store.record(date,'keymedi:attendance',{status:'complete',reason:'today_status',attempted:true},at);
  app.store.record('doctorville',date,done({...lecture('doctorville','13:00'),registrationStatus:'registered'}),at);
  app.automation.catalogSiteFinished(app.store.view(date).results.doctorville);
  const file=join(s.root,'workflows.json'),old=JSON.parse(readFileSync(file));
- old.features.morning=true;
+ old.features.morning=true;old.features.lounge=true;
  if(status)old.days[date].morning={status,reason:status==='complete'?'finished':'scheduled',checkedAt:at,dailyChecked:true,catalogRequestedAt:at};
  writeFileSync(file,JSON.stringify(old));
  writeFileSync(join(s.root,'morning-schedule-v1.json'),JSON.stringify({version:1,seed:'b'.repeat(64),date,at}));
@@ -89,7 +88,7 @@ test('legacy active, incomplete and finished morning handoffs cannot start work 
    assert.equal('morning' in app.automation.store.features(),false);
    assert.throws(()=>app.automation.setFeature('morning',true),/invalid_setting/);
    const migrated=JSON.parse(readFileSync(join(s.root,'workflows.json')));
-   assert.deepEqual(migrated.features,{...old.features,morning:false});
+   assert.deepEqual(migrated.features,{...old.features,morning:false,lounge:false});
    assert.deepEqual(migrated.entries,old.entries);
    assert.deepEqual(migrated.days[date].daily,old.days[date].daily);
    if(status)assert.equal(migrated.days[date].morning.status,status==='complete'?'complete':'cancelled');
