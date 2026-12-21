@@ -213,3 +213,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.63 게시 확인
 
 [검증 기록](releases/0.1.0-preview.63.md)에 실행 소스, 첨부 파일과 호환 범위를 기록했다. ZIP 파일 시각과 권한을 고정하고 로컬과 GitHub Actions의 전체 ZIP 2개, 패치 2개와 소스 ZIP의 SHA-256이 모두 일치해야 첨부하도록 확인했다. 공개 배포용은 PC 업데이트 정책이 요구하는 preview 채널에 게시했다. 개발자용은 지정 협업자 전용 Draft로 유지한다. 업데이트 피드에는 PC 전용 기존 키로 서명했다.
+
+## preview.64 게시 확인
+
+[검증 기록](releases/0.1.0-preview.64.md)에 공개 릴리스와 개발자 Draft, 서명 피드 호환 범위를 기록했다. [GitHub 수동 작업](https://github.com/issackr580/doctor-glean-pc/actions/runs/50831397011)에서 로컬 검증본과 ZIP 5개의 바이트가 일치하는지 확인했다. 첨부한 12개를 다시 받아 대조했고 비로그인 상태에서 일반판 페이지·전체·패치는 HTTP 200, 개발자판 페이지·전체·패치는 HTTP 404를 확인했다.
