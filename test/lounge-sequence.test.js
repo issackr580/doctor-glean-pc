@@ -176,3 +176,102 @@ test('lounge stops if the workflow cannot persist the first per-mission attempt'
  assert.equal(new LocalState(s.ledgerFile).consumed(mission(0)),true);
  assert.equal(s.ledger.consumed(mission(1)),false);
 });
+
+test('6 and 7 missions retain individual authorizations with pauses only between full pairs',async t=>{
+ for(const pacing of ['pairs','sequential'])for(const total of [6,7]){
+  const s=fixture(t),all=total===6?95:127,times=[],waits=[];
+  s.store.loungeSettings.setPacing(pacing);
+  let paid=0;
+  s.inspect=()=>({...panel(all&~paid,paid),total,missionMask:all});
+  s.random=()=>[0,0.9999999,0.5][waits.length];
+  s.claim=({mask})=>{times.push(s.now()-opensAt);paid|=mask;};
+  s.sleep=async ms=>{waits.push(ms);s.advance(ms);};
+  const row=await s.run();
+  const expected=pacing==='pairs'?[500,1000,750].slice(0,total===6?2:3):[];
+  assert.deepEqual(waits,expected);
+  assert.deepEqual(times,pacing==='pairs'?[0,0,500,500,1500,1500,2250].slice(0,total):Array(total).fill(0));
+  assert.equal(s.loads,1);assert.equal(s.reads,total+1+expected.length);
+  assert.equal(s.claims.length,total);assert.equal(row.sentMask,all);assert.equal(row.successMask,all);
+  assert.equal(row.pacing,pacing);assert.equal(row.pairWaits,expected.length);
+  assert.equal(row.pairWaitMs,times.at(-1));assert.equal(row.status,'complete');
+  s.store.loungeSettings.setPacing(pacing==='pairs'?'sequential':'pairs');
+  assert.equal(new WorkflowStore(s.workflowFile,{now:s.now}).day(date).lounge.pacing,pacing);
+ }
+});
+
+test('pair waits count only sent clicks, skip ineligible slots and recheck the next button after waiting',async t=>{
+ const s=fixture(t);s.store.loungeSettings.setPacing('pairs');
+ const waits=[];
+ s.random=()=>0.5;
+ s.inspect=()=>s.now()===opensAt?panel(15,16):panel(64,30);
+ // Slot zero became disabled just before dispatch. The eligible fourth
+ // button disappears during the wait and the seventh becomes available.
+ s.claim=({mask})=>mask===1?{status:'ready',sentMask:0}:undefined;
+ s.sleep=async ms=>{
+  if(ms>=500){
+   waits.push([ms,s.claims.slice()]);
+   assert.equal(s.ledger.consumed(mission(3)),false);
+  }
+  s.advance(ms);
+ };
+ const row=await s.run();
+ assert.deepEqual(waits,[[750,[1,2,4]]]);
+ assert.deepEqual(s.claims,[1,2,4,64]);assert.equal(row.sentMask,70);
+ assert.equal(row.attemptMask,71);assert.equal(row.successMask,30);
+ assert.equal(row.status,'unknown');assert.equal(row.reason,'claim_not_authorized');
+ assert.equal(s.ledger.consumed(mission(3)),false);
+ assert.equal(s.loads,1);assert.equal(row.pairWaits,1);
+});
+test('two clicks with no remaining target have no inter-pair delay or repeat',async t=>{
+ const s=fixture(t);s.store.loungeSettings.setPacing('pairs');
+ s.inspect=()=>panel(3,92);
+ s.random=()=>{throw Error('unnecessary_delay');};
+ const row=await s.run();
+ assert.deepEqual(s.claims,[1,2]);assert.equal(row.status,'unknown');
+ assert.equal(row.reason,'provider_result_unconfirmed');assert.equal(row.pairWaits,0);
+ assert.equal(row.successMask,92);assert.equal(row.duplicateMask,3);
+});
+test('inter-pair cancellation, expired deadline, pause, scope change and delayed restrictions cannot reserve a third mission',async t=>{
+ for(const stop of ['cancel','off','pause','resume','manual','version','url','deadline','site_wait','forbidden','network_error','challenge','manual_confirmation']){
+  const s=fixture(t);s.store.loungeSettings.setPacing('pairs');s.random=()=>0.5;
+  let manual=false;
+  s.isManualOpen=()=>manual;
+  s.sleep=async(ms,signal)=>{
+   s.advance(ms);if(ms!==750)return;
+   if(stop==='cancel'){s.runner.cancel();assert.equal(signal.aborted,true);}
+   else if(stop==='off')s.store.setFeature('lounge',false);
+   else if(stop==='pause')s.ledger.setPaused(true);
+   else if(stop==='resume'){s.ledger.setPaused(true);s.ledger.setPaused(false);}
+   else if(stop==='manual')manual=true;
+   else if(stop==='version')s.page.version++;
+   else if(stop==='url')s.page.url+='/different';
+   else if(stop==='deadline')s.advance(20000);
+   else s.page.dialogResult={status:'blocked',reason:stop};
+  };
+  const row=await s.run();
+  assert.deepEqual(s.claims,[1,2],stop);assert.equal(row.attemptMask,3,stop);
+  assert.equal(row.sentMask,3);assert.equal(row.pairWaits,1);
+  assert.equal(s.ledger.consumed(mission(2)),false,stop);
+  assert.notEqual(row.status,'complete');
+  if(s.page.dialogResult)assert.equal(row.reason,stop);
+  assert.equal(s.loads,1);
+ }
+});
+test('restarting during a gap cannot resume a consumed day or start an additional run',async t=>{
+ const s=fixture(t);s.store.loungeSettings.setPacing('pairs');
+ let restarted;
+ s.sleep=async ms=>{
+  s.advance(ms);
+  if(ms<500)return;
+  const ledger=new LocalState(s.ledgerFile),store=new WorkflowStore(s.workflowFile,{now:s.now});
+  store.recover();
+  assert.equal(store.day(date).lounge.sentMask,3);
+  assert.equal(store.loungeSettings.pacing,'pairs');
+  restarted=await new LoungeRunner({...s,ledger,store}).run(date,opensAt);
+  s.runner.cancel();
+ };
+ const row=await s.run();
+ assert.equal(restarted,false);assert.deepEqual(s.claims,[1,2]);
+ assert.equal(row.status,'unknown');assert.equal(row.reason,'cancelled');
+ assert.equal(s.ledger.consumed(mission(2)),false);
+});

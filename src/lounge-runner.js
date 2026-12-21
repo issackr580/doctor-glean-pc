@@ -5,6 +5,7 @@ import {safeLoungeReason} from './automation-policy.js';
 import {waitFor} from './async-work.js';
 import {executionEvent} from './build-info.js';
 import {cleanReceipt} from './workflow-store.js';
+const PAIR_SIZE=2;
 const READ_OBSTACLES=new Set(['mission_unavailable','mission_loading','progress_unavailable']);
 const BLOCKING_REASONS=new Set(['manual_confirmation','challenge','forbidden','site_wait','network_error','mission_changed','ambiguous_control','ambiguous_panel','progress_conflict','outside_site']);
 function checkPanel({total,missionMask,current,eligibleMask,successMask}){
@@ -13,7 +14,7 @@ function checkPanel({total,missionMask,current,eligibleMask,successMask}){
  if((eligibleMask&successMask)||successMask.toString(2).replace(/0/g,'').length>current)throw Error('progress_conflict');
 }
 export class LoungeRunner{
- constructor({ledger,store,createPage,isManualOpen=()=>false,onChange=()=>{},onEvent=()=>{},now=Date.now,sleep=waitFor}){Object.assign(this,{ledger,store,createPage,isManualOpen,onChange,onEvent,now,sleep});this.active=null;}
+ constructor({ledger,store,createPage,isManualOpen=()=>false,onChange=()=>{},onEvent=()=>{},now=Date.now,sleep=waitFor,random=Math.random}){Object.assign(this,{ledger,store,createPage,isManualOpen,onChange,onEvent,now,sleep,random});this.active=null;}
  get busy(){return !!this.active;}
  cancel(){this.active?.controller.abort();this.active?.page?.close();}
  manualOpened(site){if(site==='keymedi')this.cancel();}
@@ -22,7 +23,9 @@ export class LoungeRunner{
   const opensAt=kstInstant(date,'00:01:04'),closesAt=opensAt+20000,verifyAt=closesAt+12000,controller=new AbortController();
   const run={controller,page:null},lease=date+':'+randomUUID();
   const runId=randomUUID().replace(/-/g,''),emit=(phase,detail={})=>executionEvent(this.onEvent,{area:'automation',phase,site:'keymedi',kind:'lounge',runId,due:opensAt,...detail});
-  const row={status:'running',reason:'running',startedAt:this.now(),opensAt,alarmDelayMs:Math.max(0,this.now()-scheduledAt),eligibleMask:0,duplicateMask:0,attemptMask:0,sentMask:0,successMask:0};
+  const pacing=this.store.loungeSettings.pacing;
+  let sentInPair=0;
+  const row={pacing,pairWaits:0,pairWaitMs:0,status:'running',reason:'running',startedAt:this.now(),opensAt,alarmDelayMs:Math.max(0,this.now()-scheduledAt),eligibleMask:0,duplicateMask:0,attemptMask:0,sentMask:0,successMask:0};
   let fresh=false,refreshes=0,lastRefresh=0,reads=0,navigations=0,lastFreshObstacle;
   const valid=()=>!controller.signal.aborted&&!this.ledger.snapshot().paused&&this.store.features().lounge&&kstDate(this.now())===date&&this.now()<verifyAt&&!this.store.failed;
   const canRecover=()=>this.active===run&&valid()&&!run.page?.dialogResult&&row.attemptMask===0&&this.now()<closesAt;
@@ -108,6 +111,20 @@ export class LoungeRunner{
        const {input,mask}=next;
        const canClaim=()=>authorize()&&page.version===expectedDocument.version&&page.url===expectedDocument.url&&this.now()>=opensAt&&this.now()<closesAt;
        if(!canClaim())throw Error('scope_changed');
+       // A pair is two separately confirmed clicks. Never pre-authorize the
+       // next mission or keep its button/slot across the cancellable wait.
+       if(pacing==='pairs'&&sentInPair===PAIR_SIZE){
+        const pausedAt=this.now(),epoch=this.ledger.snapshot().epoch;
+        const delay=500+Math.floor(this.random()*501);
+        row.pairWaits++;
+        await this.sleep(delay,controller.signal);
+        row.pairWaitMs+=Math.max(0,this.now()-pausedAt);
+        checkStop();
+        if(page.url!==expectedDocument.url||page.version!==expectedDocument.version||
+           this.ledger.snapshot().epoch!==epoch||!authorize())throw Error('scope_changed');
+        sentInPair=0;
+        continue;
+       }
        const ticket=this.ledger.reserve(input,this.now());if(!ticket)throw Error('duplicate_prevented');
        row.attemptMask|=mask;save();
        if(!canClaim()||!this.ledger.beginDispatch(ticket,this.now()))throw Error('scope_changed');
@@ -121,7 +138,7 @@ export class LoungeRunner{
        try{
         if(!canClaim())throw Error('scope_changed');
         const reply=await page.call('keymedi-lounge.js',[{mode:'claim',mask,missionMask,date,lease,opensAt,closesAt,requireFreshDocument:true}],{authorize:authorizeOnce,expectedDocument});
-        if(reply?.sentMask===mask)row.sentMask|=mask;
+        if(reply?.sentMask===mask){row.sentMask|=mask;sentInPair++;}
         checkStop(reply);
         if(reply?.status==='login')throw Error('login_required');
         if(reply?.status!=='ready'||![0,mask].includes(reply.sentMask))throw Error('invalid_response');

@@ -79,7 +79,16 @@
               <button id="lounge-save" type="button" class="primary" disabled>저장</button>
             </div>
             <p id="lounge-feedback" role="status"></p>
-            <p id="lounge-reset-info">이번 업데이트 후에는 기존에 사용하셨더라도 다시 체크하고 위험 안내를 확인한 뒤 저장해야 실행됩니다.</p>
+            <p id="lounge-reset-info">사용하려면 체크하고 위험 안내를 확인한 뒤 저장해 주세요. 처리 간격만 바꿔도 자동 실행은 켜지지 않습니다.</p>
+            <div class="lounge-pacing-row">
+              <label for="lounge-pacing">미션 처리 간격</label>
+              <select id="lounge-pacing" aria-describedby="lounge-pacing-status" disabled>
+                <option value="sequential">바로 이어서 (기본)</option>
+                <option value="pairs">2개씩 · 0.5~1초 쉬기</option>
+              </select>
+              <span id="lounge-pacing-status" role="status">간격만 즉시 저장돼요.</span>
+            </div>
+            <p id="lounge-pacing-hint" hidden>한 건씩 확인하고 두 건을 누를 때마다 다음 묶음 전에 쉬어요. 6건은 2+2+2, 7건은 2+2+2+1로 처리해요.</p>
             <p>한국 시간 기준 평일 자정에 키메디 닥터라운지 미션을 확인하고, 수령 가능한 미션의 포인트 받기 버튼을 하나씩 순서대로 처리합니다.</p>
             <p><strong>00:00:04 준비 · 00:01:04 수령 시도</strong></p>
             <p>모바일판과 PC판에서 같은 계정으로 중복 실행될 수 있으니 한 기기에서만 켜 주세요.</p>
@@ -150,8 +159,8 @@
   <dialog id="lounge-notice" aria-labelledby="lounge-notice-heading">
     <h2 id="lounge-notice-heading" tabindex="-1" autofocus>업데이트 후 꼭 확인해 주세요</h2>
     <p><strong>키메디 자정 포인트 사용 설정 변경</strong></p>
-    <p>이번 업데이트부터 키메디 자정 포인트 자동 실행 기능이 기본적으로 꺼집니다.</p>
-    <p>기존에 사용하셨던 분도 반드시 다시 설정해야 작동합니다.</p>
+    <p>preview.63부터 키메디 자정 포인트 자동 실행은 기본으로 꺼져 있습니다.</p>
+    <p>preview.62 이전 설정으로 사용하셨다면 다시 설정해 주세요. preview.63에서 동의하고 저장한 설정은 유지됩니다.</p>
     <h3>설정 방법</h3>
     <ol>
       <li>키메디 자정 포인트 설정 메뉴 열기<br><strong>자동 실행 → 자동 실행 설정 → 키메디 자정 포인트</strong></li>
@@ -159,7 +168,7 @@
       <li>사용 위험 안내 확인 및 동의</li>
       <li>설정 저장</li>
     </ol>
-    <p>기존 실행 시작 시각은 그대로 유지되며, 미션별 포인트 수령 시도를 하나씩 순서대로 처리하도록 변경했습니다.</p>
+    <p>실행 시각은 그대로입니다. 기본 설정은 각 미션을 확인한 뒤 바로 이어서 처리합니다. 「미션 처리 간격」에서 두 건마다 0.5~1초씩 쉬도록 바꿀 수 있습니다.</p>
     <p>이미 저장된 로그인 정보와 기타 설정은 유지됩니다.</p>
     <p id="lounge-notice-error" role="alert"></p>
     <div class="query-controls"><button id="lounge-notice-ok" type="button" class="primary">확인</button></div>

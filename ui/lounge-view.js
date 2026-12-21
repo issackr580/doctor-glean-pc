@@ -5,8 +5,10 @@ export function setupLounge(api,refresh){
  const panel=byId('panel-automation'),settings=byId('automation-settings');
  const toggle=byId('lounge-enabled'),save=byId('lounge-save'),status=byId('lounge-status');
  const feedback=byId('lounge-feedback'),warning=byId('lounge-warning');
+ const pacing=byId('lounge-pacing'),pacingStatus=byId('lounge-pacing-status'),pacingHint=byId('lounge-pacing-hint');
  const notice=byId('lounge-notice'),ok=byId('lounge-notice-ok'),error=byId('lounge-notice-error');
  let current,token,preparing,saving=false,noticeShown=false,noticeDue=false;
+ let running=false,pacingBusy=false,pacingMessage='';
  const visible=()=>!document.hidden&&!panel.hidden&&settings.open;
  function paint(){
   const unavailable=!current||current.storageUnavailable;
@@ -16,10 +18,31 @@ export function setupLounge(api,refresh){
   status.textContent=stateLabels[state];
   toggle.checked=!!(enabled||token);
   toggle.disabled=saving||!!preparing||(unavailable&&!enabled);
-  save.disabled=!token||saving||unavailable;
+  save.disabled=!token||saving||unavailable||pacingBusy;
+  if(!pacingBusy)pacing.value=current?.pacing==='pairs'?'pairs':'sequential';
+  pacing.disabled=unavailable||running||pacingBusy||saving||!!preparing;
+  pacingHint.hidden=pacing.value!=='pairs';
+  pacingStatus.textContent=running?'실행이 끝난 뒤 바꿀 수 있어요.':pacingBusy?'간격을 저장하고 있어요.':pacingMessage||'간격만 즉시 저장돼요.';
   byId('lounge-reset-info').hidden=!!(enabled||token);
   if(unavailable)feedback.textContent='저장 상태를 확인하지 못했어요. 저장 공간과 파일 권한을 확인해 주세요.';
  }
+ // Pacing is a separate preference. Never submit or discard a pending approval here.
+ pacing.onchange=async()=>{
+  if(!visible()||pacing.disabled||warning.open){paint();return;}
+  const value=pacing.value;
+  pacingBusy=true;
+  paint();
+  try{
+   const result=await api.setLoungePacing(value);
+   pacingMessage=result?.ok?'간격만 저장했어요.':'간격을 저장하지 못했어요.';
+   await refresh();
+  }catch{
+   pacingMessage='간격 저장 결과를 확인하지 못했어요.';
+  }finally{
+   pacingBusy=false;
+   paint();
+  }
+ };
  // Acknowledgement is temporary and belongs only to this open settings view.
  function discard(){
   if(warning.open)warning.close();
@@ -55,7 +78,7 @@ export function setupLounge(api,refresh){
   const approval=token;
   saving=true;
   token=undefined;
-  toggle.disabled=save.disabled=true;
+  toggle.disabled=save.disabled=pacing.disabled=true;
   feedback.textContent='저장하고 있어요.';
   try{
    const result=await (enable?api.saveLounge(approval):api.setFeature('lounge',false));
@@ -108,6 +131,7 @@ export function setupLounge(api,refresh){
  };
  function render(state){
   current=state.automation.loungeSettings;
+  running=state.automation.active==='lounge';
   if(!state.terms.accepted||current?.storageUnavailable)discard();
   paint();
   noticeDue=current?.noticePending&&state.terms.accepted&&!['installing','starting'].includes(state.update?.status);
