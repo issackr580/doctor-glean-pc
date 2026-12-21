@@ -120,3 +120,30 @@ test('unreadable pacing fails closed and failed writes do not change the current
  rmSync(file,{recursive:true});writeFileSync(file,JSON.stringify({mode:'other',runs:[]}));
  assert.equal(s.store().features().lounge,false);
 });
+test('a disabled but due reservation cannot starve the one-click queue or the next midnight alarm',async t=>{
+ const s=setup(t),a=s.app(),start=due-4000;
+ t.after(()=>a.close());
+ a.ledger.setPaused(false);a.options.selectDaily([]);
+ a.store.saveLoungeConsent(true);
+ const event={date,time:'00:00',site:'doctorville',title:'synthetic'};
+ a.store.putEntry({...event,key:a.store.entryKey(event),start,due:start-3000000,deadline:start+600000,nextAt:start-3000000,
+  status:'reserved',slot:0,retries:0,attempts:[],entryAttempted:false});
+ let batches=0,catalogs=0,alarms=0;
+ const run=a.daily.run.bind(a.daily);
+ a.daily.run=async(...args)=>{
+  // Bound a failing implementation so the microtask queue cannot hang the suite.
+  if(++batches>2)a.close();
+  return run(...args);
+ };
+ a.queueCatalog=()=>catalogs++;
+ a.lounge.run=async()=>{alarms++;};
+ s.at(start+1000);
+ assert.equal(a.store.features().entry,false);assert.equal(a.quick().ok,true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(batches,1);assert.equal(catalogs,1);assert.deepEqual(a.pendingDaily,[]);
+ assert.equal(a.store.entries()[0].status,'reserved');
+ s.at(due);a.tick();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(alarms,1);assert.equal(a.ledger.snapshot().paused,false);
+ a.store.setFeature('entry',true);
+ assert.equal(a.daily.shouldYield(),true);
+});

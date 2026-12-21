@@ -18,7 +18,7 @@ export class AutomationController{
   this.quizSchedule=new IntermdFollowupSchedule(join(dirname(file),'morning-schedule-v1.json'));this.store.recover();
   const common={ledger,store:this.store,createPage,createInspectionPage,isManualOpen,onChange:()=>{onChange();},onEvent,now};
   this.quiz=new DoctorvilleQuizRunner(common);
-  this.daily=new DailyRunner({...common,quiz:this.quiz,shouldYield:()=>this.allowed()&&!!(this.entry.due(this.now())||this.entry.revisionDue())});
+  this.daily=new DailyRunner({...common,quiz:this.quiz,shouldYield:()=>this.allowed()&&this.store.features().entry&&!!(this.entry.due(this.now())||this.entry.revisionDue())});
   this.survey=new SurveyRunner({file:join(dirname(file),'surveys-v1.json'),options,allowed:()=>true,onChange,now,
    canRead:()=>!this.sleeping&&this.allowed()&&!isManualOpen?.('doctorville')&&surveyAllowed(),context:surveyContext,
    catalog:date=>this.catalog(date).doctorville,jobs:date=>this.store.entries(date),createPage:createInspectionPage,notify:notifySurvey});
@@ -125,9 +125,10 @@ export class AutomationController{
    const entry=this.allowed()&&features.entry?this.entry.due(now,this.active==='schedule'?this.entry.active?.job.key:undefined):null;
    const loungeDue=this.allowed()&&features.lounge&&now>=this.loungeAt&&now<this.loungeAt+60000+20000&&!this.store.day(kstDate(now)).lounge;
    if(this.active){
-    if((entry||loungeDue||this.entry.revisionDue())&&this.active==='daily'&&!this.daily.claimPending)this.daily.cancel('entry_priority');
+    const urgent=entry||loungeDue||(features.entry&&this.allowed()&&this.entry.revisionDue());
+    if(urgent&&this.active==='daily'&&!this.daily.claimPending)this.daily.cancel('entry_priority');
     if(entry&&this.active==='lounge')this.lounge.cancel();
-    if((entry||loungeDue||this.entry.revisionDue())&&['survey','survey_reminder'].includes(this.active))this.survey.cancel();
+    if(urgent&&['survey','survey_reminder'].includes(this.active))this.survey.cancel();
     if(entry&&this.active==='prepare'||(entry||loungeDue)&&['preflight','schedule'].includes(this.active)){this.preflightBatch?.abort();this.entry.cancel();}return;
    }
    if(entry){
