@@ -113,7 +113,7 @@ export class WorkflowStore{
   const raw=this.data.days[day]??{daily:{}};const daily={};
   for(const task of DAILY_TASKS)if(raw.daily[task.key])daily[task.key]=cleanReceipt(raw.daily[task.key],raw.daily[task.key].checkedAt);
   const out={daily};for(const key of ['morning','lounge','quizAuto','survey'])if(raw[key])out[key]=cleanReceipt(raw[key],raw[key].checkedAt);
-  if(out.lounge)out.lounge=this.loungeEvidence.read(day,out.lounge);
+  if(out.lounge)out.lounge={...this.loungeEvidence.read(day,out.lounge),...this.loungeSettings.timingFor(out.lounge)};
   const quiz=out.quizAuto;
   if(includeAnswers&&this.answer?.date===day&&kstDate(this.now())===day&&quiz&&
     (quiz.status==='pending'&&quiz.reason==='api_read_only_ready'&&this.answer.checkedAt===quiz.checkedAt||
@@ -132,7 +132,10 @@ export class WorkflowStore{
   const row=cleanReceipt(raw,now);
   if(DAILY_TASKS.some(task=>task.key===key))next.days[day].daily[key]=row;else next.days[day][key]=row;
   this.#save(next);
-  if(key==='lounge')return this.loungeEvidence.record(day,row,raw);
+  if(key==='lounge'){
+   if(row.finishedAt)this.loungeSettings.recordTiming(raw);
+   return this.loungeEvidence.record(day,row,raw);
+  }
   if(key==='quizAuto'&&row.status==='pending'&&row.reason==='api_read_only_ready'&&row.submitted!==true&&
      kstDate(now)===day&&day===kstDate(this.now())&&quizAnswers(raw.answers)){
    this.answer={version:1,date:day,checkedAt:now,answers:[...raw.answers]};

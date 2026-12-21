@@ -13,25 +13,47 @@ export async function exerciseLounge(check,root,date){
  const names=['개원·경영','마케팅','세무·법무','의료기기','금융','어벤져스 Pack','브랜드 스테이션'];
  const partition='pc-lounge-synthetic',address='https://www.keymedi.com/drlounge';
  const opensAt=kstInstant(date,'00:01:04'),closesAt=opensAt+20000;
- let size=7,loads=0,posts=0;
+ let size=7,loads=0,posts=0,metrics,held;
  const delayed=Promise.withResolvers();
- await session.fromPartition(partition).protocol.handle('https',request=>{
+ const respond=(body,options)=>{
+  const response=new Response(body,options);
+  if(metrics){
+   metrics.responseBytes+=Buffer.byteLength(body);
+   if(response.status>=300&&response.status<400)metrics.redirects++;
+  }
+  return response;
+ };
+ await session.fromPartition(partition).protocol.handle('https',async request=>{
   if(request.method==='POST'){
    posts++;
+   if(metrics){
+    assert.equal(new URL(request.url).pathname,'/synthetic-mission');
+    const limited=++metrics.post===2&&held;
+    if(limited)await held.promise;
+    return respond('{}',{status:limited?429:200});
+   }
    if(new URL(request.url).pathname==='/delayed')return delayed.promise;
    const code=Number(new URL(request.url).pathname.slice(1));
    return code===0?Response.error():new Response('{}',{status:code});
   }
   assert.equal(request.url,address);loads++;
+  if(metrics)metrics.get++;
   const rows=names.map((n,i)=>size===6&&i===5?'':`<dl><dt>${n} 체험하기</dt><dd><button data-slot="${i}">포인트 받기</button></dd></dl>`).join('');
-  return new Response(`<!doctype html><meta charset="utf-8"><main><section><h3>미션 보기</h3><div id="progress">0 / ${size}</div>${rows}</section></main>
+  return respond(`<!doctype html><meta charset="utf-8"><main><section><h3>미션 보기</h3><div id="progress">0 / ${size}</div>${rows}</section></main>
    <script>
     Date.now=()=>${opensAt+100};
     Object.defineProperty(performance,'timeOrigin',{value:${opensAt+1}});
     window.clicks=[];window.bs=[...document.querySelectorAll('button')];
     for(const b of bs)b.onclick=()=>{
-     clicks.push(Number(b.dataset.slot));b.disabled=true;b.textContent='성공';
-     document.querySelector('#progress').textContent=clicks.length+' / ${size}';
+     clicks.push(Number(b.dataset.slot));
+     const settle=()=>{
+      b.disabled=true;b.textContent='성공';
+      document.querySelector('#progress').textContent=clicks.length+' / ${size}';
+     };
+     if(${!!metrics})window.receipt=fetch('/synthetic-mission',{method:'POST'}).then(async r=>{
+      await r.text();if(r.ok)settle();return r.status;
+     });
+     else settle();
     };
    </script>`,{headers:{'content-type':'text/html; charset=utf-8'}});
  });
@@ -39,34 +61,88 @@ export async function exerciseLounge(check,root,date){
 
  // Run through the real scheduler worker, file ledger, page owner and DOM.
  for(size of [6,7]){
-  const file=join(root,'lounge-'+size+'.json'),ledger=new LocalState(file);
+  const direct=await exercisePacing('sequential');
+  const paired=await exercisePacing('pairs');
+  assert.deepEqual(direct,paired);
+  check(size+' mission pacing preserves one document, one POST per mission, response bytes and zero redirects',
+   direct.get===1&&direct.post===size&&direct.responseBytes>0&&direct.redirects===0);
+ }
+ await exercisePacing('pairs','confirm');
+ await exercisePacing('pairs','429');
+ metrics=held=undefined;
+
+ async function exercisePacing(pacing,scenario='ok'){
+  const dir=join(root,'lounge-'+size+'-'+pacing+'-'+scenario);
+  const file=join(dir,'state.json'),ledger=new LocalState(file);
   ledger.setPaused(false);
-  const store=new WorkflowStore(join(root,'lounge-workflows-'+size+'.json'));
+  const store=new WorkflowStore(join(dir,'workflows.json'));
   store.saveLoungeConsent(true);
+  if(pacing==='pairs')store.loungeSettings.setPacing(pacing);
+  metrics={get:0,post:0,redirects:0,responseBytes:0};
+  held=scenario==='429'?Promise.withResolvers():undefined;
   const before=loads,steps=[],slots=size===6?[0,1,2,3,4,6]:[0,1,2,3,4,5,6];
-  let now=opensAt+100;
-  const runner=new LoungeRunner({ledger,store,now:()=>now,sleep:async()=>{now+=33000;},createPage:(...args)=>{
+  let now=opensAt+100,claims=0,contents;
+  const sleep=async ms=>{
+   assert.equal(ms,750);
+   assert.equal(Object.keys(ledger.snapshot().jobs).length,claims);
+   steps.push('pause');now+=ms;
+   if(held){
+    // Deliver the actual Chromium response between pairs, before another ticket.
+    held.resolve();
+    assert.equal(await contents.executeJavaScript('window.receipt'),429);
+   }
+  };
+  const runner=new LoungeRunner({ledger,store,now:()=>now,random:()=>0.5,sleep,createPage:(...args)=>{
    const page=create(...args),call=page.call.bind(page);
+   contents=page.root.webContents;
    page.call=async(name,inputs,options)=>{
     const {mode,mask}=inputs[0];
     steps.push(mode);
     if(mode==='claim'){
      const jobs=Object.values(JSON.parse(readFileSync(file,'utf8')).jobs);
      assert.deepEqual(jobs.filter(job=>job.state==='attempting').map(job=>1<<job.slot),[mask]);
-     assert.equal(jobs.length,(steps.length/2));
+     assert.equal(jobs.length,++claims);
     }
     const result=await call(name,inputs,options);
-    if(mode==='claim')assert.deepEqual(await page.root.webContents.executeJavaScript('clicks'),slots.slice(0,steps.length/2));
+    if(mode==='claim'){
+     assert.deepEqual(await contents.executeJavaScript('clicks'),slots.slice(0,claims));
+     if(!held||claims!==2)assert.equal(await contents.executeJavaScript('window.receipt'),200);
+     if(scenario==='confirm'&&claims===1)
+      await contents.executeJavaScript(`document.body.insertAdjacentHTML('beforeend','<dialog open>확인</dialog>')`);
+    }
     return result;
    };return page;
   }});
   await runner.run(date,opensAt);
-  const row=store.day(date).lounge;
-  assert.deepEqual(steps,[...slots.flatMap(()=>['inspect','claim']),'inspect']);
-  check(size+' original claims each follow an individual saved ticket and fresh read without reload',
+  const row=new WorkflowStore(join(dir,'workflows.json')).day(date).lounge;
+  assert.equal(row.pacing,pacing);
+  assert.equal(row.pairWaits,steps.filter(step=>step==='pause').length);
+  assert.equal(row.pairWaitMs,now-opensAt-100);
+  console.log('LOUNGE_FIXTURE',JSON.stringify({size,pacing,scenario,claims,reads:row.reads,waitMs:row.pairWaitMs,...metrics}));
+  if(scenario==='confirm'){
+   check('a confirmation after the first click blocks the second ticket even inside a pair',
+    row.status==='blocked'&&row.reason==='manual_confirmation'&&row.attemptMask===1&&row.sentMask===1&&
+    Object.keys(ledger.snapshot().jobs).length===1&&claims===1&&metrics.post===1&&metrics.get===1&&now===opensAt+100);
+   return;
+  }
+  if(scenario==='429'){
+   assert.equal(row.reason,'site_wait');
+   check('429 while waiting after two clicks prevents the third ticket, click and POST',
+    row.status==='blocked'&&row.attemptMask===3&&row.sentMask===3&&row.successMask===1&&
+    Object.keys(ledger.snapshot().jobs).length===2&&claims===2&&metrics.post===2&&metrics.get===1&&now===opensAt+850);
+   return;
+  }
+  const expected=['inspect'];
+  for(let i=1;i<=size;i++){
+   expected.push('claim','inspect');
+   if(pacing==='pairs'&&i%2===0&&i<size)expected.push('pause','inspect');
+  }
+  assert.deepEqual(steps,expected);
+  check(size+' '+pacing+' claims each follow an individual saved ticket and fresh read without reload',
    row.status==='complete'&&row.sentMask===(size===6?95:127)&&row.successMask===row.sentMask&&loads-before===1);
   await runner.run(date,opensAt);
-  check(size+' settled missions cannot run twice',loads-before===1);
+  check(size+' '+pacing+' settled missions cannot run twice',loads-before===1&&metrics.post===size);
+  return metrics;
  }
  size=7;
  const visit=async run=>{

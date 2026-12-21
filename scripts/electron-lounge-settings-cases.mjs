@@ -8,6 +8,12 @@ export async function loungeSettingsCases({control,evaluate,state,check,until,re
   document.getElementById('lounge-enabled'),document.getElementById('lounge-save'),
   document.getElementById('lounge-warning'),document.getElementById('lounge-status').textContent)`);
  const unset=()=>ui("!warning.open&&!box.checked&&!box.disabled&&save.disabled&&status.includes('사용 안 함')");
+ const pacingIs=value=>evaluate(`!document.getElementById('lounge-pacing').disabled&&document.getElementById('lounge-pacing').value===${JSON.stringify(value)}`);
+ async function selectPacing(value){
+  await evaluate(`(()=>{const select=document.getElementById('lounge-pacing');
+   select.value=${JSON.stringify(value)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until(async()=>await pacingIs(value)&&(await read()).pacing===value);
+ }
  async function inactive(){
   const {features,loungeSettings:s}= (await state()).automation;
   return !features.lounge&&!s.enabled&&!s.consented&&!s.scheduled&&!s.storageUnavailable;
@@ -52,6 +58,12 @@ export async function loungeSettingsCases({control,evaluate,state,check,until,re
 
  await openSettings();
  check('opening settings does not open a risk warning',await unset());
+ check('an upgraded profile keeps the original pace and rejects arbitrary pacing',
+  await pacingIs('sequential')&&!(await evaluate("window.doctorGlean.setLoungePacing('unlimited')")).ok&&
+  (await read()).pacing==='sequential');
+ await selectPacing('pairs');
+ check('pair pacing alone cannot open the risk warning, grant consent or schedule a claim',
+  await unset()&&await inactive()&&await evaluate("!document.getElementById('lounge-pacing-hint').hidden"));
  for(const dismissal of ['lounge-cancel','lounge-close','Escape']){
   await click('lounge-enabled');
   await until(()=>shown('lounge-warning'));
@@ -66,6 +78,9 @@ export async function loungeSettingsCases({control,evaluate,state,check,until,re
  }
  await acceptRisk();
  check('risk confirmation alone cannot start or schedule lounge',await inactive());
+ await selectPacing('sequential');
+ check('changing pace with an unsaved approval leaves save available without enabling lounge',
+  await inactive()&&await ui("!warning.open&&box.checked&&!save.disabled")&&await evaluate("document.getElementById('lounge-pacing-hint').hidden"));
  await click('tab-agenda');await openSettings();
  check('switching tabs discards unsaved consent',await unset()&&await inactive());
  await acceptRisk();
@@ -84,7 +99,10 @@ export async function loungeSettingsCases({control,evaluate,state,check,until,re
  await hideAndShow();
  check('a stale save from before tray hide cannot enable lounge',
   !(await evaluate(`window.doctorGlean.saveLounge(${JSON.stringify(pending.token)})`)).ok&&await inactive());
- await acceptRisk();await click('lounge-save');
+ await acceptRisk();
+ await selectPacing('pairs');
+ check('changing pace cannot consume pending approval',await inactive()&&await ui("box.checked&&!save.disabled"));
+ await click('lounge-save');
  await until(()=>ui("box.checked&&!box.disabled&&save.disabled&&status.includes('일시 중지')"));
  const saved=await read();
  check('explicit save persists consent and respects the existing global pause',
@@ -96,7 +114,12 @@ export async function loungeSettingsCases({control,evaluate,state,check,until,re
  await until(()=>ui('!box.disabled&&box.checked'));
  check('reloading the saved control requires no new notice or risk decision',
   !await shown('lounge-notice')&&!await shown('lounge-warning')&&(await read()).consented);
- await openSettings();await click('lounge-enabled');
+ await openSettings();
+ check('the separate pace setting survives reload',await pacingIs('pairs')&&(await read()).pacing==='pairs');
+ await selectPacing('sequential');
+ check('switching back to sequential retains the saved consent and global pause',
+  (await read()).consented&&await ui("box.checked&&!warning.open&&save.disabled&&status.includes('일시 중지')"));
+ await click('lounge-enabled');
  await until(unset);
  check('unchecking turns lounge off without a second warning',await inactive());
  await click('lounge-enabled');await until(()=>shown('lounge-warning'));

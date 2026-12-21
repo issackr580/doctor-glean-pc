@@ -32,7 +32,7 @@ for(const old of [true,false])test('upgrade ignores old lounge='+old+' and keeps
  mkdirSync(join(s.dir,'browser'));
  for(const p of paths)writeFileSync(join(s.dir,p),'synthetic untouched');
  const migrated=s.store();
- assert.deepEqual(migrated.loungeSettings.snapshot(),{enabled:false,consented:false,noticePending:true,storageUnavailable:false});
+ assert.deepEqual(migrated.loungeSettings.snapshot(),{enabled:false,consented:false,noticePending:true,storageUnavailable:false,pacing:'sequential'});
  assert.deepEqual(JSON.parse(readFileSync(s.file)),{...prev,features:{...prev.features,lounge:false}});
  assert.deepEqual(migrated.day(yesterday),before.day(yesterday));
  assert.throws(()=>migrated.setFeature('lounge',true));
@@ -91,4 +91,32 @@ test('bounded report distinguishes intent, dispatch, explicit payout and duplica
  assert.equal(r.missions[1].attempted&&!r.missions[1].clicked&&r.missions[1].unconfirmed,true);
  assert.equal(r.missions[2].duplicateExcluded,true);assert.equal(r.reason,'forbidden');
  assert.equal(r.result,'blocked');assert.ok(!JSON.stringify(report).includes('synthetic private field'));a.close();
+});
+test('pacing changes neither grant nor remove consent and keep the previous consent file unchanged',t=>{
+ const s=setup(t),store=s.store();
+ const off=readFileSync(s.opt,'utf8');
+ assert.equal(store.loungeSettings.pacing,'sequential');
+ for(const value of [true,2,{},null,'fast',''])assert.throws(()=>store.loungeSettings.setPacing(value),/invalid_setting/);
+ store.loungeSettings.setPacing('pairs');
+ assert.equal(readFileSync(s.opt,'utf8'),off);
+ const first=s.store();
+ assert.equal(first.loungeSettings.pacing,'pairs');assert.equal(first.features().lounge,false);
+ first.saveLoungeConsent(true);
+ const on=readFileSync(s.opt,'utf8');
+ first.loungeSettings.setPacing('sequential');
+ assert.equal(readFileSync(s.opt,'utf8'),on);assert.equal(s.store().features().lounge,true);
+ first.setFeature('lounge',false);
+ assert.equal(s.store().features().lounge,false);
+});
+test('unreadable pacing fails closed and failed writes do not change the current preference',t=>{
+ const s=setup(t),store=s.store(),file=join(s.dir,'lounge-pacing-v1.json');
+ store.setFeature('brand',true);store.saveLoungeConsent(true);
+ mkdirSync(file);
+ assert.throws(()=>store.loungeSettings.setPacing('pairs'));
+ assert.equal(store.loungeSettings.pacing,'sequential');
+ const restarted=s.store();
+ assert.equal(restarted.loungeSettings.snapshot().storageUnavailable,true);
+ assert.equal(restarted.features().lounge,false);assert.equal(restarted.features().brand,true);
+ rmSync(file,{recursive:true});writeFileSync(file,JSON.stringify({mode:'other',runs:[]}));
+ assert.equal(s.store().features().lounge,false);
 });

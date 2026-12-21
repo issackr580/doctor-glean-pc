@@ -151,6 +151,10 @@ main { max-width: 1040px; padding: 20px 26px 36px; }
 #lounge-settings { border-block: 1px solid #dfebe6; padding: 14px 0; }
 #lounge-settings .section-heading { margin: 0 0 6px; gap: 10px; }
 #lounge-settings h3 { margin: 0; }
+.lounge-pacing-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0 6px; font-size: 13px; }
+#lounge-pacing { max-width: 100%; font: inherit; color: inherit; border: 1px solid #bed7ce; border-radius: 7px; padding: 6px; background: white; }
+#lounge-pacing:disabled { opacity: .6; }
+#lounge-pacing-status { color: #4d645b; }
 #lounge-settings p { margin: 5px 0; color: #4d645b; font-size: 13px; }
 #lounge-settings #lounge-feedback, #lounge-notice-error { color: #86511c; font-weight: 600; }
 #lounge-status { font-size: 12px; font-weight: 600; border-radius: 6px; padding: 4px 9px; background: #eff3f2; }

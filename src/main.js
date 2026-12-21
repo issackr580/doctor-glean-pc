@@ -657,6 +657,11 @@ function ipc(){
     if(!visibleControl())return {ok:false};
     automation.store.loungeSettings.dismissNotice();notify();return {ok:true};
   });
+  registerIPC('pc:lounge-pacing',mode=>{
+    if(!visibleControl()||automation.active==='lounge'||automation.lounge.busy)return {ok:false};
+    automation.store.loungeSettings.setPacing(mode);
+    notify();return {ok:true};
+  });
   registerIPC('pc:lounge-prepare',()=>{
     loungeApproval=null;
     const settings=automation.store.loungeSettings.snapshot();

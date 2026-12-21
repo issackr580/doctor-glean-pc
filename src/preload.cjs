@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('doctorGlean',Object.freeze({
   setCredentialAutomatic:(site,value)=>ipcRenderer.invoke('pc:credential-automatic',site,value),
   removeCredential:site=>ipcRenderer.invoke('pc:credential-remove',site),
   cancelCredential:site=>ipcRenderer.invoke('pc:credential-cancel',site),
+  setLoungePacing:mode=>ipcRenderer.invoke('pc:lounge-pacing',mode),
   prepareLounge:()=>ipcRenderer.invoke('pc:lounge-prepare'),
   saveLounge:token=>ipcRenderer.invoke('pc:lounge-save',token),
   cancelLounge:()=>ipcRenderer.invoke('pc:lounge-cancel'),
