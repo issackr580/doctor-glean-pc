@@ -4,14 +4,14 @@
     "schemaVersion": 1,
     "repository": "issackr580/doctor-glean-pc",
     "channel": "preview",
-    "issuedAt": 1797866219669,
+    "issuedAt": 1798251479395,
     "targets": [
       {
         "edition": "distribution",
-        "version": "0.1.0-preview.64",
+        "version": "0.1.0-preview.65",
         "electronVersion": "45.0.0",
-        "sourceCommit": "1aacac1fb5a8fec0434cf2eee83b62b9dbb4df29",
-        "page": "https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.64",
+        "sourceCommit": "eb9a683dd8b27fb3172aa35404f7b417db359406",
+        "page": "https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.65",
         "compatibleVersions": [
           "0.1.0-preview.20",
           "0.1.0-preview.21",
@@ -56,21 +56,22 @@
           "0.1.0-preview.60",
           "0.1.0-preview.61",
           "0.1.0-preview.62",
-          "0.1.0-preview.63"
+          "0.1.0-preview.63",
+          "0.1.0-preview.64"
         ],
         "patch": {
-          "name": "doctor-glean-pc-patch-v0.1.0-preview.63-to-v0.1.0-preview.64-windows-x64.zip",
-          "size": 659823,
-          "sha256": "c252ec3ba1560ab771d3a833ca920b68913f793119905d6150e56fd529e2d3e2",
-          "url": "https://github.com/issackr580/doctor-glean-pc/releases/download/pc-v0.1.0-preview.64/doctor-glean-pc-patch-v0.1.0-preview.63-to-v0.1.0-preview.64-windows-x64.zip"
+          "name": "doctor-glean-pc-patch-v0.1.0-preview.64-to-v0.1.0-preview.65-windows-x64.zip",
+          "size": 663283,
+          "sha256": "9b53ffa8197ee1253c28fec9b2db752bc20e9c7055e0b8cace8a9a215ca19b83",
+          "url": "https://github.com/issackr580/doctor-glean-pc/releases/download/pc-v0.1.0-preview.65/doctor-glean-pc-patch-v0.1.0-preview.64-to-v0.1.0-preview.65-windows-x64.zip"
         }
       },
       {
         "edition": "developer",
-        "version": "0.1.0-preview.64",
+        "version": "0.1.0-preview.65",
         "electronVersion": "45.0.0",
-        "sourceCommit": "1aacac1fb5a8fec0434cf2eee83b62b9dbb4df29",
-        "page": "https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-ab664d639d2c5b9bb972",
+        "sourceCommit": "eb9a683dd8b27fb3172aa35404f7b417db359406",
+        "page": "https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-332a34badb5e4880e052",
         "compatibleVersions": [
           "0.1.0-preview.20",
           "0.1.0-preview.21",
@@ -115,16 +116,17 @@
           "0.1.0-preview.60",
           "0.1.0-preview.61",
           "0.1.0-preview.62",
-          "0.1.0-preview.63"
+          "0.1.0-preview.63",
+          "0.1.0-preview.64"
         ],
         "patch": {
-          "name": "doctor-glean-pc-developer-patch-v0.1.0-preview.63-to-v0.1.0-preview.64-windows-x64.zip",
-          "size": 678735,
-          "sha256": "38957631d89f335e015d926909b9b7c83daa1660912fcde9bbd955262c5cb4ae",
-          "url": "https://github.com/issackr580/doctor-glean-pc/releases/download/untagged-ab664d639d2c5b9bb972/doctor-glean-pc-developer-patch-v0.1.0-preview.63-to-v0.1.0-preview.64-windows-x64.zip"
+          "name": "doctor-glean-pc-developer-patch-v0.1.0-preview.64-to-v0.1.0-preview.65-windows-x64.zip",
+          "size": 682225,
+          "sha256": "fac2cbf5e4574e12b4e99548c24c0e993b97cfb4fc4dc0bc16edaafccb969396",
+          "url": "https://github.com/issackr580/doctor-glean-pc/releases/download/untagged-332a34badb5e4880e052/doctor-glean-pc-developer-patch-v0.1.0-preview.64-to-v0.1.0-preview.65-windows-x64.zip"
         }
       }
     ]
   },
-  "signature": "5Z3ARZPe1xb1pCkMC43FtkTNgrQDzL/9G4P5K0gytLWeWbdkNyvYJ4erB3PwS9NpFQAE3EGQrTOMWHR3FbAbBA=="
+  "signature": "qqiPC/dMnW+9lUXJnxhNA94exFz2k1wZQhHGOlSLVWzh++wa0PX86xaeoX9cgQKF3BqOeYG541Y7fY1A2kl9Ag=="
 }

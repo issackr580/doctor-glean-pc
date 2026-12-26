@@ -217,3 +217,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.64 게시 확인
 
 [검증 기록](releases/0.1.0-preview.64.md)에 공개 릴리스와 개발자 Draft, 서명 피드 호환 범위를 기록했다. [GitHub 수동 작업](https://github.com/issackr580/doctor-glean-pc/actions/runs/50831397011)에서 로컬 검증본과 ZIP 5개의 바이트가 일치하는지 확인했다. 첨부한 12개를 다시 받아 대조했고 비로그인 상태에서 일반판 페이지·전체·패치는 HTTP 200, 개발자판 페이지·전체·패치는 HTTP 404를 확인했다.
+
+## preview.65 게시 확인
+
+[검증 기록](releases/0.1.0-preview.65.md)에 두 에디션의 게시와 서명 피드 검증을 정리했다. ZIP 5개를 기존 빌드와 비교하고 첨부 파일 12개를 다시 내려받아 대조했다. 두 에디션의 릴리스 안내에 기존 자동화 사용 중단 공지를 유지했다.
