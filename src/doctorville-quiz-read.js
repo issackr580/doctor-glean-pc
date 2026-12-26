@@ -9,8 +9,8 @@ export async function doctorvilleQuizRead(input){
  const identity=()=>{
   if(location.href!==input.expectedUrl||document.readyState!=='complete'||document.visibilityState!=='visible')throw 'page_changed';
   if(input.date!==today())throw 'day_changed';
+  if([...document.querySelectorAll('iframe,input')].some(e=>visible(e)&&/captcha|turnstile|one.?time|verification/i.test([e.id,e.name,e.getAttribute('src'),e.getAttribute('autocomplete')].join(' '))))throw 'security_check';
   if([...document.querySelectorAll('input[type=password]')].some(visible))throw 'login_required';
-  if([...document.querySelectorAll('iframe,input')].some(e=>visible(e)&&/captcha|turnstile|one.?time|verification/i.test([e.id,e.name,e.getAttribute('src')].join(' '))))throw 'challenge';
   if(visible(document.querySelector('#modalType2'))&&document.querySelector('#modalType2').innerText.trim())throw 'close_previous_notice';
   const ids=document.querySelectorAll('[id="quizId"]');
   if(!ids.length||ids.length===1&&ids[0].value==='')return 0;
@@ -43,7 +43,11 @@ export async function doctorvilleQuizRead(input){
   const endpoint='https://api.doctorville.co.kr/api/product-quiz/'+id;
   timer=setTimeout(cancel,5000);
   const response=await fetch(endpoint,{method:'GET',credentials:'include',mode:'cors',cache:'no-store',redirect:'error',signal:abort.signal});
-  if(!response.ok||response.redirected||response.url!==endpoint)return stop([401,403].includes(response.status)?'login_required':'api_unavailable');
+  if(response.redirected||response.url!==endpoint)return stop('api_unavailable');
+  if(response.status===401)return stop('login_required');
+  if(response.status===403)return stop('security_check');
+  if(response.status===429||response.status===503)return stop('site_wait');
+  if(!response.ok)return stop('api_unavailable');
   if(!/^\s*application\/(?:[a-z0-9!#$&^_.+-]+\+)?json(?:\s*;|\s*$)/i.test(response.headers.get('content-type')||''))return stop('api_content_type');
   const raw=await response.text();if(raw.length>262144)return stop('api_body_limit');
   if(abort.signal.aborted||identity()!==id)return stop('page_changed');

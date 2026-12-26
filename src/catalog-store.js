@@ -16,6 +16,8 @@ const STOP_REASONS=new Set(['bluepharm_active_lists_read','bluepharm_active_list
 function inspectResult(raw){
  const d=raw?.diagnostics??raw?.inspection??{},out={stopReason:STOP_REASONS.has(d.stopReason)?d.stopReason:'unclassified',listStatus:['checked','read'].includes(d.listDetails?.status??d.listStatus)?d.listDetails?.status??d.listStatus:'unknown'};
  for(const key of ['rows','totalRows','undated','untimed','untitled','pages','expansions','unknown','reads','elapsedMs'])if(Number.isSafeInteger(d[key])&&d[key]>=0&&d[key]<=1000000)out[key]=d[key];
+ if(['unexpected_route','reward_layout','unmatched_detail','card_fields'].includes(d.catalogIssue))out.catalogIssue=d.catalogIssue;
+ if(typeof d.clientScriptChanged==='boolean')out.clientScriptChanged=d.clientScriptChanged;
  if(['provider','login','catalog','daily','lounge','brand','quiz','home','other'].includes(d.pageRole))out.pageRole=d.pageRole;
  if(['dns_error','offline','time_limit','certificate_error','load_failed','navigation_cancelled'].includes(d.failure))out.failure=d.failure;
  if(typeof d.calendarAgreement==='boolean')out.calendarAgreement=d.calendarAgreement;

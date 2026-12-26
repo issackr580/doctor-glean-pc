@@ -66,7 +66,7 @@ export class DoctorvilleQuizRunner{
    if(reply.sessionRecovered)reply=await readAnswers();
    if(!valid()||!selectedProduct())throw Error('scope_changed');
    if(reply.status==='stopped'){
-    receipt={status:reply.reason==='already_participated'?'complete':reply.reason==='login_required'?'login':'unknown',reason:safeReason(reply.reason)};return receipt;
+    receipt={status:reply.reason==='already_participated'?'complete':reply.reason==='login_required'?'login':reply.reason==='security_check'?'blocked':'unknown',reason:safeReason(reply.reason)};return receipt;
    }
    if(reply.status!=='ready'||reply.reason!=='api_read_only_ready'||!Array.isArray(reply.answers)||!reply.answers.length||
       reply.answers.length>20||!reply.answers.every(n=>Number.isInteger(n)&&n>=1&&n<=10))throw Error('unknown_result');

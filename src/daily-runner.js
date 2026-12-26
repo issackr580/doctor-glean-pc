@@ -24,7 +24,10 @@ export class DailyRunner{
     if(this.shouldYield()){run.reason='entry_priority';break;}
     const key=run.remaining.shift(),task=taskByKey(key);run.key=key;run.site=task.site;run.claimSent=false;
     const features=this.store.features();if(!readOnly&&!this.taskSelected(key))continue;
-    if(task.kind.startsWith('brand')&&!features.brand)continue;
+    // The brand list has no passive receipt. Its recommendation opens a
+    // tracked detail page, so a status check must leave both rounds alone.
+    const brand=task.kind.startsWith('brand');
+    if(brand&&(!features.brand||readOnly||this.ledger.snapshot().paused))continue;
     if(key==='intermd:quiz'&&![0,6].includes(new Date(date+'T00:00:00Z').getUTCDay())&&this.now()<kstInstant(date,'08:00')){
      if(this.store.day(date).daily[key]?.status!=='complete')this.store.record(date,key,{status:'scheduled',reason:'intermd_quiz_before_open'},this.now());
      completed++;continue;
@@ -40,7 +43,7 @@ export class DailyRunner{
     }
     const day=this.store.day(date),old=day.daily[key];
     if(key==='doctorville:quiz'&&(old?.submitted||day.quizAuto?.submitted||['complete','wrong'].includes(day.quizAuto?.status))){completed++;continue;}
-    if(!readOnly&&(old?.status==='complete'||task.kind.startsWith('brand')&&['ended','none'].includes(old?.status))&&task.kind!=='quiz'){completed++;continue;}
+    if(!readOnly&&(old?.status==='complete'||brand&&['ended','none'].includes(old?.status))&&task.kind!=='quiz'){completed++;continue;}
     if(key==='keymedi:brand2'){
      const first=this.store.day(date).daily['keymedi:brand1'];
      if(first?.status!=='complete'||first.reason!=='brand_reward_success'){
@@ -50,7 +53,7 @@ export class DailyRunner{
     }
     let receipt={status:'unknown',reason:'unknown_result'},taskBegan=this.now(),staleReceipt=false,reads=0,navigations=0,tickets=[],claimAt=0;
     const runId=randomUUID().replace(/-/g,''),emit=(phase,detail={})=>executionEvent(this.onEvent,{area:'automation',phase,site:task.site,kind:task.kind,runId,readOnly,...detail});emit('start');
-    const mayAct=()=>!readOnly&&this.taskSelected(key)&&!this.ledger.snapshot().paused&&(task.kind.startsWith('brand')?this.store.features().brand:this.store.features().dailyClaim)&&allowed();
+    const mayAct=()=>!readOnly&&this.taskSelected(key)&&!this.ledger.snapshot().paused&&(brand?this.store.features().brand:this.store.features().dailyClaim)&&allowed();
     publish(task.label+' 확인 중');
     try{
      if(key==='docple:attendance'&&this.readDocpleAttendance&&!this.ledger.snapshot().paused&&this.taskSelected(key)){
@@ -83,7 +86,9 @@ export class DailyRunner{
        const brandSlot=task.kind==='brand2'?1:0,primary=dailyTicket(task,date,brandSlot,this.now()),confirmation=dailyTicket(task,date,1,this.now());
        const request={site:task.site,kind:task.kind,date,autoClaim:!quizTask&&mayAct(),attempted:this.ledger.consumed(primary),confirmationAttempted:task.key==='keymedi:attendance'&&this.ledger.consumed(confirmation),checkId:date+':'+taskBegan};
        const context=this.receiptContext?.(task.site);
+       const brandDocument=brand?{url:page.url,version:page.version}:null;
        reads++;const reply=await page.call('daily.js',[request]);
+       if(brand&&!run.claimSent&&(!mayAct()||context!==this.receiptContext?.(task.site))){staleReceipt=true;receipt={status:'unknown',reason:'scope_changed'};break;}
        if(reply.reason==='docple_visible_receipt'&&(!allowed()||!this.taskSelected(key)||this.ledger.snapshot().paused||context!==this.receiptContext?.(task.site))){staleReceipt=true;receipt={status:'unknown',reason:'scope_changed'};break;}
        receipt={...reply,reason:safeReason(reply.reason)};
        // A status-only check can observe a manual completion made after the
@@ -106,14 +111,20 @@ export class DailyRunner{
         }else{
          const marker=JSON.stringify([page.url,reply.action.selector,reply.action.label]);if(menuMarkers.has(marker)||++navigations>3){receipt={status:'unknown',reason:'task_limit'};break;}menuMarkers.add(marker);
         }
-        if(!allowed()||claim&&!mayAct())throw Error('scope_changed');
-        const execution=await page.call('daily.js',[{...request,phase:'execute',action:reply.action,allowClaim:claim,...(claim?reply.action.type==='claim_confirm'?{confirmationAttempted:false}:{attempted:false}:{})}],{navigation:true});
+        if(!allowed()||(claim||brand)&&!mayAct())throw Error('scope_changed');
+        const options=brand?{navigation:true,expectedDocument:brandDocument,authorize:()=>mayAct()&&context===this.receiptContext?.(task.site)}:{navigation:true};
+        const execution=await page.call('daily.js',[{...request,phase:'execute',action:reply.action,allowClaim:claim,...(claim?reply.action.type==='claim_confirm'?{confirmationAttempted:false}:{attempted:false}:{})}],options);
         if(claim&&execution.executed===false){this.ledger.releaseUnexecuted(ticket,false);tickets=tickets.filter(t=>t!==ticket);run.claimSent=tickets.length>0;receipt={status:'unknown',reason:execution.reason};break;}
         await this.sleep(600,controller.signal);continue;
        }
        if(['complete','none','offday','scheduled','login','failed'].includes(reply.status)){break;}
        if(reply.status==='pending'&&!run.claimSent){if(request.attempted||request.confirmationAttempted)receipt={status:'unknown',reason:'duplicate_prevented'};break;}
-       if(task.kind.startsWith('brand')&&!run.claimSent&&reply.reason==='brand_recommendation_unavailable'&&this.now()-taskBegan>=30000){receipt={status:'ended',reason:reply.reason,attempted:false};break;}
+       if(brand&&!run.claimSent){
+        if(reply.reason==='brand_control_ambiguous')break;
+        if(reply.reason==='brand_recommendation_unavailable'&&this.now()-taskBegan>=30000){
+         receipt=navigations?{status:'unknown',reason:'navigation_unconfirmed'}:{status:'ended',reason:reply.reason,attempted:false};break;
+        }
+       }
        if(claimAt&&this.now()-claimAt>=45000||!claimAt&&this.now()-taskBegan>=45000)break;
        await this.sleep(900,controller.signal);
       }

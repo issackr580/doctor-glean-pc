@@ -7,6 +7,7 @@ import {SiteWait,observeSiteResponse} from '../src/site-wait.js';
 import {CatalogRunner} from '../src/catalog-runner.js';
 import {NativeCatalogRead} from '../src/native-catalog.js';
 import {kstInstant} from '../src/schedule.js';
+import {allowedNavigation} from '../src/security.js';
 
 test('429 stops fallback at the catalog entry point',async t=>{
  const root=mkdtempSync(join(tmpdir(),'pc-wait-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -46,6 +47,30 @@ test('Docple attributes the first authentication 429 and persists its wait even 
 
 import {workerWait,waitUntil} from '../src/site-wait.js';
 import {writeFileSync} from 'node:fs';
+test('Doctorville quiz GET restrictions stop other windows and persist without permitting API navigation',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'pc-wait-quiz-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const url='https://api.doctorville.co.kr/api/product-quiz/3644',start=1800000000000;
+ assert.equal(allowedNavigation('doctorville',url),false);
+ for(const [statusCode,seconds,delay] of [[403,null,0],[429,360,360000],[429,null,300000],[503,125,125000],[503,null,60000]]){
+  let now=start;
+  const file=join(dir,statusCode+'-'+seconds+'.json'),opts={now:()=>now},gate=new SiteWait(file,opts);
+  const worker=()=>workerWait(gate,'doctorville',new AbortController().signal,()=>0);
+  const first=worker(),second=worker();
+  const details={url,method:'GET',resourceType:'xhr',statusCode,responseHeaders:seconds?{'Retry-After':[String(seconds)]}:{}};
+  for(const bad of [{method:'POST'},{resourceType:'image'},{statusCode:401},{fromCache:true},{url:url+'?extra=1'},{url:url+'/other'},{url:url.replace('3644','0')},{url:url.replace('3644','2147483648')},{url:url.replace('.co.kr','.co.kr.invalid')}]){
+   first.response({...details,...bad});
+   assert.equal(first.allowed(),true);
+  }
+  first.response({...details,resourceType:seconds?'fetch':'xhr'});
+  assert.equal(first.allowed(),false);assert.equal(second.allowed(),false);
+  const restart=new SiteWait(file,opts),row=restart.status('doctorville');
+  assert.equal(row.source,'site_api');assert.equal(row.status,statusCode);assert.equal(row.manual,statusCode===403);
+  assert.equal(restart.allowed('doctorville'),false);assert.equal(restart.allowed('keymedi'),true);
+  now+=delay+60000;
+  if(statusCode===403)assert.equal(restart.allowed('doctorville'),false);
+  else {assert.equal(row.until,start+delay);assert.equal(restart.allowed('doctorville'),true);}
+ }
+});
 test('response scope, revision, stale worker, defaults, restart and storage uncertainty',t=>{
  const path=mkdtempSync(join(tmpdir(),'pc-wait-'));t.after(()=>rmSync(path,{recursive:true,force:true}));
  let now=1800000000000,epoch=0;const initial=now,file=join(path,'gate'),gate=new SiteWait(file,{now:()=>now});

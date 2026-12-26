@@ -199,6 +199,13 @@ export class CatalogRunner{
        }
        confirmCatalogSession=null;
       }
+      if(['doctorville','keymedi'].includes(id)&&reply.done&&(reply.status==='blocked'||reply.status==='review'&&reply.diagnostics?.catalogIssue)){
+       if(id==='doctorville')this.doctorvilleRefresh.invalidate();
+       // Leave the last known list for display only. Do not schedule from an
+       // incomplete layout or reuse a previous application signature.
+       this.store.record(id,date,{...reply,events:[],coverage:false},this.now());
+       break;
+      }
       if(id==='doctorville'&&owner===this.context(id)){
        if(applicationOwner!==owner){applicationOwner=owner;applicationPages.clear();applicationSignatures.length=0;}
        const pageIndex=reply.state?.pages;

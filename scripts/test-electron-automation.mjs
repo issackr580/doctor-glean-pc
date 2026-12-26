@@ -33,7 +33,7 @@ async function run(){
     assert.equal(request.method,'GET');assert.equal(url.pathname,'/api/product-quiz/3644');quizReads++;
     const payload={quizNm:'합성',point:500,applyCnt:0,attemptCount:0,questionList:[{answerNum:1},{answerNum:2},{answerNum:3}]};
     const result=mode==='quiz-conflict'?{data:payload,result:payload}:mode==='quiz-invalid'?{...payload,questionList:[{answerNum:11}]}:payload;
-    return new Response(JSON.stringify(result),{headers:{'content-type':'application/json','access-control-allow-origin':'https://www.doctorville.co.kr','access-control-allow-credentials':'true'}});
+    return new Response(JSON.stringify(result),{status:typeof mode==='number'?mode:200,headers:{'content-type':'application/json','access-control-allow-origin':'https://www.doctorville.co.kr','access-control-allow-credentials':'true'}});
    }
    if(request.method==='POST'){
     const rows=Object.values(JSON.parse(readFileSync(join(root,'state.json'),'utf8')).jobs);
@@ -82,6 +82,15 @@ async function run(){
  check('only a uniquely targeted non-form quiz layer opens once for a lazy ID',delayed.answers?.join(',')==='1,2,3'&&await lazy.root.webContents.executeJavaScript('window.opens===1&&!document.querySelector("input:checked")')&&quizSelections===0&&quiz===0);
  mode='quiz-conflict';check('ambiguous API response cannot surface an answer',(await read()).reason==='api_payload_ambiguous');
  mode='quiz-invalid';check('out-of-range answer is rejected',(await read()).reason==='api_answer_num');
+ const beforeChallenge=quizReads;
+ await lazy.root.webContents.executeJavaScript(`document.body.insertAdjacentHTML('beforeend','<div id="extra-check"><input type="password"><input autocomplete="one-time-code"></div>')`);
+ check('a visible verification prompt takes priority over login and prevents a quiz GET',(await read()).reason==='security_check'&&quizReads===beforeChallenge);
+ await lazy.root.webContents.executeJavaScript("document.querySelector('#extra-check').remove()");
+ for(const [code,reason] of [[401,'login_required'],[403,'security_check'],[429,'site_wait'],[503,'site_wait']]){
+  mode=code;
+  const before=quizReads,result=await read();
+  check('quiz GET '+code+' stops with '+reason+' and no answer or submission',result.status==='stopped'&&result.reason===reason&&!result.answers&&quizReads===before+1&&quizSelections===0&&quiz===0);
+ }
  await lazy.root.webContents.executeJavaScript("document.querySelector('#quizId').remove();document.querySelector('#quizLayerPop').hidden=true;document.querySelector('[aria-controls]').type='submit';");
  const readsBefore=quizReads;
  check('a submit control cannot open the layer or trigger an API read',(await read()).reason==='quiz_open_missing'&&quizReads===readsBefore&&quizSelections===0&&quiz===0);

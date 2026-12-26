@@ -85,8 +85,13 @@ export class SiteWait{
  }
  observe(site,{url,status,retryAfter,resourceType,document=false,api=false,context,method}){
   const provider=siteById(site);let address;try{address=new URL(url);}catch{return false;}
-  if(!provider||address.protocol!=='https:'||address.port||address.username||address.password||!(allowedNavigation(site,url)||site==='doctorville'&&doctorvilleSurveyId(url)||site==='keymedi'&&address.hostname==='api.keymedi.com'||site==='medigate'&&address.origin===MEDIGATE_COUNTER_ORIGIN&&address.pathname===MEDIGATE_COUNTER_PATH))return false;
-  if(!(document||api||['mainFrame','subFrame'].includes(resourceType))||![403,429,503].includes(status))return false;
+  // Observe only the exact product-quiz GET made by doctorvilleQuizRead.
+  // The API origin remains outside the navigation and credential allowlists.
+  const quizId=site==='doctorville'&&method==='GET'&&['xhr','fetch'].includes(resourceType)&&
+   /^https:\/\/api\.doctorville\.co\.kr\/api\/product-quiz\/([1-9]\d{0,9})$/.exec(url)?.[1];
+  const quizRead=!!quizId&&Number(quizId)<=2147483647;
+  if(!provider||address.protocol!=='https:'||address.port||address.username||address.password||!(allowedNavigation(site,url)||quizRead||site==='doctorville'&&doctorvilleSurveyId(url)||site==='keymedi'&&address.hostname==='api.keymedi.com'||site==='medigate'&&address.origin===MEDIGATE_COUNTER_ORIGIN&&address.pathname===MEDIGATE_COUNTER_PATH))return false;
+  if(!(document||api||quizRead||['mainFrame','subFrame'].includes(resourceType))||![403,429,503].includes(status))return false;
   const login=provider.loginUrl&&new URL(provider.loginUrl);
   const source=resourceType==='subFrame'?'frame':document||resourceType==='mainFrame'?
    (login&&address.origin===login.origin&&address.pathname===login.pathname&&(!login.search||address.search===login.search)?'login_document':'document'):
