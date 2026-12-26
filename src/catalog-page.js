@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {allowedNavigation,siteById} from './security.js';
 import {loginNoticeStatus} from './entry-dialog.js';
 import {pageRole} from './page-role.js';
+import {readGuardedCatalog} from './catalog-structure.js';
+import {readLectureIdentity} from '../vendor/identity/lecture-identity.js';
 import {ID_SITES,officialIdentity} from './entry-identity.js';
 import {doctorvilleCatalogSource} from './doctorville-applications.js';
 import {matchCkdDay} from './catalog-api.js';
@@ -129,9 +131,13 @@ export class CatalogPage{
   if(before.loading)return {status:'loading',done:false,events:[]};
   if(!allowedNavigation(this.profile.id,before.url))throw fail('navigation_changed');
   if(before.notice==='blocked')return {site:site.id,status:'blocked',done:true,events:[],coverage:false};
-  if(!site.hosts.includes(new URL(before.url).hostname)||/\/login(?:\/|\.|$)|\/auth\/login|\/sign.?in/i.test(new URL(before.url).pathname))return {site:site.id,status:'login',done:true,events:[],coverage:false};
+  const guarded=site.id==='doctorville'||site.id==='keymedi',url=new URL(before.url);
+  const loginRoute=guarded?pageRole(url.href)==='login':/\/login(?:\/|\.|$)|\/auth\/login|\/sign.?in/i.test(url.pathname);
+  if(!site.hosts.includes(url.hostname)||(!guarded&&loginRoute))return {site:site.id,status:'login',done:true,events:[],coverage:false};
+  const args=[this.profile,date,previous].map(value=>JSON.stringify(value)??'undefined').join(',');
+  const invoke=guarded?`(${readGuardedCatalog})(${args},read,notice,${loginRoute},${site.id==='doctorville'?readLectureIdentity:'null'})`:`read(${args})`;
   const supplement=site.id==='dtalks'?`(${dtalksCalendarCoverage})(result)`:site.id==='ckd'?`(${ckdCalendarCoverage})(result,${JSON.stringify(date)},${matchCkdDay})`:'result';
-  const source=`(()=>{if(document.readyState!=='complete')return JSON.stringify({status:'loading',done:false,events:[]});const notice=(${catalogNotice})(${JSON.stringify(before.notice??'')},${loginNoticeStatus});if(notice)return JSON.stringify({site:${JSON.stringify(site.id)},status:notice,done:true,events:[],coverage:false});const read=${asset(readerName(this.profile),this.profile.id)};const result=read(${JSON.stringify(this.profile)},${JSON.stringify(date)},${JSON.stringify(previous)});return JSON.stringify(${supplement});})()`;
+  const source=`(()=>{if(document.readyState!=='complete')return JSON.stringify({status:'loading',done:false,events:[]});const notice=(${catalogNotice})(${JSON.stringify(before.notice??'')},${loginNoticeStatus});if(notice&&!${guarded})return JSON.stringify({site:${JSON.stringify(site.id)},status:notice,done:true,events:[],coverage:false});const read=${asset(readerName(this.profile),this.profile.id)};const result=${invoke};return JSON.stringify(${supplement});})()`;
   let encoded;
   try{resourceCount('domReads');encoded=await this.#evaluate(source);}catch(error){
    const after=this.#current();
@@ -140,7 +146,7 @@ export class CatalogPage{
   }
   if(typeof encoded!=='string'||encoded.length>2_000_000)throw fail('invalid_response');
   let result;try{result=JSON.parse(encoded);}catch{throw fail('invalid_response');}
-  if(before.loginPopup&&!result.coverage&&!result.events?.length&&!['blocked','login'].includes(result.status)){
+  if(before.loginPopup&&!result.diagnostics?.catalogIssue&&!result.coverage&&!result.events?.length&&!['blocked','login'].includes(result.status)){
    const challenge=await this.#evaluate("!!document.querySelector('iframe[src*=captcha i], input[autocomplete=one-time-code]') || /보안문자|추가 인증|접근 제한|access denied|too many requests/i.test(document.body.innerText)");
    if(challenge===true)return {site:site.id,status:'blocked',done:true,events:[],coverage:false};
    if(challenge===false)return {site:site.id,status:'login',done:true,events:[],coverage:false};

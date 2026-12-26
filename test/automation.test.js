@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {runInNewContext} from 'node:vm';
 import {LocalState} from '../src/local-state.js';
 import {WorkflowStore,cleanEntryInspection} from '../src/workflow-store.js';
 import {DailyRunner} from '../src/daily-runner.js';
 import {EntryRunner} from '../src/entry-runner.js';
 import {LoungeRunner} from '../src/lounge-runner.js';
 import {DoctorvilleQuizRunner} from '../src/doctorville-quiz-runner.js';
+import {doctorvilleQuizRead} from '../src/doctorville-quiz-read.js';
 import {actionAllowed,DAILY_TASKS,dailyDialog} from '../src/automation-policy.js';
 import {kstDate,kstInstant} from '../src/schedule.js';
 import {atomicJson} from '../src/atomic-json.js';
@@ -406,6 +408,29 @@ test('quiz reads answers from the observed product with no dispatch, ticket or d
  assert.equal(Object.keys(ledger.snapshot().jobs).length,0);assert.equal(runner.fuses.summary().quizRecords,0);
  assert.doesNotMatch(JSON.stringify(store.diagnostics()),/테스트 제품|pId|quizId|answers/);
 });
+test('only a quiz API 401 is a login signal; denial and waiting never recover or repeat the GET',async t=>{
+ for(const [status,expected] of [[401,'login_required'],[403,'security_check'],[429,'site_wait'],[503,'site_wait'],[500,'api_unavailable']]){
+  const {root,clock,ledger,store}=setup(t),manager=recoveryManager(root,clock.now,'doctorville');
+  let reads=0,recoveries=0;
+  manager.recover=async()=>{recoveries++;return {status:'unknown'};};
+  const p=page(async(name,[input])=>{
+   if(name==='credential-login.js')return {status:'authenticated'};
+   if(name==='daily.js')return {status:'pending'};
+   if(name==='doctorville-quiz-journey.js')return {status:'navigate',url:'https://www.doctorville.co.kr/product/productView?pId=1',productName:'합성 제품'};
+   assert.equal(name,'doctorville-quiz-read.js');
+   return runInNewContext('('+doctorvilleQuizRead+')(input)',{
+    input,URL,AbortController,setTimeout,clearTimeout,location:{href:p.url},window:{addEventListener(){},removeEventListener(){}},
+    document:{readyState:'complete',visibilityState:'visible',querySelector:()=>null,querySelectorAll:q=>q==='[id="quizId"]'?[{tagName:'INPUT',value:'3644'}]:[]},
+    fetch:async(url,init)=>{assert.equal(init.method,'GET');reads++;return {url,status,ok:false};}
+   });
+  });
+  p.signal=new AbortController().signal;
+  const result=await new DoctorvilleQuizRunner({store,now:clock.now,sleep:clock.sleep}).run(manager.wrapPage('doctorville',p),date,{signal:p.signal,allowed:()=>true});
+  assert.equal(result.reason,expected);assert.equal(reads,1);assert.equal(recoveries,status===401?1:0);
+  assert.equal(store.day(date).quizAuto.reason,expected);assert.equal(store.day(date).quizAuto.submitted,false);
+  assert.equal(Object.keys(ledger.snapshot().jobs).length,0);
+ }
+});
 test('quiz rejects unconfirmed, malformed and stale answer results without creating attempts',async t=>{
  for(const scenario of ['late','cancelled','wrong_product','unexpected_submit','invalid_choice','empty','oversize']){
   const {clock,ledger,store}=setup(t),controller=new AbortController();
@@ -513,4 +538,21 @@ test('restart marks interrupted lounge and quiz results unknown without erasing 
 });
 test('corrupt persisted receipts fail closed rather than manufacturing a current timestamp',t=>{
  const {root,store}=setup(t);store.record(date,'keymedi:attendance',{status:'complete',reason:'today_status'});const file=join(root,'workflows.json'),data=JSON.parse(readFileSync(file,'utf8'));delete data.days[date].daily['keymedi:attendance'].checkedAt;writeFileSync(file,JSON.stringify(data));assert.throws(()=>new WorkflowStore(file),/storage_error/);
+});
+
+test('unrecognised Doctorville lists and access checks cannot schedule a follow-up survey or quiz read',t=>{
+ const {root,clock,ledger}=setup(t);
+ let row,seeded=0,queued=0;
+ const c=new AutomationController({file:join(root,'structure-workflows.json'),ledger,now:clock.now,
+  catalog:()=>({doctorville:row}),catalogBusy:()=>false,isManualOpen:()=>false});
+ t.after(()=>c.close());
+ c.store.setFeature('quizAuto',true);
+ c.tick=()=>{};c.survey.seed=()=>seeded++;c.requestDaily=()=>queued++;
+ for(const result of [{status:'review',inspection:{catalogIssue:'unmatched_detail'}},{status:'blocked'},{status:'review',reason:'site_wait'}]){
+  row=result;c.catalogFinished(date,['doctorville'],{reason:'finished'},{siteResultsApplied:true});
+  assert.deepEqual([seeded,queued],[0,0]);
+ }
+ row={status:'review',inspection:{stopReason:'doctorville_list_exhausted'}};
+ c.catalogFinished(date,['doctorville'],{reason:'finished'},{siteResultsApplied:true});
+ assert.deepEqual([seeded,queued],[1,1]);
 });

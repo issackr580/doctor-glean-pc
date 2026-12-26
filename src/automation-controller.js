@@ -98,7 +98,8 @@ export class AutomationController{
   if(this.closed||date!==kstDate(this.now())||state.reason!=='finished')return;
   const results=this.catalog(date);
   if(!siteResultsApplied)this.entry.reserveCatalog(date,Object.fromEntries(ids.filter(id=>results[id]).map(id=>[id,results[id]])));
-  if(ids.includes('doctorville')){
+  const doctor=results.doctorville;
+  if(ids.includes('doctorville')&&doctor?.status!=='blocked'&&doctor?.reason!=='site_wait'&&!doctor?.inspection?.catalogIssue){
    this.survey.seed(date,results.doctorville);
    const quiz=this.store.day(date).quizAuto;
    if(this.allowed()&&this.store.features().quizAuto&&!quiz?.answers&&!['complete','wrong'].includes(quiz?.status)&&

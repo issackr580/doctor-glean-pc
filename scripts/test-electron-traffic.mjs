@@ -1,3 +1,4 @@
+import {catalogStructureCases} from './electron-catalog-structure.mjs';
 import {compareHttpReads} from './electron-http-reads.mjs';
 import {hycliCases} from './electron-hycli-cases.mjs';
 import {ckdScopeCases,browserScopeCases,doctorvilleQuizScopeCases} from './electron-hycli-scope.mjs';
@@ -168,6 +169,7 @@ try{
   await ckdScopeCases(scope);
   await doctorvilleQuizScopeCases(scope);
   await browserScopeCases(scope);
+  if(!scope.beforeScope)await catalogStructureCases({moduleOf,temp,equal,report});
  }
  const dir=fileURLToPath(new URL('../verification/',import.meta.url));mkdirSync(dir,{recursive:true});
  writeFileSync(join(dir,'traffic-'+(legacy?'baseline':'candidate')+'.json'),JSON.stringify(report,null,2)+'\n');

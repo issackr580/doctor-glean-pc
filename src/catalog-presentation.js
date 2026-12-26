@@ -15,6 +15,12 @@ export function siteLabel(result){
  if(!result)return '아직 조회하지 않았어요.';
  if(result.reason==='entry_priority')return '자동 입장을 먼저 확인한 뒤 조회를 이어가요.';
  if(result.reason==='network_error'&&result.inspection?.failure)return ({dns_error:'사이트 주소에 연결하지 못했어요.',offline:'인터넷 연결을 확인해 주세요.',time_limit:'사이트 연결 시간이 지났어요.',certificate_error:'사이트 인증서를 확인하지 못했어요.',navigation_cancelled:'사이트가 연결을 전환하다 멈췄어요. 다시 조회해 주세요.',load_failed:'사이트 연결을 마치지 못했어요.'})[result.inspection.failure]??'사이트 연결을 마치지 못했어요.';
+ const issue=result.inspection?.catalogIssue;
+ if(result.status==='review'&&result.reason==='list_unconfirmed'&&issue){
+  const message={unexpected_route:'강의 목록과 다른 화면이 열렸어요.',reward_layout:'키메디 P/M 표시를 확인하지 못했어요.',
+   unmatched_detail:'닥터빌 목록에 형식이 다른 강의가 있어요.',card_fields:'키메디 강의 날짜·제목·P/M 영역을 확인하지 못했어요.'}[issue];
+  if(message)return (result.stale?'저장된 목록 · ':'')+message+' 사이트에서 직접 확인해 주세요.';
+ }
  const label=reasonLabels[result.reason];
  if(result.stale)return '저장된 목록 · '+(label??'최신 조회 미완료');
  if(result.scope==='ongoing_recruiting')return '진행 중·모집 중 목록 확인 · '+result.events.length+'개 · 종료 강의 제외';
