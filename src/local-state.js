@@ -66,6 +66,7 @@ export class LocalState{
     try{this.#commit(this.#file,next);this.#data=next;}
     catch{this.#failed=true;throw Error('state_unavailable');}
   }
+  get activeEpoch(){return this.#failed||this.#data.paused?null:this.#data.epoch;}
   snapshot(){const out=copy(this.#data);if(this.#failed)out.paused=true;return out;}
   setPaused(value){
     if(typeof value!=='boolean')throw Error('invalid_setting');

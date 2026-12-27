@@ -24,6 +24,7 @@ import {siteById,allowedNavigation,allowedPopup,remotePreferences,trustedControl
 import {kstDate} from './schedule.js';
 import {kstInstant} from './schedule.js';
 import {PcTerms} from './pc-terms.js';
+import {ResumeSelection,resumeChoices} from './resume-selection.js';
 import {CatalogStore} from './catalog-store.js';
 import {CatalogRunner} from './catalog-runner.js';
 import {electronCatalogPage} from './electron-catalog-page.js';
@@ -182,7 +183,7 @@ function browserEvent(site,kind){
 function validQueryDate(date){try{kstInstant(date,'00:00');const today=kstDate();return date>=today&&date<=kstDate(kstInstant(today,'00:00')+7*86_400_000);}catch{return false;}}
 function notify(){if(control&&!control.isDestroyed())control.webContents.send('pc:changed');}
 const buildState=()=>({
-  terms:terms.snapshot(),
+  terms:terms.snapshot(),resume:resumeSelection.snapshot(),
   version:VERSION,processStartedAt:PROCESS_STARTED_AT,appName:EDITION.name,applicationId:EDITION.appId,edition:EDITION.id,date:validQueryDate(viewDate)?viewDate:(viewDate=kstDate()),today:kstDate(),
   maxDate:kstDate(kstInstant(kstDate(),'00:00')+7*86_400_000),paused:state.snapshot().paused,
   sites:SITES.map(({id,name,loginUrl})=>({id,name,serverWait:siteWait?.status(id),open:[...manualOwners.values()].includes(id),loginEntry:!!loginUrl,session:effectiveSession(id),catalog:true,selected:catalog.selected().includes(id)})),
@@ -275,7 +276,7 @@ async function flushProfile(id){
  flushingSessions.set(id,work);try{return await work;}finally{flushingSessions.delete(id);}
 }
 function armLoginVisit(window,id){
- if(!['doctorville','intermd'].includes(id)||!credentials.vault.enabled(id)||state.snapshot().paused||!catalog.selected().includes(id))return;
+ if(!['doctorville','intermd'].includes(id)||!resumeSelection.allows(id+':catalog')||!credentials.vault.enabled(id)||state.snapshot().paused||!catalog.selected().includes(id))return;
  loginVisits.set(window,{selection:catalogSelectionEpoch,day:kstDate(),date:viewDate,account:credentials.vault.epoch(id),epoch:state.snapshot().epoch,expires:Date.now()+150000});
 }
 async function continueLoginVisit(window,id,url,version){
@@ -347,11 +348,26 @@ async function finishSiteLogin(id){
  return {ok:true,queryStarted:catalog.selected().includes(id)};
 }
 
+function stopAutomation(){
+  try{state.setPaused(true);}
+  finally{
+    catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();
+    updateTray();notify();
+  }
+}
+function showAutomationSettings(){
+  showControl();
+  const window=control;
+  if(window.isMinimized())window.restore();
+  const open=()=>{if(!window.isDestroyed())window.webContents.send('pc:automation-settings');};
+  if(window.webContents.isLoadingMainFrame())window.webContents.once('did-finish-load',open);
+  else open();
+}
 function updateTray(){
   tray.setContextMenu(Menu.buildFromTemplate([
     {label:EDITION.name+' 열기',click:showControl},
-    {enabled:terms.accepted,label:state.snapshot().paused?'자동 실행 허용':'자동 실행 중지',click:()=>{try{const paused=!state.snapshot().paused;if(paused){catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();}state.setPaused(paused);automation?.resumed();updateTray();notify();}catch(error){operationError(error,'control');}}},
-    {enabled:terms.accepted,label:'전체 중지',click:()=>{try{catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();state.setPaused(true);updateTray();notify();}catch(error){operationError(error,'control');}}},
+    {enabled:terms.accepted,label:'자동 실행 설정 열기',click:showAutomationSettings},
+    {enabled:terms.accepted,label:'전체 중지',click:()=>{try{stopAutomation();}catch(error){operationError(error,'control');}}},
     {type:'separator'},
     {label:'프로그램 종료',click:()=>app.quit()},
   ]));
@@ -370,16 +386,16 @@ function showControl(){
   control.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   control.webContents.on('will-navigate',event=>event.preventDefault());
   control.webContents.on('will-attach-webview',event=>event.preventDefault());
-  control.webContents.on('did-start-loading',()=>{loungeApproval=null;});
+  control.webContents.on('did-start-loading',()=>{controlGeneration++;loungeApproval=null;});
   control.on('hide',()=>{
-    loungeApproval=null;
+    controlGeneration++;loungeApproval=null;
     if(!control.webContents.isDestroyed())control.webContents.send('pc:lounge-reset');
   });
   control.on('close',event=>{if(!quitting){event.preventDefault();control.hide();}});
   const window=control;
   window.loadURL(controlUrl).catch(error=>{if(!quitting&&control===window&&!window.isDestroyed())operationError(error,'control');});
 }
-let siteWait,terms;
+let siteWait,terms,resumeSelection,controlGeneration=0;
 function workerTraffic(id,signal){dataAccess.require();return workerWait(siteWait,id,signal,()=>credentials?.vault.epoch(id)??0);}
 const profileEpochs=new Map();
 app.on('web-contents-created',(_event,contents)=>trackPage(contents,'all'));
@@ -399,7 +415,7 @@ function prepareSession(id){
   return preferences;
 }
 async function readOpenDocpleReceipt(window,id){
- const permitted=()=>id==='docple'&&!window.isDestroyed()&&dataAccess.allowed()&&!state.snapshot().paused&&pcOptions.snapshot().dailyKeys.includes('docple:attendance')&&manualOwners.get(window)===id;
+ const permitted=()=>id==='docple'&&resumeSelection.allows('docple:attendance')&&!window.isDestroyed()&&dataAccess.allowed()&&!state.snapshot().paused&&pcOptions.snapshot().dailyKeys.includes('docple:attendance')&&manualOwners.get(window)===id;
  if(!permitted())return;
  const contents=window.webContents,url=contents.getURL(),version=navigationVersions.get(window),date=kstDate(),profile=profileEpochs.get(id),account=credentials.vault.epoch(id),epoch=state.snapshot().epoch,selection=attendanceSelectionEpoch;
  if(!/^https:\/\/docple-plus\.com\/offerwall\/attendance\/?$/.test(url))return;
@@ -649,9 +665,20 @@ function ipc(){
   registerIPC('pc:survey-open',openSurvey);
   registerIPC('pc:survey-settings',settings=>{automation.setSurveySettings(settings);return {ok:true};});
   registerIPC('pc:copy-schedule',async()=>{await clipboard.writeText(formatPcSchedule(viewDate,catalog.selected(),catalog.view(viewDate).results,automation.store.day(viewDate).quizAuto)+(pcOptions.snapshot().memos[viewDate]?'\n\n메모: '+pcOptions.snapshot().memos[viewDate]:''));return {ok:true};});
-  registerIPC('pc:pause',value=>{
-    if(typeof value!=='boolean')return {ok:false,reason:'invalid_setting'};
-    if(value){catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();}state.setPaused(value);if(!value)automation?.resumed();updateTray();notify();return {ok:true,state:buildState()};
+  registerIPC('pc:pause',async(value,keys,epoch)=>{
+    if(value===true){stopAutomation();return {ok:true,state:buildState()};}
+    if(value!==false)return {ok:false,reason:'invalid_setting'};
+    const generation=controlGeneration;
+    const current=()=>visibleControl()&&generation===controlGeneration&&!quitting&&terms.accepted&&!updater.guarded;
+    const result=await resumeSelection.resume(keys,epoch,current,async detail=>{
+      const {response}=await dialog.showMessageBox(control,{
+        type:'warning',title:'자동 실행 재개 전 확인',message:'자동화 제한 공지가 있는 사이트가 포함되어 있습니다.',
+        detail,buttons:['취소','허용 범위와 위험을 확인하고 재개'],defaultId:0,cancelId:0,noLink:true,
+      });
+      return response===1;
+    });
+    if(!result.ok)return result;
+    automation.resumed();updateTray();notify();return {ok:true,state:buildState()};
   });
   registerIPC('pc:lounge-notice',()=>{
     if(!visibleControl())return {ok:false};
@@ -684,13 +711,13 @@ function ipc(){
   registerIPC('pc:daily',readOnly=>{if(typeof readOnly!=='boolean')return {ok:false,reason:'invalid_setting'};return automation.requestDaily({readOnly});});
   registerIPC('pc:quick-run',()=>automation.quick());
   const credentialReply=(result,kind)=>({ok:['saved','authenticated'].includes(result.status),status:safeCredentialStatus(result.status),kind,submitted:result.submitted===true,attempted:result.attempted===true,...credentialDetail(result.detail),...(Number.isSafeInteger(result.retryAt)?{retryAt:result.retryAt}:{})});
-  const refreshCredentialProfile=async(site,result)=>{
+  const refreshCredentialProfile=async(site,result,automatic=false)=>{
    if(result.status!=='authenticated')return;
    sessionChange(site,{login:'authenticated',authSource:'verified_profile',checkedAt:Date.now(),lastError:''});
    await flushProfile(site);
-   if(catalog.selected().includes(site)){if(!validQueryDate(viewDate))viewDate=kstDate();catalogQueue.request(viewDate,[site]);}
+   if(catalog.selected().includes(site)&&(!automatic||resumeSelection.allows(site+':catalog'))){if(!validQueryDate(viewDate))viewDate=kstDate();catalogQueue.request(viewDate,[site]);}
    const daily=automation.store.day().daily;
-   const keys=DAILY_TASKS.filter(task=>task.site===site&&pcOptions.snapshot().dailyKeys.includes(task.key)&&
+   const keys=DAILY_TASKS.filter(task=>task.site===site&&(!automatic||resumeSelection.allows(task.key))&&pcOptions.snapshot().dailyKeys.includes(task.key)&&
     (daily[task.key]?.status==='login'||task.key==='docple:attendance'&&daily[task.key]?.status!=='complete')).map(task=>task.key);
    if(keys.length)automation.requestDaily({readOnly:true,keys});
   };
@@ -699,9 +726,9 @@ function ipc(){
    prepareCredential(site);try{
     const saved=await credentials.save(site,id,password,automatic);id='';password='';if(saved.status!=='saved')return credentialReply(saved,'save');
     let profileStatus='not_checked';
-    if(automatic&&!state.snapshot().paused){
+    if(automatic&&!state.snapshot().paused&&resumeSelection.allows(site+':login')){
      if(site==='docple')profileStatus='deferred';
-     else{const recovered=await credentials.recover(site,{automatic:true});profileStatus=recovered.status;await refreshCredentialProfile(site,recovered);}
+     else{const recovered=await credentials.recover(site,{automatic:true});profileStatus=recovered.status;await refreshCredentialProfile(site,recovered,true);}
     }
     return {...credentialReply(saved,'save'),profileStatus};
    }finally{id='';password='';}
@@ -763,7 +790,7 @@ else{
       state=new LocalState(join(app.getPath('userData'),'state-v1.json'));
       updater=new PcUpdater({context:{appPath:app.getAppPath(),executable:process.execPath,edition:EDITION.id,currentVersion:VERSION,electronVersion:process.versions.electron,platform:process.platform,arch:process.arch,channel:VERSION.includes('-preview.')?'preview':'stable'},
        fetch:(url,options)=>{dataAccess.require();return net.fetch(url,{...options,signal:AbortSignal.any([options.signal,dataAccess.controller.signal])});},publicDownload:(target,progress)=>{dataAccess.require();return electronPatchDownload(target,progress,dataAccess.controller.signal);},privateDownload:(target,progress,onLogin)=>{dataAccess.require();return downloadPrivateUpdate(target,progress,{parent:control,onLogin,signal:dataAccess.controller.signal});},
-       isBusy:()=>!dataAccess.allowed()||!!automation?.busy||!!automation?.entry.medigateWatch||!!credentials?.busy||!!registration?.active||!!collector?.snapshot().running||manualOwners.size>0||remoteWindows.size>0||!state.snapshot().paused&&automation?.store.features().entry&&!!automation?.store.entries().some(job=>job.status==='reserved'&&job.deadline>=Date.now()&&(job.nextAt??job.due)<=Date.now()+120000),
+       isBusy:()=>!dataAccess.allowed()||!!automation?.busy||!!automation?.entry.medigateWatch||!!credentials?.busy||!!registration?.active||!!collector?.snapshot().running||manualOwners.size>0||remoteWindows.size>0||!state.snapshot().paused&&automation?.store.features().entry&&!!automation?.store.entries().some(job=>resumeSelection?.allows(job.site+':entry')&&job.status==='reserved'&&job.deadline>=Date.now()&&(job.nextAt??job.due)<=Date.now()+120000),
        onChange:()=>{notify();if(!updater?.guarded){catalogQueue?.pump();automation?.tick();}},quit:()=>app.quit()});
       if(updater.waitForHelper){app.quit();return;}
       terms=new PcTerms(join(dataDirectory,'pc-terms-v1.json'));
@@ -781,7 +808,7 @@ else{
       preload=fileURLToPath(new URL('./'+developerTools.preloadName,import.meta.url));
       credentials=new CredentialManager({directory:dataDirectory,applicationId:EDITION.appId,developer:EDITION.developer,
        protect:{available:()=>process.platform==='win32'&&safeStorage.isEncryptionAvailable(),encrypt:text=>safeStorage.encryptString(text),decrypt:bytes=>safeStorage.decryptString(bytes)},
-       siteAvailable:id=>siteWait.allowed(id),automaticAllowed:id=>terms.accepted&&dataAccess.allowed()&&(!id||siteWait.allowed(id))&&!state.snapshot().paused&&!updater.guarded,isManualOpen:id=>[...manualOwners.values()].includes(id),
+       siteAvailable:id=>siteWait.allowed(id),automaticAllowed:id=>terms.accepted&&dataAccess.allowed()&&resumeSelection.allows(id+':login')&&siteWait.allowed(id)&&!state.snapshot().paused&&!updater.guarded,isManualOpen:id=>[...manualOwners.values()].includes(id),
        createPage:async(id,signal,{validation,partition}={})=>{
         dataAccess.require();const prefs=validation?{...remotePreferences(id,EDITION.id),partition}:prepareSession(id);
         const traffic=workerTraffic(id,signal);
@@ -852,7 +879,7 @@ else{
        automation?.catalogFinished(date,ids,collector.snapshot(),{siteResultsApplied:true});
       },busy:()=>!terms.accepted||!dataAccess.allowed()||updater.guarded||collector.sleeping||collector.snapshot().running||!!automation?.busy||credentials.busy,validDate:validQueryDate,onChange:notify});
       medigateCountPages=new MedigateCountPages(join(dataDirectory,'medigate-counter-pages-v1.json'));
-      automation=new AutomationController({file:join(dataDirectory,'workflows-v1.json'),dataEnabledAt:()=>dataAccess.enabledAt??0,options:pcOptions,followupAllowed:()=>net.isOnline()&&siteWait.allowed('intermd')&&!credentials.busy&&![...manualOwners.values()].includes('intermd'),ledger:state,executionAllowed:()=>terms.accepted&&dataAccess.allowed()&&!updater.guarded,
+      automation=new AutomationController({permitted:key=>resumeSelection?.allows(key)===true,file:join(dataDirectory,'workflows-v1.json'),dataEnabledAt:()=>dataAccess.enabledAt??0,options:pcOptions,followupAllowed:()=>net.isOnline()&&siteWait.allowed('intermd')&&!credentials.busy&&![...manualOwners.values()].includes('intermd'),ledger:state,executionAllowed:()=>terms.accepted&&dataAccess.allowed()&&!updater.guarded,
        surveyAllowed:()=>net.isOnline()&&Notification.isSupported()&&!credentials.busy&&!registration?.active&&siteWait.allowed('doctorville'),surveyContext,notifySurvey,
        entryContextEpoch:site=>credentials.vault.epoch(site),medigateCounter:{
         allowed:()=>dataAccess.allowed()&&!updater.guarded&&net.isOnline()&&siteWait.allowed('medigate'),
@@ -861,8 +888,11 @@ else{
        createInspectionPage:(site,signal,options)=>new AutomationPage(site,signal,prepareSession(site),{...options,traffic:workerTraffic(site,signal),externalEntryAllowed:(id,url)=>pcOptions.allowsEntry(id,url)}),onEvent:event=>developerTools.event(event),traceEntry:(job,kind)=>developerTools.traceEntry(job,kind),observeEntry:(...args)=>developerTools.observeEntry(...args),
        isManualOpen:id=>[...manualOwners.values()].includes(id)||credentials.active?.site===id,catalog:date=>catalog.view(date).results,catalogBusy:()=>collector.snapshot().running||credentials.busy,
        queueCatalog:(date,{userInitiated=false}={})=>{
+        const sites=catalog.selected().filter(id=>resumeSelection.allows(id+':catalog'));
+        if(!sites.length)return false;
         viewDate=date;
-        return catalogQueue.request(date,catalog.selected(),{automatic:true,userInitiated});
+        catalogQueue.request(date,sites,{automatic:true,userInitiated});
+        return true;
        },
        yieldCatalog:()=>{
         const current=collector.snapshot();if(!current.running)return;
@@ -870,6 +900,7 @@ else{
         collector.cancel('entry_priority');
        },
        onChange:()=>{notify();if(!automation?.busy)queueMicrotask(()=>catalogQueue?.pump());},onError:operationError});
+      resumeSelection=new ResumeSelection(join(dataDirectory,'resume-selection-v1.json'),state,()=>resumeChoices(automation,catalog,credentials.vault));
       automation.daily.readDocpleAttendance=(date,signal,options)=>{
        if(!dataAccess.allowed()||updater.guarded||!net.isOnline())return {abandoned:true};
        return nativeCatalog.readAttendance(date,signal,{...options,current:()=>options.current()&&dataAccess.allowed()&&!updater.guarded&&net.isOnline()});

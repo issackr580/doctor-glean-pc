@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,writeFileSync,mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {LocalState} from '../src/local-state.js';
+import {ResumeSelection,resumeChoices} from '../src/resume-selection.js';
+import {EntryRunner} from '../src/entry-runner.js';
+import {kstInstant} from '../src/schedule.js';
+
+const yes=()=>true;
+function fixture(t){
+ const dir=mkdtempSync(join(tmpdir(),'pc-resume-'));
+ t.after(()=>rmSync(dir,{force:true,recursive:true}));
+ const file=join(dir,'selection.json'),state=join(dir,'ledger.json');
+ const ledger=new LocalState(state);
+ const config={
+  store:{entrySites:()=>['hmp','doctorville','keymedi','dtalks'],features:()=>({entry:true,brand:true,lounge:true,dailyClaim:true,quizAuto:true})},
+  options:{snapshot:()=>({dailyKeys:['doctorville:quiz','keymedi:attendance','keymedi:brand1','hmp:capsule']})},
+  survey:{settings:()=>({mode:'off',reminder:true})},
+ };
+ const choices=()=>resumeChoices(config,{selected:()=>['doctorville','hmp']},{enabled:id=>id==='keymedi'});
+ const restart=()=>new ResumeSelection(file,new LocalState(state),choices);
+ const scope=new ResumeSelection(file,ledger,choices);
+ return {file,ledger,scope,choices,restart};
+}
+
+test('an HMP entry selection grants only that job, persists on restart and expires on stop',async t=>{
+ const {scope,ledger,restart}=fixture(t);
+ const {epoch,choices}=scope.snapshot();
+ assert.equal(choices.some(r=>r.key==='dtalks:entry'),false);
+ assert.equal(choices.some(r=>r.key==='keymedi:brand2'),false);
+ assert.ok((await scope.resume(['hmp:entry'],epoch,yes,()=>assert.fail('unnecessary warning'))).ok);
+ assert.deepEqual(restart().snapshot().active,['hmp:entry']);
+ assert.ok(scope.allows('hmp:entry'));
+ for(const key of ['hmp:capsule','hmp:catalog','doctorville:survey','keymedi:lounge','keymedi:login'])assert.equal(scope.allows(key),false);
+ ledger.setPaused(true);
+ assert.equal(scope.allows('hmp:entry'),false);
+ assert.deepEqual(restart().snapshot().active,[]);
+ assert.equal((await scope.resume(['hmp:entry'],epoch,yes,yes)).ok,false);
+});
+
+test('turning off one feature leaves the other explicit choices intact on restart',async t=>{
+ const {scope,ledger,file,choices}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry','keymedi:entry'],0,yes,yes)).ok);
+ const next=new ResumeSelection(file,ledger,()=>choices().filter(r=>r.site!=='keymedi'));
+ assert.deepEqual(next.snapshot().active,['hmp:entry']);
+ assert.equal(next.allows('keymedi:entry'),false);
+});
+
+test('unconfigured, duplicate, empty and stale requests cannot unpause',async t=>{
+ const {scope,ledger}=fixture(t);
+ for(const keys of [undefined,[],['hmp:entry','hmp:entry'],['dtalks:entry'],['keymedi:brand2'],['*'],[null]]){
+  assert.equal((await scope.resume(keys,0,yes,yes)).ok,false);
+ }
+ assert.equal((await scope.resume(['hmp:entry'],0,()=>false,yes)).ok,false);
+ assert.ok(ledger.snapshot().paused);
+});
+
+test('declining a warning cancels the selection, and approval enables just the named tasks',async t=>{
+ const {scope,ledger,restart}=fixture(t);
+ const keys=['doctorville:quiz','keymedi:entry','hmp:entry'];
+ let detail;
+ assert.equal((await scope.resume(keys,0,yes,warning=>{detail=warning;return false;})).reason,'cancelled');
+ assert.match(detail,/닥터빌/);assert.match(detail,/키메디/);assert.match(detail,/포인트 회수/);
+ assert.ok(ledger.snapshot().paused);
+ assert.ok((await scope.resume(keys,0,yes,yes)).ok);
+ const restored=restart();
+ for(const key of keys)assert.ok(restored.allows(key));
+ for(const key of ['doctorville:survey','doctorville:entry','keymedi:attendance','keymedi:lounge','keymedi:login'])assert.equal(restored.allows(key),false);
+});
+
+test('a pending warning cannot overrule full stop, a concurrent request, or settings changes',async t=>{
+ const {scope,ledger,choices}=fixture(t);
+ let approve;
+ const pending=scope.resume(['keymedi:entry'],0,yes,()=>new Promise(resolve=>{approve=resolve;}));
+ assert.equal((await scope.resume(['hmp:entry'],0,yes,yes)).ok,false);
+ ledger.setPaused(true);approve(true);
+ assert.equal((await pending).ok,false);
+ const second=new ResumeSelection(scope.file,ledger,choices);
+ let live=true;
+ assert.equal((await second.resume(['keymedi:entry'],1,()=>live,()=>{live=false;return true;})).ok,false);
+ const mutable=new ResumeSelection(scope.file,ledger,()=>live?choices():[]);
+ live=true;
+ assert.equal((await mutable.resume(['keymedi:entry'],1,yes,()=>{live=false;return true;})).ok,false);
+ assert.ok(ledger.snapshot().paused);
+});
+
+test('legacy or damaged decisions pause safely and neither write failure activates a task',async t=>{
+ const {scope,ledger,file,choices}=fixture(t);
+ ledger.setPaused(false);
+ new ResumeSelection(file,ledger,choices);
+ assert.ok(ledger.snapshot().paused);
+ ledger.setPaused(false);writeFileSync(file,'{');
+ new ResumeSelection(file,ledger,choices);
+ assert.ok(ledger.snapshot().paused);
+ rmSync(file);mkdirSync(file);
+ await assert.rejects(scope.resume(['hmp:entry'],ledger.snapshot().epoch,yes,yes));
+ assert.ok(ledger.snapshot().paused);
+ rmSync(file,{recursive:true});
+ const broken=new LocalState(file+'.new',{commit:()=>{throw Error('write failed');}});
+ const second=new ResumeSelection(file,broken,choices);
+ await assert.rejects(second.resume(['hmp:entry'],0,yes,yes));
+ assert.ok(broken.snapshot().paused);
+ assert.equal(second.allows('hmp:entry'),false);
+});
+
+test('an earlier unselected entry does not consume a slot or suppress HMP preparation',async t=>{
+ const {ledger,scope}=fixture(t);
+ const date='2026-12-28',now=kstInstant(date,'13:10');
+ const job={date,status:'reserved',start:now,time:'13:10',due:now,entryAttempted:false,slot:0};
+ const jobs=[{...job,site:'doctorville',key:'d',deadline:now+5000},
+  {...job,site:'hmp',key:'h',deadline:now+90000,hmpRepeatSchema:2,hmpTiming:'start_0_25_35',prepAt:now-600000}];
+ const store={entries:()=>jobs,entrySites:()=>['doctorville','hmp']};
+ const entry=new EntryRunner({ledger,store,entryAllowed:site=>scope.allows(site+':entry')});
+ assert.equal(entry.prepareDue(now-1000),null);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ assert.equal(entry.due(now)?.site,'hmp');
+ assert.equal(entry.prepareDue(now-1000)?.site,'hmp');
+ assert.equal(await entry.run(jobs[0]),false);
+ assert.equal(jobs[0].status,'reserved');
+ assert.deepEqual(ledger.snapshot().jobs,{});
+});

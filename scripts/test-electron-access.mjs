@@ -1,4 +1,4 @@
-import {app,BrowserWindow,session,shell} from 'electron';
+import {app,BrowserWindow,session,shell,dialog} from 'electron';
 import {createServer} from 'node:http';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -355,13 +355,18 @@ async function mainIpc(){
   // The trusted app IPC still owns the post-save decision.
   proto.save=async()=>({status:'saved',attempted:true,submitted:true});
   proto.recover=async()=>{recoveries++;return {status:'not_saved'};};
+  const vault=(await load('credential-vault')).CredentialVault.prototype,enabled=vault.enabled,prompt=dialog.showMessageBox;
+  vault.enabled=site=>['docple','doctorville','intermd'].includes(site);
+  dialog.showMessageBox=async()=>({response:1});
   try{
-   await call('setPaused(false)');
+   equal((await call("setPaused(false,['docple:login','doctorville:login'],"+(await call('state()')).resume.epoch+")")).ok,true);
+   await call("saveCredential('intermd','synthetic','synthetic',true)");
+   equal(recoveries,0);
    equal((await call("saveCredential('docple','synthetic','synthetic',true)")).profileStatus,'deferred');
    equal(recoveries,0);
    equal((await call("saveCredential('doctorville','synthetic','synthetic',true)")).profileStatus,'not_saved');
    equal(recoveries,1);
-  }finally{proto.save=save;proto.recover=recover;await call('setPaused(true)');}
+  }finally{vault.enabled=enabled;dialog.showMessageBox=prompt;proto.save=save;proto.recover=recover;await call('setPaused(true)');}
   equal((await evaluate("window.doctorGleanDeveloper.setEnabled(true)")).ok,true);
   await validationLimitReport(call);
  }

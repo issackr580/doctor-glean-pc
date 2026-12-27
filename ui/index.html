@@ -62,11 +62,12 @@
     </section>
     <section id="panel-automation" role="tabpanel" aria-labelledby="tab-automation" class="app-panel" hidden>
       <div class="section-heading panel-heading"><h2 class="panel-title">자동 실행</h2>
-        <div class="query-controls"><button id="resume" class="primary" type="button">자동 실행 허용</button><button id="stop" type="button">전체 중지</button></div>
+        <div class="query-controls"><button id="resume" class="primary" type="button">선택 재개</button><button id="stop" type="button">전체 중지</button></div>
       </div>
+      <p id="resume-summary" class="muted" role="status"></p>
       <details class="control" id="automation-settings"><summary>자동 실행 설정</summary>
         <p id="automation-state">자동 실행을 중지한 상태예요.</p>
-        <p class="muted">기능을 선택하고 자동 실행을 허용해 주세요. PC가 켜져 있고 이 프로그램이 실행 중이어야 해요. 절전·종료로 기한을 놓친 작업은 몰아서 실행하지 않아요.</p>
+        <p class="muted">먼저 기능을 설정한 뒤 ‘선택 재개’에서 실행할 작업을 골라 주세요. PC가 켜져 있고 이 프로그램이 실행 중이어야 해요. 절전·종료로 기한을 놓친 작업은 몰아서 실행하지 않아요.</p>
         <div id="features">
           <div id="standard-features" class="features"></div>
           <section id="lounge-settings" aria-labelledby="lounge-title">
@@ -154,6 +155,17 @@
     <div class="query-controls">
       <button id="lounge-cancel" type="button">취소</button>
       <button id="lounge-accept" type="button" class="primary">위험을 이해했습니다</button>
+    </div>
+  </dialog>
+  <dialog id="resume-dialog" aria-labelledby="resume-title" aria-describedby="resume-help">
+    <h2 id="resume-title">재개할 작업 선택</h2>
+    <p id="resume-help">기존 설정에서 켜 둔 작업만 표시합니다. 선택은 앱을 다시 열어도 유지됩니다. 전체 중지 후에는 다시 선택해 주세요.</p>
+    <p class="muted">입장만 선택하면 새 강의 조회와 자동 로그인은 계속 중지됩니다. 필요한 작업을 함께 선택하세요.</p>
+    <div id="resume-choices"></div>
+    <p id="resume-feedback" role="status"></p>
+    <div class="query-controls">
+      <button id="resume-cancel" type="button" autofocus>취소</button>
+      <button id="resume-apply" type="button" class="primary" disabled>선택한 작업 재개</button>
     </div>
   </dialog>
   <dialog id="lounge-notice" aria-labelledby="lounge-notice-heading">

@@ -257,7 +257,26 @@ try{
   }else{window.close();await until(async()=>!(await state()).sites.find(site=>site.id===id).open);}
  }
  await evaluate('window.doctorGlean.selectDaily([])');
- await evaluate('window.doctorGlean.setPaused(false)');
+ check('the former one-click unpause no longer enables earlier settings',
+  !(await evaluate('window.doctorGlean.setPaused(false)')).ok&&(await state()).paused);
+ await evaluate("document.getElementById('tab-automation').click();document.getElementById('resume').click()");
+ check('resume starts empty and explicitly labels notice sites',await evaluate(`
+  document.getElementById('resume-dialog').open&&document.getElementById('resume-apply').disabled&&
+  document.querySelectorAll('#resume-choices input:checked').length===0&&document.querySelectorAll('#resume-choices .warning').length===2`));
+ const prompt=dialog.showMessageBox,risks=[];
+ try{
+  dialog.showMessageBox=async(owner,options)=>{risks.push(options);return {response:risks.length===1?0:1};};
+  await evaluate(`for(const key of ['doctorville:catalog','keymedi:catalog'])document.querySelector('#resume-choices input[value="'+key+'"]').click();
+   document.getElementById('resume-apply').click()`);
+  await until(async()=>risks.length===1&&await evaluate("!document.getElementById('resume-apply').disabled"));
+  check('declining the native warning preserves full stop',risks[0].defaultId===0&&risks[0].cancelId===0&&
+   ['닥터빌','키메디','포인트 회수'].every(v=>risks[0].detail.includes(v))&&(await state()).paused);
+  await evaluate("document.getElementById('resume-apply').click()");
+  await until(async()=>!(await state()).paused);
+  check('confirmation grants just the selected catalog operations',risks.length===2&&
+    (await state()).resume.active.join(',')==='doctorville:catalog,keymedi:catalog');
+ }finally{dialog.showMessageBox=prompt;}
+ await evaluate("document.getElementById('tab-agenda').click()");
  const requestsBeforeQuick=requests.length;
  await evaluate("document.querySelector('#quick').click()");
  await until(()=>requests.slice(requestsBeforeQuick).some(r=>r.site==='keymedi'));
@@ -454,7 +473,8 @@ try{
  const exceptionHandlers=process.listenerCount('uncaughtException'),rejectionHandlers=process.listenerCount('unhandledRejection');
  await evaluate('window.doctorGlean.openSite("doctorville")');
  const retainedManual=await until(()=>BrowserWindow.getAllWindows().find(window=>window!==control));
- await evaluate('window.doctorGlean.setPaused(false)');
+ check('HMP alone resumes after a new selection',
+  (await evaluate(`window.doctorGlean.setPaused(false,['hmp:catalog'],${(await state()).resume.epoch})`)).ok&&!(await state()).paused);
  const beforeFault=JSON.parse(readFileSync(join(dataDirectory,'state-v1.json'),'utf8'));
  const fault=TypeError('SYNTHETIC_PRIVATE_ACCOUNT https://private.invalid/?token=SECRET');
  fault.stack='TypeError: private\n    at synthetic ('+pathToFileURL(join(application,'src/main.js')).href+':90:7)';
