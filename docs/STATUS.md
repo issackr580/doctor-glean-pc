@@ -1,6 +1,8 @@
 # PC판 현재 상태와 다음 작업
 
-## PR #180 · 자동 실행 선택 재개 검증 완료 · 미배포
+## [preview.66](releases/0.1.0-preview.66.md) · 선택 재개와 전체 중지 저장 오류 수정
+
+일반판 공개 사전 릴리스와 협업자 전용 개발자 Draft를 게시했다. 첨부 파일 12개를 다시 받아 검증했다. 서명 피드는 preview.65이며 preview.66은 GitHub에서 수동으로 설치한다.
 
 preview.65의 관리 창과 트레이에서 중지를 해제하면 기존 설정이 한꺼번에 적용됐다. 모의 예약 3건에서 블루팜만 재개하려 할 때 닥터빌이 먼저 실행 대상으로 잡히고 키메디 자정 작업도 예약되는 조건을 재현했다. 수정 후 같은 조건에서는 블루팜만 실행 대상에 남았다.
 
@@ -8,7 +10,7 @@ preview.65의 관리 창과 트레이에서 중지를 해제하면 기존 설정
 
 전체 중지를 저장하지 못한 뒤 이전 선택이 복원되는 현상을 [Node로 재현](https://github.com/issackr580/doctor-glean-pc/actions/runs/52402969938)했다. 중지할 때 실행 기록과 재개 선택을 독립적으로 갱신한다. 둘 다 저장하지 못하면 현재 실행을 중지하고 관리 창과 트레이에 재시작 위험을 알린다.
 
-[실행한 코드 5a3e700](https://github.com/issackr580/doctor-glean-pc/commit/5a3e7009bab7bf0f72af8437b92c579453478028)의 [최종 검사](https://github.com/issackr580/doctor-glean-pc/actions/runs/52403538785)는 Ubuntu 24.04, Node 24.19.0, npm 11.17.0, Electron 45.0.0과 Xvfb에서 진행했다. Node 618건과 구문 검사, Electron 합성 11개 묶음 2,196건이 모두 통과했다. 앞서 통과한 V8 모의 검사, 단독 회귀 검사, 재검사 건수는 합산하지 않았다. Windows 설치·업그레이드·재시작과 실계정은 미검증이다. 이 작업은 미배포이며 [기존 중지 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 유지한다.
+[실행한 코드 5a3e700](https://github.com/issackr580/doctor-glean-pc/commit/5a3e7009bab7bf0f72af8437b92c579453478028)의 [최종 검사](https://github.com/issackr580/doctor-glean-pc/actions/runs/52403538785)는 Ubuntu 24.04, Node 24.19.0, npm 11.17.0, Electron 45.0.0과 Xvfb에서 진행했다. Node 618건과 구문 검사, Electron 합성 11개 묶음 2,196건이 모두 통과했다. 앞서 통과한 V8 모의 검사, 단독 회귀 검사, 재검사 건수는 합산하지 않았다. Windows 설치·업그레이드·재시작과 실계정은 미검증이다. [기존 중지 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 유지한다.
 
 [preview.65](releases/0.1.0-preview.65.md)의 일반판을 공개하고 개발자용을 협업자 전용 Draft로 게시했다. 첨부 파일 12개를 다시 받아 대조했다. 두 에디션의 preview.20~64용 업데이트 피드를 서명했다. 키메디 공개 파일 교체와 기존 목록 판독 기준을 확인했다. 키메디 배지 구조와 닥터빌 목록 일부가 달라진 합성 사례에서 이전 목록을 보존하고, 추가 인증과 예상 밖 화면에서 잘못 호출한 로그인 복구를 3회에서 0회로 줄였다. Node 607건, Linux Electron 합성 2,176건이 통과했다. 패키지별 관리 화면은 일반판 199건·개발자판 213건, 트래픽은 양쪽 433건씩 통과했다. 닥터빌 회원 화면의 실제 변경 여부와 Windows 설치는 미확인이다. [자동화 중단 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 유지한다.
 
