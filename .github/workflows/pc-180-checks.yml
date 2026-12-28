@@ -1,0 +1,32 @@
+name: PC 180 offline verification
+on:
+  push:
+    branches: [verify/pc-180-offline]
+permissions:
+  contents: read
+jobs:
+  pc:
+    if: github.repository == 'issackr580/doctor-glean-pc'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: eaf4cc6dba169fae7e32e1cfa33fbb1d68563af0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.19.0
+      - name: Verify PC source and locked dependencies
+        run: |
+          set -euo pipefail
+          git status --short --branch
+          test "$(git rev-parse HEAD)" = eaf4cc6dba169fae7e32e1cfa33fbb1d68563af0
+          node -v
+          npm -v
+          npm ci --no-audit --no-fund
+          node -e "if(require('electron/package.json').version!=='45.0.0')process.exit(1)"
+      - name: Run offline checks
+        run: |
+          set -euo pipefail
+          node --test test/resume-selection.test.js
