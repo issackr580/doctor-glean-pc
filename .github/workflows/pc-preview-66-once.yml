@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: pc-66-checks
+  group: pc-66-final
   cancel-in-progress: false
 jobs:
   verify:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           path: source
-          ref: 210e6a29560c345296c600783e0ad84e71062dc7
+          ref: 13d854fe86a77c94a24560130eb90ea89a00864e
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "owner check: $GITHUB_ACTOR - $GITHUB_TRIGGERING_ACTOR"
-          test "$(git rev-parse HEAD)" = 210e6a29560c345296c600783e0ad84e71062dc7
+          test "$(git rev-parse HEAD)" = 13d854fe86a77c94a24560130eb90ea89a00864e
           test "$(git -C ../previous rev-parse HEAD)" = eb9a683dd8b27fb3172aa35404f7b417db359406
           test -z "$(git status --porcelain)"
           test -z "$(git -C ../previous status --porcelain)"
@@ -63,7 +63,7 @@ jobs:
               is_src=ed=='source'
               read=lambda path:json.loads(path.read_text())
               info=read(folder/('SOURCE_VERIFICATION.json' if is_src else 'BUILD_VERIFICATION.json'))
-              assert info['sourceCommit']=='210e6a29560c345296c600783e0ad84e71062dc7' and info['version']=='0.1.0-preview.66' and info['workingTreeClean']
+              assert info['sourceCommit']=='13d854fe86a77c94a24560130eb90ea89a00864e' and info['version']=='0.1.0-preview.66' and info['workingTreeClean']
               if not is_src:
                   old=read(root/'0.1.0-preview.65'/ed/'BUILD_VERIFICATION.json')
                   assert old['zip']==baseline[ed] and old['sourceCommit']=='eb9a683dd8b27fb3172aa35404f7b417db359406'
@@ -109,7 +109,7 @@ jobs:
            const prev=join(base,readdirSync(base).find(n=>n.endsWith('windows-x64')));
            const {validateInstallation,validatePatch}=await import(join(prev,'resources/app/src/update-package.js'));
            const p=JSON.parse(readFileSync(join(d,'PATCH_VERIFICATION.json')));
-           const bytes=readFileSync(join(d,p.zip)),target={edition,version:p.toVersion,sourceCommit:'210e6a29560c345296c600783e0ad84e71062dc7',compatibleVersions:[p.fromVersion],patch:{size:p.bytes,sha256:p.sha256}};
+           const bytes=readFileSync(join(d,p.zip)),target={edition,version:p.toVersion,sourceCommit:'13d854fe86a77c94a24560130eb90ea89a00864e',compatibleVersions:[p.fromVersion],patch:{size:p.bytes,sha256:p.sha256}};
            const ctx={currentVersion:p.fromVersion,electronVersion:p.electronVersion};
            const {manifest}=validatePatch(bytes,target,ctx);
            assert.throws(()=>validatePatch(bytes,{...target,edition:edition==='distribution'?'developer':'distribution'},ctx));
