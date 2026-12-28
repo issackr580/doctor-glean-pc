@@ -221,3 +221,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.65 게시 확인
 
 [검증 기록](releases/0.1.0-preview.65.md)에 두 에디션의 게시와 서명 피드 검증을 정리했다. ZIP 5개를 기존 빌드와 비교하고 첨부 파일 12개를 다시 내려받아 대조했다. 두 에디션의 릴리스 안내에 기존 자동화 사용 중단 공지를 유지했다.
+
+## preview.66 수동 게시 확인
+
+[실행 소스, 재현 빌드, 첨부 파일과 검증 범위](releases/0.1.0-preview.66.md)를 기록했다. 기존 서명 환경을 사용할 수 없어 [서명키가 없는 환경의 수동 배포 절차](UPDATES.md)를 적용했다. 업데이트 피드와 기존 공지를 유지했다.
