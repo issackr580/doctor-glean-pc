@@ -8,11 +8,11 @@ jobs:
   pc:
     if: github.repository == 'issackr580/doctor-glean-pc'
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: eaf4cc6dba169fae7e32e1cfa33fbb1d68563af0
+          ref: a45720566b30a65906b7278c07af89d7069552ef
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -21,7 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           git status --short --branch
-          test "$(git rev-parse HEAD)" = eaf4cc6dba169fae7e32e1cfa33fbb1d68563af0
+          test "$(git rev-parse HEAD)" = a45720566b30a65906b7278c07af89d7069552ef
           node -v
           npm -v
           npm ci --no-audit --no-fund
@@ -30,3 +30,24 @@ jobs:
         run: |
           set -euo pipefail
           node --test test/resume-selection.test.js
+          npm test > "$RUNNER_TEMP/node-checks.log" || { tail -100 "$RUNNER_TEMP/node-checks.log"; exit 1; }
+          tail -8 "$RUNNER_TEMP/node-checks.log"
+          npm run check
+          command -v Xvfb
+          run_group(){
+            local failed=0
+            for suite in "$@"; do
+              if ! npm run test:electron -- --suite="$suite" --container-no-sandbox; then
+                failed=1
+                echo "FAILED_SUITE=$suite"
+                grep -Ev 'ERROR:|WARNING:|^\s*$' "verification/electron-$suite.log" | tail -30 | cut -c1-240 || true
+              fi
+            done
+            return "$failed"
+          }
+          run_group catalog access & first=$!
+          run_group entry registration replay & second=$!
+          run_group credentials automation survey update traffic v169 & third=$!
+          fail=0
+          for pid in "$first" "$second" "$third";do wait "$pid" || fail=1;done
+          exit "$fail"
