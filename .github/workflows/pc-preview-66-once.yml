@@ -1,4 +1,4 @@
-name: PC 66 package verification
+name: PC 66 one-time draft attachment checks
 on:
   push:
     branches: [verify/pc-preview-66-artifacts]
@@ -9,7 +9,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
-    if: github.repository == 'issackr580/doctor-glean-pc'
+    if: github.repository == 'issackr580/doctor-glean-pc' && github.actor == 'issackr580' && github.triggering_actor == 'issackr580' && github.event.before == '743de46188bd6f2d83dda22ccf0ebd44783b8a89' && github.run_attempt == 1
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
@@ -117,14 +119,11 @@ jobs:
            console.log('PATCH_COMPAT',edition,p.fromVersion,p.toVersion);
           }
           JS
-      - name: Verify final Node code and both packaged applications in Linux Electron
+      - name: Complete pending edition checks after installing the shared Electron runtime
         working-directory: source
         run: |
           set -euo pipefail
-          npm test > "$RUNNER_TEMP/node.log" || { tail -60 "$RUNNER_TEMP/node.log"; exit 1; }
-          tail -8 "$RUNNER_TEMP/node.log"
-          npm run check
-          test -x /usr/bin/Xvfb
+          node -e "const path=require('electron');require('fs').accessSync(path,1)"
           function package_checks() {
             local ed="$1"
             local app=$(find "../output/pc/0.1.0-preview.66/$ed" -type d -path '*/resources/app' -print -quit)
@@ -148,3 +147,142 @@ jobs:
           fail=0
           wait "$d" || fail=1;wait "$e" || fail=1
           exit "$fail"
+      - name: Check the five preverified digests, stage two private drafts and verify downloads
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,json,hashlib,subprocess,zipfile,sys,time
+          from pathlib import Path
+          from urllib.parse import quote
+          R='issackr580/doctor-glean-pc'
+          BASE='https://github.com/'+R
+          S='13d854fe86a77c94a24560130eb90ea89a00864e'
+          V='0.1.0-preview.66'
+          PREFIX={'distribution':'pc-v','developer':'pc-developer-v'}
+          TAGS={e:p+V for e,p in PREFIX.items()}
+          assert os.environ['GITHUB_REPOSITORY']==R and os.environ['GITHUB_ACTOR']=='issackr580' and os.environ['GITHUB_TRIGGERING_ACTOR']=='issackr580'
+          assert os.environ['GITHUB_RUN_ATTEMPT']=='1'
+          def api(path,body=None,method='POST'):
+              cmd=['gh','api','repos/'+R+'/'+path]
+              if body is not None:cmd+=['--method',method,'--input','-']
+              return json.loads(subprocess.check_output(cmd,input=json.dumps(body) if body is not None else None,text=True,timeout=90))
+          def sha(f):
+              with f.open('rb') as fp:return hashlib.file_digest(fp,'sha256').hexdigest()
+          def check_release(x,e,draft=True):
+              assert x['draft'] is draft and x['prerelease'] and x['tag_name']==TAGS[e] and x['target_commitish']==S
+              assert x['url'].startswith('https://api.github.com/repos/'+R+'/releases/')
+              assert x['html_url'].startswith(BASE+'/releases/tag/')
+          def release(e,id,draft=True):
+              x=api(f'releases/{id}')
+              check_release(x,e,draft)
+              return x
+          def readback(a,ed,expected):
+              assert a['state']=='uploaded' and a['digest']=='sha256:'+expected[0] and a['size']==expected[1]
+              target=Path(os.environ['RUNNER_TEMP'])/('verified-'+ed+'-'+a['name'])
+              for attempt in range(3):
+                  with target.open('wb') as fp:
+                      result=subprocess.run(['gh','api','repos/'+R+'/releases/assets/'+str(a['id']),'-H','Accept: application/octet-stream'],stdout=fp,timeout=240)
+                  if not result.returncode and target.stat().st_size==expected[1] and sha(target)==expected[0]:break
+                  time.sleep(2)
+              else:raise RuntimeError('download did not match '+a['name'])
+              if a['name'].endswith('.zip'):
+                  with zipfile.ZipFile(target) as archive:
+                      assert archive.testzip() is None
+                      if '-patch-' in a['name']:
+                          manifest=json.loads(archive.read(target.stem+'/PATCH_MANIFEST.json'))
+                          assert manifest['edition']==ed and manifest['toVersion']==V and manifest['fromVersion']=='0.1.0-preview.65'
+                      if '-source-' not in a['name']:
+                          meta=json.loads(archive.read(target.stem+'/resources/app/package.json'))
+                          assert meta['sourceCommit']==S and meta['version']==V and meta['doctorGleanEdition']==ed
+                      else:assert ed=='distribution' and json.loads(archive.read(target.stem+'/SOURCE_MANIFEST.json'))['sourceCommit']==S
+              print('READBACK',ed,a['name'],a['size'],expected[0],flush=True)
+          
+          FROZEN={"doctor-glean-pc-patch-v0.1.0-preview.65-to-v0.1.0-preview.66-windows-x64.zip":"98466fe9b1c568cc3d77208fb6f41d18890e5a4fa9ef89ca6f3a126bde1d317f","doctor-glean-pc-v0.1.0-preview.66-windows-x64.zip":"8117e69c7d4b061cac8d7cc5d608a4573e6abc499108f6f7f51faa75366d86f1","doctor-glean-pc-developer-patch-v0.1.0-preview.65-to-v0.1.0-preview.66-windows-x64.zip":"1a68551b18f116b1215db4bd08a272912037e23e7952c9690861b35e60b14a68","doctor-glean-pc-developer-v0.1.0-preview.66-windows-x64.zip":"dbe4c26a6638442504dbcb98a2103e8352759b603c75b6695ed718d37964b372","doctor-glean-pc-source-v0.1.0-preview.66.zip":"8efa115de20fc036b39c6bbd38b02811b220e4d0d3bf3426c683072c2482bf17"}
+          dist=Path('../output/pc')/V
+          source=dist/'source'
+          exports={}
+          expected={}
+          all_zip={}
+          def notes(ed,files):
+              title='개발자용 · 협업자 전용 Draft' if ed=='developer' else '일반 배포용'
+              hashes='\n'.join(sha(f)+'  '+f.name for f in files if f.name.endswith('.zip'))
+              return f"""## 선택 재개와 전체 중지 저장 오류 수정 · {title}
+          
+          > **[PC판 자동화 사용 중단 공지]({BASE}/releases/tag/pc-notice-2026-12-23)는 계속 유효합니다.** 별도 안내 전까지 각 PC와 에디션에서 **자동 실행 → 전체 중지**를 유지하고 각 사이트를 직접 이용해 주세요.
+          
+          ### 달라진 점
+          
+          - 예전의 전체 허용 설정만으로는 자동 실행을 다시 시작하지 않습니다. 선택 재개 화면은 빈 목록에서 시작하며 기존 설정에서 허용한 작업만 표시합니다.
+          - 자동 입장, 출석, 퀴즈 확인, 자정 포인트, 브랜드관, 설문 확인, 저장 계정 복구, 목록 조회를 개별적으로 선택합니다. 키메디와 닥터빌은 약관 위험을 추가로 안내하고 기본 선택은 취소입니다. 앱에서 확인해도 사이트의 이용 허가가 생기지 않습니다.
+          - 전체 중지 시 이전 작업 선택과 실행 허용 기록을 각각 갱신합니다. 한쪽만 저장돼도 재시작 후 이전 선택이 복원되지 않습니다. 두 저장이 모두 실패하면 현재 실행은 멈추지만 다음 시작 때 이전 작업이 실행될 수 있습니다. 종료 전에 저장 공간과 폴더 권한을 확인한 뒤 전체 중지를 다시 눌러 주세요.
+          - 계정·기존 설정·강의 예약·시도 이력, 키메디 자정 포인트의 별도 동의와 닥터빌 퀴즈 직접 제출을 유지합니다.
+          
+          ### Windows x64 수동 설치
+          
+          1. 트레이 메뉴에서 **프로그램 종료**를 누릅니다. 창을 닫으면 백그라운드에서 계속 실행될 수 있습니다.
+          2. 신규 설치 또는 이전 버전은 같은 에디션 전체 ZIP을 새 폴더에 풉니다. 일반판과 개발자판을 서로 덮어쓰지 마세요.
+          3. 같은 에디션 **preview.65**는 작은 패치 ZIP도 사용할 수 있습니다. 동봉한 **패치안내.txt**에 따라 기존 앱 폴더를 백업하고 새 앱 폴더로 교체합니다. 사용자 데이터는 지우지 마세요.
+          
+          이 버전의 서명 피드가 갱신되기 전까지는 GitHub에서 직접 받아 주세요. 앱 내 업데이트와 ‘받아 둔 패치 ZIP 설치’는 서명 피드에 등록된 버전에만 적용됩니다.
+          
+          ### 검증 범위
+          
+          [PR #180]({BASE}/pull/180)의 Node 618건, Linux Electron 45 합성 검사 2,196건이 통과했습니다. 최종 Windows ZIP에서 앱을 추출한 뒤 Linux Electron에서 관리 화면과 업데이트 검사를 진행했습니다. Windows 실기기 설치·재시작, 실제 계정·입장·적립은 확인하지 않았습니다.
+          
+          [실행 소스]({BASE}/commit/{S}) · [pc-source-v{V}]({BASE}/tree/pc-source-v{V}) · [패키지 검사]({BASE}/actions/runs/52405075037)
+          
+          ### SHA-256
+          
+          ```text
+          {hashes}
+          ```"""
+          for ed in TAGS:
+              folder=dist/ed
+              files=sorted(folder.glob('*.zip'))+[folder/'SHA256SUMS.txt',folder/'PATCH_SHA256SUMS.txt']
+              if ed=='distribution':files.extend([*source.glob('*.zip'),source/'SOURCE_SHA256SUMS.txt'])
+              for f in files:
+                  if f.suffix=='.zip':
+                      assert ('-developer-' in f.name)==(ed=='developer')
+                      all_zip[f.name]=sha(f)
+              msg=notes(ed,files)
+              (folder/'RELEASE_NOTES.txt').write_text(msg)
+              files.append(folder/'RELEASE_NOTES.txt')
+              assert len(files)==(5 if ed=='developer' else 7)
+              exports[ed]=files
+              expected[ed]={f.name:(sha(f),f.stat().st_size) for f in files}
+          assert all_zip==FROZEN and len(all_zip)==5
+          assert api('commits/'+S)['sha']==S
+          assert api('pulls/180')['merged']
+          assert api('releases/tags/pc-notice-2026-12-23')['draft']==False
+          assert api('releases/tags/pc-v0.1.0-preview.65')['target_commitish']=='eb9a683dd8b27fb3172aa35404f7b417db359406'
+          existing=[x for x in api('releases?per_page=100') if x['tag_name'] in TAGS.values()]
+          assert len(existing)==len(set(x['tag_name'] for x in existing))
+          for x in existing:
+              check_release(x,next(k for k,v in TAGS.items() if v==x['tag_name']))
+          for ed in TAGS:
+              title='의사 이삭 줍기 PC'+(' 개발자용' if ed=='developer' else '')+' '+V+' (Windows x64)'
+              data=dict(tag_name=TAGS[ed],name=title,body=(dist/ed/'RELEASE_NOTES.txt').read_text(),target_commitish=S,draft=True,prerelease=True,make_latest='false')
+              current=next((x for x in existing if x['tag_name']==TAGS[ed]),None)
+              item=current or api('releases',data)
+              check_release(item,ed)
+              assert item['body']==data['body'] and item['name']==title
+              rid=item['id']
+              print('DRAFT',ed,rid,item['html_url'],flush=True)
+              for f in exports[ed]:
+                  item=release(ed,rid)
+                  old={a['name']:a for a in item['assets']}
+                  assert not set(old)-set(expected[ed])
+                  if f.name in old:
+                      assert old[f.name]['digest']=='sha256:'+expected[ed][f.name][0]
+                      continue
+                  url=f"https://uploads.github.com/repos/{R}/releases/{rid}/assets?name={quote(f.name,safe='')}"
+                  subprocess.run(['gh','api',url,'--method','POST','-H','Content-Type: application/octet-stream','--input',str(f),'--jq','.name'],check=True,timeout=240)
+              item=release(ed,rid)
+              assert len(item['assets'])==len(expected[ed]) and {a['name'] for a in item['assets']}==set(expected[ed])
+              for a in item['assets']:readback(a,ed,expected[ed][a['name']])
+              print('PC66_DRAFT_VERIFIED',ed,rid,item['html_url'],len(item['assets']),flush=True)
+          
+          PY
