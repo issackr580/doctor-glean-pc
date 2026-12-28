@@ -22,7 +22,7 @@ function fixture(t){
  const choices=()=>resumeChoices(config,{selected:()=>['doctorville','hmp']},{enabled:id=>id==='keymedi'});
  const restart=()=>new ResumeSelection(file,new LocalState(state),choices);
  const scope=new ResumeSelection(file,ledger,choices);
- return {file,ledger,scope,choices,restart};
+ return {file,state,ledger,scope,choices,restart};
 }
 
 test('an HMP entry selection grants only that job, persists on restart and expires on stop',async t=>{
@@ -120,4 +120,23 @@ test('an earlier unselected entry does not consume a slot or suppress HMP prepar
  assert.equal(await entry.run(jobs[0]),false);
  assert.equal(jobs[0].status,'reserved');
  assert.deepEqual(ledger.snapshot().jobs,{});
+});
+
+test('a single failed full-stop ledger write must not restore HMP entry on restart',async t=>{
+ const {state,file,scope,choices,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ let failures=0;
+ const broken=new LocalState(state,{commit:(path,next)=>{
+  if(next.paused)failures++;
+  throw Error('write failed');
+ }});
+ const active=new ResumeSelection(file,broken,choices);
+ assert.equal(active.allows('hmp:entry'),true);
+ assert.throws(()=>broken.setPaused(true),/state_unavailable/);
+ assert.equal(failures,1);
+ assert.equal(broken.snapshot().paused,true);
+ assert.equal(active.allows('hmp:entry'),false);
+ const restored=restart();
+ assert.equal(restored.ledger.snapshot().paused,true);
+ assert.equal(restored.allows('hmp:entry'),false);
 });
