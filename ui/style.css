@@ -164,3 +164,12 @@ main { max-width: 1040px; padding: 20px 26px 36px; }
 #lounge-close { font-size: 22px; line-height: 1; }
 #lounge-notice ol, #lounge-warning ul { font-size: 14px; padding-left: 24px; margin: 8px 0; line-height: 1.7; }
 #lounge-notice .query-controls, #lounge-warning .query-controls { justify-content: flex-end; }
+#resume-dialog{max-height:calc(100vh - 80px);overflow:auto}
+#resume-dialog h2{margin-top:0;font-size:20px}
+#resume-dialog p{font-size:14px;line-height:1.5}
+#resume-choices{max-height:40vh;overflow:auto;border-block:1px solid #dce8e3}
+#resume-choices fieldset{border:0;margin:12px 0;padding:4px}
+#resume-choices legend{font-weight:700;font-size:15px}
+#resume-choices .feature{min-height:32px;cursor:pointer}
+#resume-choices .warning,#resume-feedback{color:#844514}
+#resume-summary{overflow-wrap:anywhere}

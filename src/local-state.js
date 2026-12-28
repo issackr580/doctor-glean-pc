@@ -48,7 +48,7 @@ function atomicCommit(file,state){
 
 /** One application process owns this file. External actions are never done here. */
 export class LocalState{
-  #data;#file;#commit;#failed=false;
+  #data;#file;#commit;#failed=false;#invalidateSelection;
   constructor(file,{commit=atomicCommit}={}){
     this.#file=file;this.#commit=commit;
     let state={schemaVersion:1,paused:true,epoch:0,jobs:{}};
@@ -66,12 +66,25 @@ export class LocalState{
     try{this.#commit(this.#file,next);this.#data=next;}
     catch{this.#failed=true;throw Error('state_unavailable');}
   }
+  get activeEpoch(){return this.#failed||this.#data.paused?null:this.#data.epoch;}
   snapshot(){const out=copy(this.#data);if(this.#failed)out.paused=true;return out;}
+  onPause(invalidateSelection){this.#invalidateSelection=invalidateSelection;}
   setPaused(value){
     if(typeof value!=='boolean')throw Error('invalid_setting');
-    if(value)this.#failed=true;
     const next=copy(this.#data);next.paused=value;next.epoch++;
-    this.#save(next);this.#failed=false;
+    let invalidated=false;
+    if(value){
+      // Retire outstanding approvals even if neither file can be written.
+      this.#failed=true;this.#data=next;
+      if(this.#invalidateSelection){
+        try{this.#invalidateSelection(next.epoch);invalidated=true;}catch{}
+      }
+    }
+    try{this.#save(next);this.#failed=false;}
+    catch(error){
+      if(value&&this.#invalidateSelection&&!invalidated)throw Error('pause_not_saved');
+      throw error;
+    }
   }
   reserve(input,now=Date.now()){
     return this.reserveBatch([input],now)?.[0]??null;

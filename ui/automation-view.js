@@ -7,13 +7,61 @@ const playback={playing_observed:'영상 진행 관찰',requested:'재생 요청
 const clock=value=>value?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(value):'';
 function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;}
 function button(label,action){const b=el('button',label);b.type='button';b.onclick=action;return b;}
+function openResume({epoch,choices},api,perform){
+ const dialog=document.getElementById('resume-dialog'),list=document.getElementById('resume-choices');
+ if(dialog.open)return;
+ const apply=document.getElementById('resume-apply'),feedback=document.getElementById('resume-feedback');
+ const fields=new Map(),selected=new Set();
+ list.replaceChildren();
+ const update=()=>{
+  apply.disabled=!selected.size;
+  const warn=choices.some(row=>selected.has(row.key)&&row.warning);
+  feedback.textContent=!choices.length?'자동 실행 설정 또는 조회 사이트를 먼저 선택해 주세요.':
+   selected.size+'개 선택'+(warn?' · 재개 전에 사이트의 자동화 제한과 이용 위험을 확인해 주세요.':'');
+ };
+ for(const row of choices){
+  if(!fields.has(row.site)){
+   const field=el('fieldset');
+   field.append(el('legend',row.name+(row.warning?' · 자동화 제한 공지':''),row.warning?'warning':''));
+   fields.set(row.site,field);list.append(field);
+  }
+  const label=el('label',undefined,'feature'),input=el('input');
+  input.type='checkbox';input.value=row.key;
+  input.onchange=()=>{if(input.checked)selected.add(row.key);else selected.delete(row.key);update();};
+  label.append(input,document.createTextNode(row.label));fields.get(row.site).append(label);
+ }
+ document.getElementById('resume-cancel').onclick=()=>dialog.close();
+ apply.onclick=async()=>{
+  if(!selected.size||apply.disabled)return;
+  apply.disabled=true;
+  const result=await perform(()=>api.setPaused(false,[...selected],epoch),reply=>reply?.ok?'선택한 작업만 재개했어요.':
+   reply?.reason==='cancelled'?'재개를 취소했어요.':'재개하지 못했어요. 설정과 저장 공간을 확인한 뒤 다시 선택해 주세요.');
+  if(result?.reason==='cancelled'){update();return;}
+  dialog.close();
+ };
+ dialog.dataset.epoch=String(epoch);
+ update();dialog.showModal();
+}
+
+function renderResume(state,api,perform){
+ const dialog=document.getElementById('resume-dialog'),button=document.getElementById('resume');
+ const {epoch,choices,active}=state.resume;
+ if(dialog.open&&(!state.paused||String(epoch)!==dialog.dataset.epoch))dialog.close();
+ button.textContent=state.paused?'선택 재개':'자동 실행 중지';
+ button.onclick=state.paused?()=>openResume(state.resume,api,perform):()=>perform(()=>api.setPaused(true),'자동 실행을 중지했어요.');
+ const enabled=choices.filter(row=>active.includes(row.key)).map(row=>row.name+' '+row.label);
+ document.getElementById('resume-summary').textContent=state.paused?
+  '자동 실행 중지 중 · 설정을 확인하고 재개할 작업을 선택하세요.':
+  (enabled.length?'재개한 작업 · '+enabled.join(' / '):'현재 실행할 작업이 없습니다.')+' 변경하려면 전체 중지 후 다시 선택하세요.';
+}
+
 export function renderAutomation(state,api,perform){
  const a=state.automation;if(!a)return;
  const features=document.getElementById('standard-features');
  features.replaceChildren(...FEATURES.map(([key,label])=>{
   const row=el('label',undefined,'feature');const check=document.createElement('input');check.type='checkbox';check.checked=a.features[key];check.onchange=()=>perform(()=>api.setFeature(key,check.checked),'자동 실행 기능 설정을 저장했어요.');row.append(check,document.createTextNode(label));return row;
  }));
- const allowed=document.getElementById('resume');allowed.textContent=state.paused?'자동 실행 허용':'자동 실행 중지';allowed.onclick=()=>perform(()=>api.setPaused(!state.paused),state.paused?'선택한 자동 기능의 실행을 허용했어요.':'자동 실행을 중지했어요.');
+ renderResume(state,api,perform);
  const entrySites=document.getElementById('entry-sites');
  entrySites.replaceChildren(...state.sites.filter(site=>['doctorville','medigate','intermd','bluepharm','keymedi','hmp','docple','whodadoc','dtalks'].includes(site.id)).map(site=>{
   const label=el('label',undefined,'feature');const check=document.createElement('input');check.type='checkbox';check.disabled=!automaticEntrySite(site.id);check.checked=!check.disabled&&a.entrySites.includes(site.id);check.onchange=()=>{const ids=check.checked?[...a.automaticEntrySites,site.id]:a.automaticEntrySites.filter(id=>id!==site.id);perform(()=>api.setEntrySites(ids),'자동 입장 사이트를 저장했어요.');};label.append(check,document.createTextNode(site.name+(check.disabled?' · 자동 입장 중단 · 직접 이용 가능':'')+(site.id==='hmp'?' · 시작·25분, 실패 확인 시 35분':'')+(check.checked&&!site.selected?' · 강의 조회 선택·갱신 필요':'')));return label;
@@ -29,7 +77,7 @@ export function renderAutomation(state,api,perform){
   content.append(el('p',site+' · '+job.time,'lecture-site'),el('p',job.title,'lecture-title'),el('p',job.site==='medigate'&&job.status==='attempting'?'월간 수강 집계 확인 중':LABELS[job.status]??'확인 필요','site-status'));
   if(job.schedulePairSchema===1)content.append(el('p','일정 두 회차 · '+job.schedulePlan.map(p=>p.time).join(' / ')+' · 현재 '+(job.scheduleSlot+1)+'회차','muted'));
   if(job.receipt?.watchObserved===true)content.append(el('p','해당 닥플 watch 문서 로드 확인 · 영상·적립은 별도 확인','muted'));
-  if(job.status==='reserved')content.append(el('p','다음 확인 '+clock(job.nextAt??job.due),'muted'));
+  if(job.status==='reserved')content.append(el('p',state.paused||!state.resume.active.includes(job.site+':entry')||!a.features.entry||!a.automaticEntrySites.includes(job.site)?'자동 입장 중지 중 · 예약 보존':'다음 확인 '+clock(job.nextAt??job.due),'muted'));
   const revision=job.scheduleChanges?.at(-1);if(revision)content.append(el('p','일정 확인 '+clock(revision.checkedAt)+' · '+revision.oldTime+' → '+revision.time+(revision.recovered?' · 미입장 예약 복구':' · 예약 갱신'),'muted'));
   const failure=entryFailureLabel(job);if(failure)content.append(el('p',(canPreflightEntry(job)&&job.preflight?.checkedAt>job.receipt?.checkedAt?'이전 실행: ':'')+failure,'site-status'));
   const evidence=entryEvidenceLabel(job);if(evidence)content.append(el('p',evidence,'muted'));

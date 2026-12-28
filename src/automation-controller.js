@@ -13,24 +13,24 @@ import {DAILY_TASKS} from './automation-policy.js';
 import {kstDate,kstInstant,nextLoungePreparation} from './schedule.js';
 import {IntermdFollowupSchedule} from './morning-schedule.js';
 export class AutomationController{
- constructor({file,ledger,createPage,createInspectionPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange=()=>{},onEvent=()=>{},onError=()=>{},now=Date.now,traceEntry,observeEntry,medigateCounter,entryContextEpoch=()=>0,dataEnabledAt=()=>0,executionAllowed=()=>true,followupAllowed=()=>true,surveyAllowed=()=>false,surveyContext=()=>'',notifySurvey,options=new PcOptions(join(dirname(file),'pc-options-v1.json'))}){
-  Object.assign(this,{ledger,createPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange,onError,now,dataEnabledAt,executionAllowed,followupAllowed});this.store=new WorkflowStore(file,{now,policyConsumed:j=>Object.values(ledger.snapshot().jobs).some(r=>r.site==='hmp'&&r.target===j.key&&r.slot===j.slot&&r.dueAt===j.due)});this.options=options;this.active=null;this.pendingDaily=[];this.followupReads=[];this.pendingReadOnly=true;this.closed=false;
+ constructor({file,ledger,permitted=()=>true,createPage,createInspectionPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange=()=>{},onEvent=()=>{},onError=()=>{},now=Date.now,traceEntry,observeEntry,medigateCounter,entryContextEpoch=()=>0,dataEnabledAt=()=>0,executionAllowed=()=>true,followupAllowed=()=>true,surveyAllowed=()=>false,surveyContext=()=>'',notifySurvey,options=new PcOptions(join(dirname(file),'pc-options-v1.json'))}){
+  Object.assign(this,{ledger,permitted,createPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange,onError,now,dataEnabledAt,executionAllowed,followupAllowed});this.store=new WorkflowStore(file,{now,policyConsumed:j=>Object.values(ledger.snapshot().jobs).some(r=>r.site==='hmp'&&r.target===j.key&&r.slot===j.slot&&r.dueAt===j.due)});this.options=options;this.active=null;this.pendingDaily=[];this.followupReads=[];this.pendingReadOnly=true;this.closed=false;
   this.quizSchedule=new IntermdFollowupSchedule(join(dirname(file),'morning-schedule-v1.json'));this.store.recover();
   const common={ledger,store:this.store,createPage,createInspectionPage,isManualOpen,onChange:()=>{onChange();},onEvent,now};
   this.quiz=new DoctorvilleQuizRunner(common);
   this.daily=new DailyRunner({...common,quiz:this.quiz,shouldYield:()=>this.allowed()&&this.store.features().entry&&!!(this.entry.due(this.now())||this.entry.revisionDue())});
   this.survey=new SurveyRunner({file:join(dirname(file),'surveys-v1.json'),options,allowed:()=>true,onChange,now,
-   canRead:()=>!this.sleeping&&this.allowed()&&!isManualOpen?.('doctorville')&&surveyAllowed(),context:surveyContext,
+   canRead:()=>!this.sleeping&&this.allowed()&&permitted('doctorville:survey')&&!isManualOpen?.('doctorville')&&surveyAllowed(),context:surveyContext,
    catalog:date=>this.catalog(date).doctorville,jobs:date=>this.store.entries(date),createPage:createInspectionPage,notify:notifySurvey});
-  this.daily.taskSelected=key=>this.options.snapshot().dailyKeys.includes(key);
-  this.entry=new EntryRunner({...common,catalog,traceEntry,observeEntry,medigateCounter,contextEpoch:entryContextEpoch});this.entry.recover();this.lounge=new LoungeRunner(common);
+  this.daily.taskSelected=key=>permitted(key)&&this.options.snapshot().dailyKeys.includes(key);
+  this.entry=new EntryRunner({...common,entryAllowed:id=>permitted(id+':entry'),catalog,traceEntry,observeEntry,medigateCounter,contextEpoch:entryContextEpoch});this.entry.recover();this.lounge=new LoungeRunner(common);
   this.rearm();this.timer=setInterval(()=>this.tick(),250);this.timer.unref();
  }
  allowed(){return !this.closed&&this.executionAllowed()&&!this.ledger.snapshot().paused&&!this.store.failed&&!this.options.failed;}
  get busy(){return !!this.active||this.daily.busy||this.entry.busy||this.lounge.busy;}
  rearm(){this.loungeAt=nextLoungePreparation(this.now());}
  loungeState(){
-  const settings=this.store.loungeSettings.snapshot(),paused=!!this.sleeping||!this.allowed();
+  const settings=this.store.loungeSettings.snapshot(),paused=!!this.sleeping||!this.allowed()||!this.permitted('keymedi:lounge');
   const scheduled=settings.enabled&&!paused&&this.loungeAt>0;
   return {loungeSettings:{...settings,paused,scheduled},nextLounge:scheduled?this.loungeAt:0};
  }
@@ -75,6 +75,8 @@ export class AutomationController{
  }
  requestDaily({readOnly=false,keys=DAILY_TASKS.map(task=>task.key)}={}){
   if(!readOnly&&!this.allowed())return {ok:false,reason:'paused'};
+  if(!readOnly)keys=keys.filter(key=>this.daily.taskSelected(key));
+  if(!keys.length)return {ok:false,reason:'no_selection'};
   if(readOnly&&this.pendingDaily.length&&!this.pendingReadOnly){this.followupReads=[...new Set([...this.followupReads,...keys])];this.onChange();return {ok:true};}
   if(!readOnly&&this.pendingDaily.length&&this.pendingReadOnly){this.followupReads=[...new Set([...this.followupReads,...this.pendingDaily])];this.pendingDaily=[];}
   this.pendingDaily=[...new Set([...this.pendingDaily,...keys])];this.pendingReadOnly=readOnly;this.onChange();this.tick();return {ok:true};
@@ -84,9 +86,9 @@ export class AutomationController{
   if(arguments.length)return {ok:false,reason:'cancelled'};
   if(!this.allowed())return {ok:false,reason:'paused'};
   const date=kstDate(this.now());
-  this.requestDaily();
-  this.queueCatalog(date,{userInitiated:true});
-  return {ok:true};
+  const daily=this.requestDaily();
+  const catalog=this.queueCatalog(date,{userInitiated:true});
+  return daily.ok||catalog?{ok:true}:{ok:false,reason:'no_selection'};
  }
  catalogSiteFinished(result){
   if(this.closed||!result||result.date!==kstDate(this.now()))return;
@@ -102,7 +104,7 @@ export class AutomationController{
   if(ids.includes('doctorville')&&doctor?.status!=='blocked'&&doctor?.reason!=='site_wait'&&!doctor?.inspection?.catalogIssue){
    this.survey.seed(date,results.doctorville);
    const quiz=this.store.day(date).quizAuto;
-   if(this.allowed()&&this.store.features().quizAuto&&!quiz?.answers&&!['complete','wrong'].includes(quiz?.status)&&
+   if(this.allowed()&&this.permitted('doctorville:quiz')&&this.store.features().quizAuto&&!quiz?.answers&&!['complete','wrong'].includes(quiz?.status)&&
       !this.ledger.consumed(dailyTicket({site:'doctorville',kind:'quiz'},date,0,this.now()))&&
       !this.pendingDaily.includes('doctorville:quiz'))this.requestDaily({keys:['doctorville:quiz']});
   }
@@ -124,7 +126,7 @@ export class AutomationController{
    const now=this.now(),features=this.store.features();
    if(this.surveySeedDate!==kstDate(now)){this.surveySeedDate=kstDate(now);this.survey.seed(kstDate(now),this.catalog(kstDate(now)).doctorville);}
    const entry=this.allowed()&&features.entry?this.entry.due(now,this.active==='schedule'?this.entry.active?.job.key:undefined):null;
-   const loungeDue=this.allowed()&&features.lounge&&now>=this.loungeAt&&now<this.loungeAt+60000+20000&&!this.store.day(kstDate(now)).lounge;
+   const loungeDue=this.allowed()&&features.lounge&&this.permitted('keymedi:lounge')&&now>=this.loungeAt&&now<this.loungeAt+60000+20000&&!this.store.day(kstDate(now)).lounge;
    if(this.active){
     const urgent=entry||loungeDue||(features.entry&&this.allowed()&&this.entry.revisionDue());
     if(urgent&&this.active==='daily'&&!this.daily.claimPending)this.daily.cancel('entry_priority');
@@ -144,7 +146,7 @@ export class AutomationController{
    if(prep){this.#work('prepare',()=>this.entry.run(prep,{prepare:true}));return;}
    const revision=this.allowed()&&features.entry?this.entry.revisionDue():null;
    if(revision){this.#work('schedule',()=>this.entry.reviseSchedule(revision.key));return;}
-   if(!this.pendingDaily.length&&!this.followupReads.length&&this.allowed()&&features.dailyClaim&&this.options.snapshot().dailyKeys.includes('intermd:quiz')){
+   if(!this.pendingDaily.length&&!this.followupReads.length&&this.allowed()&&features.dailyClaim&&this.daily.taskSelected('intermd:quiz')){
     const date=kstDate(now),quiz=this.store.day(date).daily['intermd:quiz'],due=this.quizSchedule.quizDue(date);
     if(due>this.dataEnabledAt()&&now>=due&&now<kstInstant(date,'08:20')&&quiz?.status==='scheduled'&&quiz.checkedAt<kstInstant(date,'08:00')&&this.followupAllowed()){
      const job={...dailyTicket({site:'intermd',kind:'quiz'},date,96,now),dueAt:due,deadline:kstInstant(date,'08:20')-1};

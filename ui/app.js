@@ -15,7 +15,7 @@ const lounge=setupLounge(api,refresh);
 const renderPortOptions=setupPortOptions(api,perform);
 function say(text){message.textContent=text;}
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
-async function perform(action,success){try{const r=await action();say(typeof success==='function'?success(r):r?.ok?success:r?.reason==='data_blocked'?'앱 데이터 사용 설정으로 접속을 보류했어요.':r?.reason==='site_wait'?'사이트의 대기 기한 뒤 다시 열어 주세요.':r?.reason==='busy'?'진행 중인 작업이나 직접 사용하는 사이트 창을 마친 뒤 다시 확인해 주세요.':r?.reason==='paused'?'자동 실행을 허용한 뒤 실행해 주세요. 상태만 확인은 중지 중에도 사용할 수 있어요.':r?.reason==='invalid_selection'?'조회할 사이트를 하나 이상 선택해 주세요.':r?.reason==='window_unavailable'?'사이트 창을 만들지 못했어요. 오류보고를 저장해 주세요.':r?.reason==='session_storage_error'?'세션 저장 요청을 마치지 못했어요. 사이트 창을 유지하고 다시 시도해 주세요.':'작업을 완료하지 못했어요.');await refresh();return r;}catch{say('프로그램 상태를 확인하지 못했어요.');}}
+async function perform(action,success){try{const r=await action();say(typeof success==='function'?success(r):r?.ok?success:r?.reason==='pause_not_saved'?'현재는 중지했지만 다시 시작하면 이전 작업이 실행될 수 있어요. 저장 문제를 해결한 뒤 전체 중지를 다시 눌러 주세요.':r?.reason==='state_unavailable'?'재개 선택을 해제했어요. 실행 기록 저장을 확인해 주세요.':r?.reason==='data_blocked'?'앱 데이터 사용 설정으로 접속을 보류했어요.':r?.reason==='site_wait'?'사이트의 대기 기한 뒤 다시 열어 주세요.':r?.reason==='busy'?'진행 중인 작업이나 직접 사용하는 사이트 창을 마친 뒤 다시 확인해 주세요.':r?.reason==='paused'?'자동 실행 탭에서 재개할 작업을 선택해 주세요.':r?.reason==='no_selection'?'재개한 작업 중 오늘 실행할 조회·일일 작업이 없어요.':r?.reason==='invalid_selection'?'조회할 사이트를 하나 이상 선택해 주세요.':r?.reason==='window_unavailable'?'사이트 창을 만들지 못했어요. 오류보고를 저장해 주세요.':r?.reason==='session_storage_error'?'세션 저장 요청을 마치지 못했어요. 사이트 창을 유지하고 다시 시도해 주세요.':'작업을 완료하지 못했어요.');await refresh();return r;}catch{say('프로그램 상태를 확인하지 못했어요.');}}
 function sessionLabel(site){
  const s=site.session;if(!s||s.load==='not_opened'&&!s.authSource)return '';
  const errors={window_unavailable:'사이트 창을 만들지 못했어요. 오류보고를 저장해 주세요.',dns_error:'사이트 주소에 연결하지 못했어요.',offline:'인터넷 연결을 확인해 주세요.',time_limit:'사이트 연결 시간이 지났어요.',certificate_error:'인증서를 확인하지 못했어요.',load_failed:'사이트 화면을 불러오지 못했어요.',renderer_stopped:'사이트 창이 중단됐어요.',popup_blocked:'새 창 열기가 차단됐어요. 「로그인 화면」을 이용해 주세요.',navigation_blocked:'허용하지 않은 화면 이동을 막았어요.'};
@@ -241,10 +241,19 @@ document.getElementById('collect').addEventListener('click',()=>perform(()=>api.
 document.getElementById('cancel').addEventListener('click',()=>perform(()=>api.cancelCollection(),'조회를 중지했어요.'));
 document.getElementById('copy').addEventListener('click',()=>perform(()=>api.copySchedule(),'간략 목록을 복사했어요.'));
 document.getElementById('stop').addEventListener('click',()=>perform(()=>api.setPaused(true),'전체 작업을 중지했어요.'));
-document.getElementById('quick').addEventListener('click',()=>perform(()=>api.quickRun(),'오늘 확인을 시작했어요. 켜 둔 자동 기능만 실행해요.'));
+document.getElementById('quick').addEventListener('click',()=>perform(()=>api.quickRun(),'오늘 확인을 시작했어요. 재개한 작업만 실행해요.'));
 document.getElementById('daily-check').addEventListener('click',()=>perform(()=>api.checkDaily(true),'출석·퀴즈 상태를 확인해요. 버튼 제출은 하지 않아요.'));
 document.getElementById('quit').addEventListener('click',()=>api.quit());
 setupNavigation();
+api?.onAutomationSettings(()=>{
+ if(!document.querySelector('dialog[open]')){
+  document.getElementById('tab-automation').click();
+  document.getElementById('resume').focus();
+ }
+});
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)document.getElementById('resume-dialog').close();
+});
 setupWindowsStartup(api);
 setupReports(api,say);
 setupCredentials(api,refresh);

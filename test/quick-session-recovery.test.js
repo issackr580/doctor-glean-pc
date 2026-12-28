@@ -83,7 +83,11 @@ function scenario(t,{selected=sites,waitForSite='',consent=true,privateList=fals
  const ledger=new LocalState(join(directory,'state.json'));ledger.setPaused(false);
  controller=new AutomationController({file:join(directory,'workflow.json'),ledger,now,isManualOpen:()=>false,
   createPage:()=>{throw Error('unexpected_daily_page');},catalog:()=>({}),catalogBusy:()=>catalog.snapshot().running||credentials.busy,
-  queueCatalog:(day,options)=>queue.request(day,selected,{automatic:true,...options}),
+  // Match main.js: a selected catalog may join an active request.
+  queueCatalog:(day,options)=>{
+   if(!selected.length)return false;
+   queue.request(day,selected,{automatic:true,...options});return true;
+  },
   onChange:()=>queueMicrotask(()=>queue.pump()),yieldCatalog(){}});
  controller.options.selectDaily([]);clearInterval(controller.timer);
  t.after(()=>{queue.close();controller.close();rmSync(directory,{recursive:true,force:true});});
@@ -149,12 +153,13 @@ test('a fresh guest catalog still needs the first user-requested session check; 
 
 test('pending quick recovery survives a cookie refresh but never uses a replaced account',async t=>{
  for(const change of ['cookie','account']){
-  const s=scenario(t,{selected:['whodadoc']});
+  // With no selected daily work the catalog is otherwise free to start immediately.
+  const s=scenario(t,{selected:['whodadoc'],startHeld:true});
   s.controller.quick();
   assert.equal(s.queue.snapshot().length,1);
   if(change==='cookie')s.rotateProfile();
   else s.credentials.vault.save('whodadoc',{id:'replacement',password:'fixture'},true,s.now());
-  await s.settle();
+  s.releaseCatalog();await s.settle();
   assert.deepEqual(s.posts,change==='cookie'?['whodadoc']:[]);
   assert.equal(s.reads.length,change==='cookie'?1:0);
  }
