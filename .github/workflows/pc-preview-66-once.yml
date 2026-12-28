@@ -1,127 +1,19 @@
-name: PC 66 one-time draft attachment checks
+name: PC 66 manual release verification
 on:
   push:
     branches: [verify/pc-preview-66-artifacts]
 permissions:
   contents: read
-concurrency:
-  group: pc-66-final
-  cancel-in-progress: false
 jobs:
-  verify:
-    if: github.repository == 'issackr580/doctor-glean-pc' && github.actor == 'issackr580' && github.triggering_actor == 'issackr580' && github.event.before == '9f8fe3b187cea8c0f43f90c20ce4d52ad4985855' && github.run_attempt == 1
+  confirm:
+    if: github.repository == 'issackr580/doctor-glean-pc' && github.actor == 'issackr580' && github.triggering_actor == 'issackr580' && github.event.before == 'a19649bdb9bb4f84114b259461f0cfa368f3d3b9' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 22
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          path: source
-          ref: 13d854fe86a77c94a24560130eb90ea89a00864e
-          persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          path: previous
-          ref: eb9a683dd8b27fb3172aa35404f7b417db359406
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24.19.0
-      - name: Reproduce both Windows editions from fixed source
-        working-directory: source
-        env:
-          DOCTOR_GLEAN_ELECTRON_CACHE: ${{ runner.temp }}/pc-electron-cache
-        run: |
-          set -euo pipefail
-          echo "owner check: $GITHUB_ACTOR - $GITHUB_TRIGGERING_ACTOR"
-          test "$(git rev-parse HEAD)" = 13d854fe86a77c94a24560130eb90ea89a00864e
-          test "$(git -C ../previous rev-parse HEAD)" = eb9a683dd8b27fb3172aa35404f7b417db359406
-          test -z "$(git status --porcelain)"
-          test -z "$(git -C ../previous status --porcelain)"
-          node -v; npm -v
-          npm ci --no-audit --no-fund
-          npm ci --prefix ../previous --ignore-scripts --no-audit --no-fund
-          out="$GITHUB_WORKSPACE/output/pc"
-          for ed in distribution developer; do
-            node ../previous/scripts/build-windows-preview.mjs --edition="$ed"
-            npm run build:"$ed"
-            prev="$out/0.1.0-preview.65/$ed"
-            dest="$out/0.1.0-preview.66/$ed"
-            node scripts/build-app-patch.mjs --from="$prev" --to="$dest" --edition="$ed" --output="$dest"
-            (cd "$prev"; sha256sum -c SHA256SUMS.txt)
-            (cd "$dest"; sha256sum -c SHA256SUMS.txt; sha256sum -c PATCH_SHA256SUMS.txt)
-          done
-          npm run source:pack -- --output="$out/0.1.0-preview.66/source"
-          (cd "$out/0.1.0-preview.66/source"; sha256sum -c SOURCE_SHA256SUMS.txt)
-          test -z "$(git status --porcelain)"
-          python3 - <<'PY'
-          from pathlib import Path
-          import hashlib,json,zipfile,stat
-          root=Path('../output/pc')
-          baseline={'distribution':'4516a33fd35373efc536b9cba73ebffbc24b6e2fb1a7e951906340f09f01eef1','developer':'2b606712eeab861209d9c6538298599f9e55d58b00a4079bbe75f778fb53668b'}
-          for ed in ('distribution','developer','source'):
-              folder=root/'0.1.0-preview.66'/ed
-              is_src=ed=='source'
-              read=lambda path:json.loads(path.read_text())
-              info=read(folder/('SOURCE_VERIFICATION.json' if is_src else 'BUILD_VERIFICATION.json'))
-              assert info['sourceCommit']=='13d854fe86a77c94a24560130eb90ea89a00864e' and info['version']=='0.1.0-preview.66' and info['workingTreeClean']
-              if not is_src:
-                  old=read(root/'0.1.0-preview.65'/ed/'BUILD_VERIFICATION.json')
-                  assert old['zip']==baseline[ed] and old['sourceCommit']=='eb9a683dd8b27fb3172aa35404f7b417db359406'
-                  assert info['edition']==ed and info['electronVersion']=='45.0.0' and info['applicationId']==old['applicationId']
-                  assert info['dataDirectory']==old['dataDirectory'] and info['executable']==old['executable']
-              for z in sorted(folder.glob('*.zip')):
-                  with z.open('rb') as fp:sha=hashlib.file_digest(fp,'sha256').hexdigest()
-                  print('ZIP66',ed,z.name,z.stat().st_size,sha,flush=True)
-                  with zipfile.ZipFile(z) as archive:
-                      items={}
-                      for i in archive.infolist():
-                          p=Path(i.filename)
-                          assert p.parts[0]==z.stem and '..' not in p.parts and not stat.S_ISLNK(i.external_attr>>16)
-                          if i.is_dir():continue
-                          name='/'.join(p.parts[1:])
-                          assert name and name not in items
-                          items[name]=hashlib.sha256(archive.read(i)).hexdigest()
-                      if is_src:
-                          meta=json.loads(archive.read(z.stem+'/SOURCE_MANIFEST.json'))
-                          assert meta['sourceCommit']==info['sourceCommit']
-                          del items['SOURCE_MANIFEST.json']
-                          assert items==info['files'] and sha==info['sha256']
-                          print('SOURCE_FILES',len(items))
-                      elif '-patch-' in z.name:
-                          manifest=json.loads(archive.read(z.stem+'/PATCH_MANIFEST.json'))
-                          assert manifest['appFiles']=={k:v for k,v in info['files'].items() if k.startswith('resources/app/')}
-                          assert all(items[k]==v for k,v in manifest['appFiles'].items())
-                          assert manifest['runtimeFingerprints']=={k:v for k,v in old['files'].items() if not k.startswith('resources/app/') and k!='실행안내.txt'}
-                          assert manifest['fromVersion']==old['version'] and manifest['toVersion']==info['version']
-                          print('PATCH_FILES',ed,len(manifest['appFiles']),len(manifest['runtimeFingerprints']))
-                      else:
-                          assert items==info['files'] and sha==info['zip']
-                          assert ('resources/app/src/preload-developer.cjs' in items)==(ed=='developer')
-                          assert 'resources/app/src/resume-selection.js' in items
-                          assert '선택 재개' in archive.read(z.stem+'/실행안내.txt').decode()
-          PY
-          node --input-type=module <<'JS'
-          import {readFileSync,readdirSync} from 'node:fs';
-          import {join,resolve} from 'node:path';
-          import assert from 'node:assert/strict';
-          for(const edition of ['distribution','developer']){
-           const d=resolve('../output/pc/0.1.0-preview.66',edition),base=resolve('../output/pc/0.1.0-preview.65',edition);
-           const prev=join(base,readdirSync(base).find(n=>n.endsWith('windows-x64')));
-           const {validateInstallation,validatePatch}=await import(join(prev,'resources/app/src/update-package.js'));
-           const p=JSON.parse(readFileSync(join(d,'PATCH_VERIFICATION.json')));
-           const bytes=readFileSync(join(d,p.zip)),target={edition,version:p.toVersion,sourceCommit:'13d854fe86a77c94a24560130eb90ea89a00864e',compatibleVersions:[p.fromVersion],patch:{size:p.bytes,sha256:p.sha256}};
-           const ctx={currentVersion:p.fromVersion,electronVersion:p.electronVersion};
-           const {manifest}=validatePatch(bytes,target,ctx);
-           assert.throws(()=>validatePatch(bytes,{...target,edition:edition==='distribution'?'developer':'distribution'},ctx));
-           assert.equal(validateInstallation(prev,{appPath:join(prev,'resources/app'),executable:join(prev,manifest.requiredExecutable),edition,electronVersion:p.electronVersion},manifest),prev);
-           console.log('PATCH_COMPAT',edition,p.fromVersion,p.toVersion);
-          }
-          JS
-      - name: Check the five preverified digests, stage two private drafts and verify downloads
-        working-directory: source
+      - name: Apply the owner decision to the specific PC artifacts and confirm access
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -173,89 +65,64 @@ jobs:
                       else:assert ed=='distribution' and json.loads(archive.read(Path(a['name']).stem+'/SOURCE_MANIFEST.json'))['sourceCommit']==S
               print('READBACK',ed,a['name'],a['size'],expected[0],flush=True)
           
-          FROZEN={"doctor-glean-pc-patch-v0.1.0-preview.65-to-v0.1.0-preview.66-windows-x64.zip":"98466fe9b1c568cc3d77208fb6f41d18890e5a4fa9ef89ca6f3a126bde1d317f","doctor-glean-pc-v0.1.0-preview.66-windows-x64.zip":"8117e69c7d4b061cac8d7cc5d608a4573e6abc499108f6f7f51faa75366d86f1","doctor-glean-pc-developer-patch-v0.1.0-preview.65-to-v0.1.0-preview.66-windows-x64.zip":"1a68551b18f116b1215db4bd08a272912037e23e7952c9690861b35e60b14a68","doctor-glean-pc-developer-v0.1.0-preview.66-windows-x64.zip":"dbe4c26a6638442504dbcb98a2103e8352759b603c75b6695ed718d37964b372","doctor-glean-pc-source-v0.1.0-preview.66.zip":"8efa115de20fc036b39c6bbd38b02811b220e4d0d3bf3426c683072c2482bf17"}
-          dist=Path('../output/pc')/V
-          source=dist/'source'
-          exports={}
-          expected={}
-          all_zip={}
-          def notes(ed,files):
-              title='개발자용 · 협업자 전용 Draft' if ed=='developer' else '일반 배포용'
-              hashes='\n'.join(sha(f)+'  '+f.name for f in files if f.name.endswith('.zip'))
-              return f"""## 선택 재개와 전체 중지 저장 오류 수정 · {title}
-          
-          > **[PC판 자동화 사용 중단 공지]({BASE}/releases/tag/pc-notice-2026-12-23)는 계속 유효합니다.** 별도 안내 전까지 각 PC와 에디션에서 **자동 실행 → 전체 중지**를 유지하고 각 사이트를 직접 이용해 주세요.
-          
-          ### 달라진 점
-          
-          - 예전의 전체 허용 설정만으로는 자동 실행을 다시 시작하지 않습니다. 선택 재개 화면은 빈 목록에서 시작하며 기존 설정에서 허용한 작업만 표시합니다.
-          - 자동 입장, 출석, 퀴즈 확인, 자정 포인트, 브랜드관, 설문 확인, 저장 계정 복구, 목록 조회를 개별적으로 선택합니다. 키메디와 닥터빌은 약관 위험을 추가로 안내하고 기본 선택은 취소입니다. 앱에서 확인해도 사이트의 이용 허가가 생기지 않습니다.
-          - 전체 중지 시 이전 작업 선택과 실행 허용 기록을 각각 갱신합니다. 한쪽만 저장돼도 재시작 후 이전 선택이 복원되지 않습니다. 두 저장이 모두 실패하면 현재 실행은 멈추지만 다음 시작 때 이전 작업이 실행될 수 있습니다. 종료 전에 저장 공간과 폴더 권한을 확인한 뒤 전체 중지를 다시 눌러 주세요.
-          - 계정·기존 설정·강의 예약·시도 이력, 키메디 자정 포인트의 별도 동의와 닥터빌 퀴즈 직접 제출을 유지합니다.
-          
-          ### Windows x64 수동 설치
-          
-          1. 트레이 메뉴에서 **프로그램 종료**를 누릅니다. 창을 닫으면 백그라운드에서 계속 실행될 수 있습니다.
-          2. 신규 설치 또는 이전 버전은 같은 에디션 전체 ZIP을 새 폴더에 풉니다. 일반판과 개발자판을 서로 덮어쓰지 마세요.
-          3. 같은 에디션 **preview.65**는 작은 패치 ZIP도 사용할 수 있습니다. 동봉한 **패치안내.txt**에 따라 기존 앱 폴더를 백업하고 새 앱 폴더로 교체합니다. 사용자 데이터는 지우지 마세요.
-          
-          이 버전의 서명 피드가 갱신되기 전까지는 GitHub에서 직접 받아 주세요. 앱 내 업데이트와 ‘받아 둔 패치 ZIP 설치’는 서명 피드에 등록된 버전에만 적용됩니다.
-          
-          ### 검증 범위
-          
-          [PR #180]({BASE}/pull/180)의 Node 618건, Linux Electron 45 합성 검사 2,196건이 통과했습니다. 최종 Windows ZIP에서 앱을 추출한 뒤 Linux Electron에서 관리 화면과 업데이트 검사를 진행했습니다. Windows 실기기 설치·재시작, 실제 계정·입장·적립은 확인하지 않았습니다.
-          
-          [실행 소스]({BASE}/commit/{S}) · [pc-source-v{V}]({BASE}/tree/pc-source-v{V}) · [패키지 검사]({BASE}/actions/runs/52405075037)
-          
-          ### SHA-256
-          
-          ```text
-          {hashes}
-          ```"""
-          for ed in TAGS:
-              folder=dist/ed
-              files=sorted(folder.glob('*.zip'))+[folder/'SHA256SUMS.txt',folder/'PATCH_SHA256SUMS.txt']
-              if ed=='distribution':files.extend([*source.glob('*.zip'),source/'SOURCE_SHA256SUMS.txt'])
-              for f in files:
-                  if f.suffix=='.zip':
-                      assert ('-developer-' in f.name)==(ed=='developer')
-                      all_zip[f.name]=sha(f)
-              msg=notes(ed,files)
-              (folder/'RELEASE_NOTES.txt').write_text(msg)
-              files.append(folder/'RELEASE_NOTES.txt')
-              assert len(files)==(5 if ed=='developer' else 7)
-              exports[ed]=files
-              expected[ed]={f.name:(sha(f),f.stat().st_size) for f in files}
-          assert all_zip==FROZEN and len(all_zip)==5
-          assert api('commits/'+S)['sha']==S
+          IDS={"distribution":501600455,"developer":501602850}
+          ASSETS={"developer":{"doctor-glean-pc-developer-patch-v0.1.0-preview.65-to-v0.1.0-preview.66-windows-x64.zip":["1a68551b18f116b1215db4bd08a272912037e23e7952c9690861b35e60b14a68",687722],"doctor-glean-pc-developer-v0.1.0-preview.66-windows-x64.zip":["dbe4c26a6638442504dbcb98a2103e8352759b603c75b6695ed718d37964b372",158813580],"PATCH_SHA256SUMS.txt":["e9ef5501418cdbb9e88384e21d869d3ce9c3872046392d323962cbb80f38ade5",153],"RELEASE_NOTES.txt":["7cba28b25cba884fc0e14058f6c059aad1ec4ff3368aadff255355722c56562a",3320],"SHA256SUMS.txt":["f7e8ebc3c31bb48dd08291f4ead3e76289fe2c4a9bfeabdc357e2485e9dca7f0",126]},"distribution":{"doctor-glean-pc-patch-v0.1.0-preview.65-to-v0.1.0-preview.66-windows-x64.zip":["98466fe9b1c568cc3d77208fb6f41d18890e5a4fa9ef89ca6f3a126bde1d317f",668790],"doctor-glean-pc-source-v0.1.0-preview.66.zip":["8efa115de20fc036b39c6bbd38b02811b220e4d0d3bf3426c683072c2482bf17",1307624],"doctor-glean-pc-v0.1.0-preview.66-windows-x64.zip":["8117e69c7d4b061cac8d7cc5d608a4573e6abc499108f6f7f51faa75366d86f1",158793556],"PATCH_SHA256SUMS.txt":["1536ac25cb6402bc468e425284ac3b84c427264d4df80abbc3e196178c917baa",143],"RELEASE_NOTES.txt":["0c2f862e715bd0d35d75451684a9d70d94fbcf6a1456ef5a1cc08f2dd8410653",3389],"SHA256SUMS.txt":["d502bca2e81c8d2573462bb63a8037a70047411b0586c2b91968b688cf67814f",116],"SOURCE_SHA256SUMS.txt":["f0ecf52a48640c48d7695922722c6139a358417a257a81ee9d3eecb4061cf623",111]}}
           assert api('pulls/180')['merged']
-          assert api('releases/tags/pc-notice-2026-12-23')['draft']==False
+          assert api('pulls/181')['merged']
+          assert api('pulls/181')['head']['sha']==S
+          assert api('releases/tags/pc-notice-2026-12-23')['draft'] is False
           assert api('releases/tags/pc-v0.1.0-preview.65')['target_commitish']=='eb9a683dd8b27fb3172aa35404f7b417db359406'
-          existing=[x for x in api('releases?per_page=100') if x['tag_name'] in TAGS.values()]
-          assert len(existing)==len(set(x['tag_name'] for x in existing))
-          for x in existing:
-              check_release(x,next(k for k,v in TAGS.items() if v==x['tag_name']))
+          assert api('commits/'+S)['sha']==S
+          for ed in ['developer','distribution']:
+              data=release(ed,IDS[ed])
+              assert len(data['assets'])==len(ASSETS[ed])==(5 if ed=='developer' else 7)
+              assert {a['name'] for a in data['assets']}==set(ASSETS[ed])
+              assert 'pc-notice-2026-12-23' in data['body'] and '패치안내.txt' in data['body']
+              for a in data['assets']:
+                  if a['name'].endswith('.zip'):assert ('-developer-' in a['name'])==(ed=='developer')
+                  if a['name']=='RELEASE_NOTES.txt':assert hashlib.sha256(data['body'].encode()).hexdigest()==ASSETS[ed][a['name']][0]
+                  readback(a,ed,ASSETS[ed][a['name']])
+              print('PC66_FROZEN',ed,IDS[ed],flush=True)
+          tag='pc-source-v'+V
+          existing=api('git/matching-refs/tags/'+tag)
+          if not existing:api('git/refs',dict(ref='refs/tags/'+tag,sha=S))
+          assert api('git/ref/tags/'+tag)['object']['sha']==S
+          assert not api('git/matching-refs/tags/'+TAGS['distribution'])
+          assert not api('git/matching-refs/tags/'+TAGS['developer'])
           for ed in TAGS:
-              title='의사 이삭 줍기 PC'+(' 개발자용' if ed=='developer' else '')+' '+V+' (Windows x64)'
-              data=dict(tag_name=TAGS[ed],name=title,body=(dist/ed/'RELEASE_NOTES.txt').read_text(),target_commitish=S,draft=True,prerelease=True,make_latest='false')
-              current=next((x for x in existing if x['tag_name']==TAGS[ed]),None)
-              item=current or api('releases',data)
-              check_release(item,ed)
-              assert item['body']==data['body'] and item['name']==title
-              rid=item['id']
-              print('DRAFT',ed,rid,item['html_url'],flush=True)
-              for f in exports[ed]:
-                  item=release(ed,rid)
-                  old={a['name']:a for a in item['assets']}
-                  assert not set(old)-set(expected[ed])
-                  if f.name in old:
-                      assert old[f.name]['digest']=='sha256:'+expected[ed][f.name][0]
-                      continue
-                  url=f"https://uploads.github.com/repos/{R}/releases/{rid}/assets?name={quote(f.name,safe='')}"
-                  subprocess.run(['gh','api',url,'--method','POST','-H','Content-Type: application/octet-stream','--input',str(f),'--jq','.name'],check=True,timeout=240)
-              item=release(ed,rid)
-              assert len(item['assets'])==len(expected[ed]) and {a['name'] for a in item['assets']}==set(expected[ed])
-              for a in item['assets']:readback(a,ed,expected[ed][a['name']])
-              print('PC66_DRAFT_VERIFIED',ed,rid,item['html_url'],len(item['assets']),flush=True)
+              data=release(ed,IDS[ed])
+              assert {a['name']:[a['digest'].split(':')[-1],a['size']] for a in data['assets']}==ASSETS[ed]
+          # Only the explicitly authorized distribution ID is eligible for this single call.
+          published=api('releases/'+str(IDS['distribution']),dict(draft=False,prerelease=True,make_latest='false'),'PATCH')
+          check_release(published,'distribution',False)
+          print('PUBLISHED66',published['id'],published['html_url'],flush=True)
+          assert api('git/ref/tags/'+TAGS['distribution'])['object']['sha']==S
+          print('PC66_SOURCE',S,flush=True)
+          
+          def anonymous(ed,name,url):
+              assert url.startswith(BASE+'/releases/')
+              destination=Path(os.environ['RUNNER_TEMP'])/('anon-'+ed+'-'+name)
+              expected='404' if ed=='developer' else '200'
+              for i in range(5):
+                  r=subprocess.run(['curl','-q','--proto','=https','--proto-redir','=https','-L','--max-redirs','6','--silent','--max-time','150','--output',str(destination),'--write-out','%{http_code}',url],capture_output=True,text=True)
+                  if r.returncode==0 and r.stdout==expected:break
+                  time.sleep(4)
+              print('OBSERVED66',ed,name,r.stdout,flush=True)
+              assert r.stdout==expected
+              if ed=='distribution':
+                  if name=='page':assert V in destination.read_text()
+                  else:assert sha(destination)==ASSETS[ed][name][0]
+              destination.unlink(missing_ok=True)
+          for ed in ['distribution','developer']:
+              rel=release(ed,IDS[ed],ed=='developer')
+              print('PC66_FINAL',ed,rel['id'],rel['html_url'],len(rel['assets']),flush=True)
+              assert {a['name']:[a['digest'].split(':')[-1],a['size']] for a in rel['assets']}==ASSETS[ed]
+              anonymous(ed,'page',rel['html_url'])
+              for a in rel['assets']:
+                  if a['name'].endswith('.zip'):
+                      print('PC66_LINK',ed,a['browser_download_url'],flush=True)
+                      anonymous(ed,a['name'],a['browser_download_url'])
+          assert api('releases/tags/pc-notice-2026-12-23')['draft']==False
+          print('PC66_MANUAL_OK')
           
           PY
