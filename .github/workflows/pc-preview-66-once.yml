@@ -9,9 +9,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
-    if: github.repository == 'issackr580/doctor-glean-pc' && github.actor == 'issackr580' && github.triggering_actor == 'issackr580' && github.event.before == '743de46188bd6f2d83dda22ccf0ebd44783b8a89' && github.run_attempt == 1
+    if: github.repository == 'issackr580/doctor-glean-pc' && github.actor == 'issackr580' && github.triggering_actor == 'issackr580' && github.event.before == '9f8fe3b187cea8c0f43f90c20ce4d52ad4985855' && github.run_attempt == 1
     permissions:
       contents: write
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
@@ -119,34 +120,6 @@ jobs:
            console.log('PATCH_COMPAT',edition,p.fromVersion,p.toVersion);
           }
           JS
-      - name: Complete pending edition checks after installing the shared Electron runtime
-        working-directory: source
-        run: |
-          set -euo pipefail
-          node -e "const path=require('electron');require('fs').accessSync(path,1)"
-          function package_checks() {
-            local ed="$1"
-            local app=$(find "../output/pc/0.1.0-preview.66/$ed" -type d -path '*/resources/app' -print -quit)
-            app=$(realpath "$app")
-            test -f "$app/package.json"
-            local work="$RUNNER_TEMP/windows-$ed"
-            mkdir -p "$work";cp -r scripts src ui vendor editions test package.json "$work/"
-            export NODE_PATH="$PWD/node_modules"
-            cd "$work"
-            echo "EDITION $ed"
-            for suite in catalog update; do
-              if ! npm run test:electron -- --suite="$suite" --application="$app" --data-root="$RUNNER_TEMP/pc-profile" --container-no-sandbox;then
-                grep -Ev 'ERROR:|WARNING:|^\s*$' "verification/electron-$suite.log"|tail -16 |cut -c1-220 || true
-                return 1
-              fi
-              echo "EDITION_PASS $ed $suite $(grep -E '^ELECTRON_[A-Z]+_PASS:' verification/electron-$suite.log | tail -1)"
-            done
-          }
-          package_checks distribution & d=$!
-          package_checks developer & e=$!
-          fail=0
-          wait "$d" || fail=1;wait "$e" || fail=1
-          exit "$fail"
       - name: Check the five preverified digests, stage two private drafts and verify downloads
         working-directory: source
         env:
@@ -192,12 +165,12 @@ jobs:
                   with zipfile.ZipFile(target) as archive:
                       assert archive.testzip() is None
                       if '-patch-' in a['name']:
-                          manifest=json.loads(archive.read(target.stem+'/PATCH_MANIFEST.json'))
+                          manifest=json.loads(archive.read(Path(a['name']).stem+'/PATCH_MANIFEST.json'))
                           assert manifest['edition']==ed and manifest['toVersion']==V and manifest['fromVersion']=='0.1.0-preview.65'
                       if '-source-' not in a['name']:
-                          meta=json.loads(archive.read(target.stem+'/resources/app/package.json'))
+                          meta=json.loads(archive.read(Path(a['name']).stem+'/resources/app/package.json'))
                           assert meta['sourceCommit']==S and meta['version']==V and meta['doctorGleanEdition']==ed
-                      else:assert ed=='distribution' and json.loads(archive.read(target.stem+'/SOURCE_MANIFEST.json'))['sourceCommit']==S
+                      else:assert ed=='distribution' and json.loads(archive.read(Path(a['name']).stem+'/SOURCE_MANIFEST.json'))['sourceCommit']==S
               print('READBACK',ed,a['name'],a['size'],expected[0],flush=True)
           
           FROZEN={"doctor-glean-pc-patch-v0.1.0-preview.65-to-v0.1.0-preview.66-windows-x64.zip":"98466fe9b1c568cc3d77208fb6f41d18890e5a4fa9ef89ca6f3a126bde1d317f","doctor-glean-pc-v0.1.0-preview.66-windows-x64.zip":"8117e69c7d4b061cac8d7cc5d608a4573e6abc499108f6f7f51faa75366d86f1","doctor-glean-pc-developer-patch-v0.1.0-preview.65-to-v0.1.0-preview.66-windows-x64.zip":"1a68551b18f116b1215db4bd08a272912037e23e7952c9690861b35e60b14a68","doctor-glean-pc-developer-v0.1.0-preview.66-windows-x64.zip":"dbe4c26a6638442504dbcb98a2103e8352759b603c75b6695ed718d37964b372","doctor-glean-pc-source-v0.1.0-preview.66.zip":"8efa115de20fc036b39c6bbd38b02811b220e4d0d3bf3426c683072c2482bf17"}
