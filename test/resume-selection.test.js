@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync,mkdirSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,mkdirSync,readFileSync,renameSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {LocalState} from '../src/local-state.js';
@@ -139,4 +139,59 @@ test('a single failed full-stop ledger write must not restore HMP entry on resta
  const restored=restart();
  assert.equal(restored.ledger.snapshot().paused,true);
  assert.equal(restored.allows('hmp:entry'),false);
+});
+
+test('a failed selection reset cannot undo the saved stop or erase an attempt',async t=>{
+ const {file,scope,ledger,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ const date='2026-12-28',now=kstInstant(date,'13:10');
+ const job={site:'hmp',kind:'entry',date,target:'a'.repeat(64),slot:0,dueAt:now,deadline:now+90000};
+ const ticket=ledger.reserve(job,now);
+ assert.ok(ledger.beginDispatch(ticket,now));
+ assert.ok(ledger.finish(ticket,'unknown',now));
+ const before=ledger.snapshot().jobs;
+ // Make replacement fail, then put the exact old selection back on disk.
+ renameSync(file,file+'.old');mkdirSync(file);
+ ledger.setPaused(true);
+ rmSync(file,{recursive:true});renameSync(file+'.old',file);
+ const restored=restart();
+ assert.equal(restored.ledger.snapshot().paused,true);
+ assert.equal(restored.allows('hmp:entry'),false);
+ assert.deepEqual(restored.ledger.snapshot().jobs,before);
+ assert.ok((await restored.resume(['hmp:entry'],restored.snapshot().epoch,yes,yes)).ok);
+ assert.equal(restored.ledger.reserve(job,now),null);
+});
+
+test('two failed stop writes flag restart risk, stop this session and reject stale approval',async t=>{
+ const {state,file,scope,choices}=fixture(t);
+ assert.ok((await scope.resume(['keymedi:entry'],0,yes,yes)).ok);
+ const broken=new LocalState(state,{commit:()=>{throw Error('write failed');}});
+ const active=new ResumeSelection(file,broken,choices);
+ assert.ok(active.allows('keymedi:entry'));
+ const old=readFileSync(state,'utf8');
+ renameSync(file,file+'.old');mkdirSync(file);
+ const stop=()=>assert.throws(()=>broken.setPaused(true),/pause_not_saved/);
+ stop();
+ assert.ok(broken.snapshot().paused);
+ assert.equal(active.allows('keymedi:entry'),false);
+ assert.deepEqual(active.snapshot().active,[]);
+ let approve;
+ const pending=active.resume(['keymedi:entry'],active.snapshot().epoch,yes,()=>new Promise(r=>{approve=r;}));
+ stop();approve(true);
+ assert.equal((await pending).reason,'scope_changed');
+ assert.equal(readFileSync(state,'utf8'),old);
+ assert.equal(active.allows('keymedi:entry'),false);
+});
+
+test('a retried stop clears the previous selection even when the ledger remains unwritable',async t=>{
+ const {state,file,scope,choices,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ const broken=new LocalState(state,{commit:()=>{throw Error('write failed');}});
+ new ResumeSelection(file,broken,choices);
+ renameSync(file,file+'.old');mkdirSync(file);
+ assert.throws(()=>broken.setPaused(true),/pause_not_saved/);
+ rmSync(file,{recursive:true});renameSync(file+'.old',file);
+ assert.throws(()=>broken.setPaused(true),/state_unavailable/);
+ assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).keys,[]);
+ assert.equal(restart().allows('hmp:entry'),false);
 });

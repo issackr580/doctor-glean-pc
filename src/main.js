@@ -349,7 +349,16 @@ async function finishSiteLogin(id){
 }
 
 function stopAutomation(){
-  try{state.setPaused(true);}
+  try{state.setPaused(true);return {ok:true};}
+  catch(error){
+    const unsafe=error.message==='pause_not_saved';
+    dialog.showMessageBox({
+      type:'warning',title:'전체 중지 저장 확인',message:'현재 자동 실행은 중지했어요.',
+      detail:unsafe?'중지 상태와 재개 선택을 모두 저장하지 못했어요. 다시 시작하면 이전 작업이 자동 실행될 수 있어요. 앱을 종료하기 전에 저장 공간과 폴더 권한을 확인하고 전체 중지를 다시 눌러 주세요.':
+        '이전 재개 선택은 해제했지만 실행 기록을 저장하지 못했어요. 저장 공간과 폴더 권한을 확인하고 전체 중지를 다시 눌러 주세요.',
+    }).catch(()=>{});
+    return {ok:false,reason:unsafe?'pause_not_saved':'state_unavailable'};
+  }
   finally{
     catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();
     updateTray();notify();
@@ -666,7 +675,7 @@ function ipc(){
   registerIPC('pc:survey-settings',settings=>{automation.setSurveySettings(settings);return {ok:true};});
   registerIPC('pc:copy-schedule',async()=>{await clipboard.writeText(formatPcSchedule(viewDate,catalog.selected(),catalog.view(viewDate).results,automation.store.day(viewDate).quizAuto)+(pcOptions.snapshot().memos[viewDate]?'\n\n메모: '+pcOptions.snapshot().memos[viewDate]:''));return {ok:true};});
   registerIPC('pc:pause',async(value,keys,epoch)=>{
-    if(value===true){stopAutomation();return {ok:true,state:buildState()};}
+    if(value===true)return {...stopAutomation(),state:buildState()};
     if(value!==false)return {ok:false,reason:'invalid_setting'};
     const generation=controlGeneration;
     const current=()=>visibleControl()&&generation===controlGeneration&&!quitting&&terms.accepted&&!updater.guarded;

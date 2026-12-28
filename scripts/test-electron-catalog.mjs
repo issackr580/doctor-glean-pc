@@ -1,6 +1,6 @@
 // Executed by Electron with synthetic HTTPS handlers. Never uses real accounts.
-import {app,BrowserWindow,Notification,session,dialog,clipboard,shell as desktopShell} from 'electron';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {app,BrowserWindow,Tray,Notification,session,dialog,clipboard,shell as desktopShell} from 'electron';
+import {mkdtempSync,mkdirSync,renameSync,rmdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -25,6 +25,9 @@ const applicationNotices=[];
 Notification.isSupported=()=>true;
 Notification.prototype.show=function(){applicationNotices.push(this.title);};
 let registrationPosted=false,registrationDurable=false,registrationPostCount=0,hmpRegistered=false,hmpRegistrationPosts=0,hmpRegistrationDurable=false;
+let trayMenu;
+const setContextMenu=Tray.prototype.setContextMenu;
+Tray.prototype.setContextMenu=function(menu){trayMenu=menu;return setContextMenu.call(this,menu);};
 const windowMenus=new WeakMap(),setMenu=BrowserWindow.prototype.setMenu;
 BrowserWindow.prototype.setMenu=function(menu){windowMenus.set(this,menu);return setMenu.call(this,menu);};
 const today=kstDate(),tomorrow=kstDate(Date.parse(today+'T12:00:00+09:00')+86_400_000);
@@ -468,6 +471,48 @@ try{
  await until(async()=>{const s=await state();return BrowserWindow.getAllWindows().length===1&&!s.collection.running&&!s.pendingQueries.length&&s.automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59');},40000);
  check('fresh HMP enrollment creates a normal unattempted reservation without entering the lecture',(await state()).automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59'&&e.status==='reserved'&&!e.entryAttempted)&&hmpRegistrationPosts===1);
  await evaluate('window.doctorGlean.setFeature("entry",false)');
+ // Exercise both stop controls on the temporary profile. A directory at the
+ // destination rejects atomic replacement even on a privileged test runner.
+ const trayStop=()=>trayMenu.items.find(item=>item.label==='전체 중지').click();
+ const resumeHmp=async()=>evaluate("window.doctorGlean.setPaused(false,['hmp:catalog'],"+(await state()).resume.epoch+")");
+ const decision=join(dataDirectory,'resume-selection-v1.json'),ledgerPath=join(dataDirectory,'state-v1.json');
+ const savedPrompt=dialog.showMessageBox;
+ try{
+  const warnings=[];
+  dialog.showMessageBox=async options=>{warnings.push(options);return {response:0};};
+  for(const fromTray of [false,true]){
+   check('HMP selection allowed without a risk prompt '+fromTray,(await resumeHmp()).ok&&warnings.length===0);
+   const epoch=(await state()).resume.epoch;
+   const files=[ledgerPath,decision];
+   for(const path of files){renameSync(path,path+'.saved');mkdirSync(path);}
+   try{
+    if(fromTray)trayStop();
+    else check('management IPC reports both failed writes',(await evaluate('window.doctorGlean.setPaused(true)')).reason==='pause_not_saved');
+    const stopped=await state();
+    check('dual failure stops active work and warns of restart risk '+fromTray,stopped.paused&&!stopped.resume.active.length&&
+     stopped.resume.epoch!==epoch&&warnings.length===1&&warnings.pop().detail.includes('다시 시작하면'));
+   }finally{
+    for(const path of files){rmdirSync(path);renameSync(path+'.saved',path);}
+   }
+   if(fromTray)trayStop();
+   else await evaluate('window.doctorGlean.setPaused(true)');
+   check('retry persists full stop and retires the old approval '+fromTray,
+    JSON.parse(readFileSync(ledgerPath,'utf8')).paused&&JSON.parse(readFileSync(decision,'utf8')).keys.length===0);
+  }
+  for(const change of ['hide','settings','stop']){
+   let answer;
+   dialog.showMessageBox=()=>new Promise(resolve=>{answer=resolve;});
+   const pending=evaluate("window.doctorGlean.setPaused(false,['doctorville:catalog','hmp:catalog'],"+(await state()).resume.epoch+")");
+   await until(()=>answer);
+   check('no concurrent resume during warning '+change,!(await resumeHmp()).ok);
+   if(change==='hide'){control.hide();control.show();}
+   if(change==='settings')await evaluate('window.doctorGlean.selectSites(["hmp","keymedi"])');
+   if(change==='stop')trayStop();
+   answer({response:1});
+   check('stale approval cannot resume mixed selection after '+change,!(await pending).ok&&(await state()).paused);
+   if(change==='settings')await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');
+  }
+ }finally{dialog.showMessageBox=savedPrompt;}
  // Emit only the monitor event: the real fatal/default behavior is covered in
  // a separate Node subprocess, so the synthetic suite never hides a popup.
  const exceptionHandlers=process.listenerCount('uncaughtException'),rejectionHandlers=process.listenerCount('unhandledRejection');

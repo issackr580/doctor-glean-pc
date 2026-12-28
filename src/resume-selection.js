@@ -52,6 +52,12 @@ export class ResumeSelection {
  #epoch;
  constructor(file,ledger,choices){
   this.file=file;this.ledger=ledger;this.choices=choices;
+  // A restart needs both records to agree. Invalidate the selection independently
+  // of the ledger, including stops issued by the tray and background workers.
+  ledger.onPause(epoch=>{
+   this.#keys.clear();this.#epoch=undefined;
+   atomicJson(this.file,{policy,epoch,keys:[],warned:false},8192);
+  });
   const {paused,epoch}=ledger.snapshot();
   if(paused)return;
   // Legacy unpaused state and a stale/missing decision must not run old jobs.
