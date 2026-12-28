@@ -1,0 +1,150 @@
+name: PC 66 package verification
+on:
+  push:
+    branches: [verify/pc-preview-66-artifacts]
+permissions:
+  contents: read
+concurrency:
+  group: pc-66-checks
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'issackr580/doctor-glean-pc'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          ref: 210e6a29560c345296c600783e0ad84e71062dc7
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: previous
+          ref: eb9a683dd8b27fb3172aa35404f7b417db359406
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.19.0
+      - name: Reproduce both Windows editions from fixed source
+        working-directory: source
+        env:
+          DOCTOR_GLEAN_ELECTRON_CACHE: ${{ runner.temp }}/pc-electron-cache
+        run: |
+          set -euo pipefail
+          echo "owner check: $GITHUB_ACTOR - $GITHUB_TRIGGERING_ACTOR"
+          test "$(git rev-parse HEAD)" = 210e6a29560c345296c600783e0ad84e71062dc7
+          test "$(git -C ../previous rev-parse HEAD)" = eb9a683dd8b27fb3172aa35404f7b417db359406
+          test -z "$(git status --porcelain)"
+          test -z "$(git -C ../previous status --porcelain)"
+          node -v; npm -v
+          npm ci --no-audit --no-fund
+          npm ci --prefix ../previous --ignore-scripts --no-audit --no-fund
+          out="$GITHUB_WORKSPACE/output/pc"
+          for ed in distribution developer; do
+            node ../previous/scripts/build-windows-preview.mjs --edition="$ed"
+            npm run build:"$ed"
+            prev="$out/0.1.0-preview.65/$ed"
+            dest="$out/0.1.0-preview.66/$ed"
+            node scripts/build-app-patch.mjs --from="$prev" --to="$dest" --edition="$ed" --output="$dest"
+            (cd "$prev"; sha256sum -c SHA256SUMS.txt)
+            (cd "$dest"; sha256sum -c SHA256SUMS.txt; sha256sum -c PATCH_SHA256SUMS.txt)
+          done
+          npm run source:pack -- --output="$out/0.1.0-preview.66/source"
+          (cd "$out/0.1.0-preview.66/source"; sha256sum -c SOURCE_SHA256SUMS.txt)
+          test -z "$(git status --porcelain)"
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json,zipfile,stat
+          root=Path('../output/pc')
+          baseline={'distribution':'4516a33fd35373efc536b9cba73ebffbc24b6e2fb1a7e951906340f09f01eef1','developer':'2b606712eeab861209d9c6538298599f9e55d58b00a4079bbe75f778fb53668b'}
+          for ed in ('distribution','developer','source'):
+              folder=root/'0.1.0-preview.66'/ed
+              is_src=ed=='source'
+              read=lambda path:json.loads(path.read_text())
+              info=read(folder/('SOURCE_VERIFICATION.json' if is_src else 'BUILD_VERIFICATION.json'))
+              assert info['sourceCommit']=='210e6a29560c345296c600783e0ad84e71062dc7' and info['version']=='0.1.0-preview.66' and info['workingTreeClean']
+              if not is_src:
+                  old=read(root/'0.1.0-preview.65'/ed/'BUILD_VERIFICATION.json')
+                  assert old['zip']==baseline[ed] and old['sourceCommit']=='eb9a683dd8b27fb3172aa35404f7b417db359406'
+                  assert info['edition']==ed and info['electronVersion']=='45.0.0' and info['applicationId']==old['applicationId']
+                  assert info['dataDirectory']==old['dataDirectory'] and info['executable']==old['executable']
+              for z in sorted(folder.glob('*.zip')):
+                  with z.open('rb') as fp:sha=hashlib.file_digest(fp,'sha256').hexdigest()
+                  print('ZIP66',ed,z.name,z.stat().st_size,sha,flush=True)
+                  with zipfile.ZipFile(z) as archive:
+                      items={}
+                      for i in archive.infolist():
+                          p=Path(i.filename)
+                          assert p.parts[0]==z.stem and '..' not in p.parts and not stat.S_ISLNK(i.external_attr>>16)
+                          if i.is_dir():continue
+                          name='/'.join(p.parts[1:])
+                          assert name and name not in items
+                          items[name]=hashlib.sha256(archive.read(i)).hexdigest()
+                      if is_src:
+                          meta=json.loads(archive.read(z.stem+'/SOURCE_MANIFEST.json'))
+                          assert meta['sourceCommit']==info['sourceCommit']
+                          del items['SOURCE_MANIFEST.json']
+                          assert items==info['files'] and sha==info['sha256']
+                          print('SOURCE_FILES',len(items))
+                      elif '-patch-' in z.name:
+                          manifest=json.loads(archive.read(z.stem+'/PATCH_MANIFEST.json'))
+                          assert manifest['appFiles']=={k:v for k,v in info['files'].items() if k.startswith('resources/app/')}
+                          assert all(items[k]==v for k,v in manifest['appFiles'].items())
+                          assert manifest['runtimeFingerprints']=={k:v for k,v in old['files'].items() if not k.startswith('resources/app/') and k!='실행안내.txt'}
+                          assert manifest['fromVersion']==old['version'] and manifest['toVersion']==info['version']
+                          print('PATCH_FILES',ed,len(manifest['appFiles']),len(manifest['runtimeFingerprints']))
+                      else:
+                          assert items==info['files'] and sha==info['zip']
+                          assert ('resources/app/src/preload-developer.cjs' in items)==(ed=='developer')
+                          assert 'resources/app/src/resume-selection.js' in items
+                          assert '선택 재개' in archive.read(z.stem+'/실행안내.txt').decode()
+          PY
+          node --input-type=module <<'JS'
+          import {readFileSync,readdirSync} from 'node:fs';
+          import {join,resolve} from 'node:path';
+          import assert from 'node:assert/strict';
+          for(const edition of ['distribution','developer']){
+           const d=resolve('../output/pc/0.1.0-preview.66',edition),base=resolve('../output/pc/0.1.0-preview.65',edition);
+           const prev=join(base,readdirSync(base).find(n=>n.endsWith('windows-x64')));
+           const {validateInstallation,validatePatch}=await import(join(prev,'resources/app/src/update-package.js'));
+           const p=JSON.parse(readFileSync(join(d,'PATCH_VERIFICATION.json')));
+           const bytes=readFileSync(join(d,p.zip)),target={edition,version:p.toVersion,sourceCommit:'210e6a29560c345296c600783e0ad84e71062dc7',compatibleVersions:[p.fromVersion],patch:{size:p.bytes,sha256:p.sha256}};
+           const ctx={currentVersion:p.fromVersion,electronVersion:p.electronVersion};
+           const {manifest}=validatePatch(bytes,target,ctx);
+           assert.throws(()=>validatePatch(bytes,{...target,edition:edition==='distribution'?'developer':'distribution'},ctx));
+           assert.equal(validateInstallation(prev,{appPath:join(prev,'resources/app'),executable:join(prev,manifest.requiredExecutable),edition,electronVersion:p.electronVersion},manifest),prev);
+           console.log('PATCH_COMPAT',edition,p.fromVersion,p.toVersion);
+          }
+          JS
+      - name: Verify final Node code and both packaged applications in Linux Electron
+        working-directory: source
+        run: |
+          set -euo pipefail
+          npm test > "$RUNNER_TEMP/node.log" || { tail -60 "$RUNNER_TEMP/node.log"; exit 1; }
+          tail -8 "$RUNNER_TEMP/node.log"
+          npm run check
+          test -x /usr/bin/Xvfb
+          function package_checks() {
+            local ed="$1"
+            local app=$(find "../output/pc/0.1.0-preview.66/$ed" -type d -path '*/resources/app' -print -quit)
+            app=$(realpath "$app")
+            test -f "$app/package.json"
+            local work="$RUNNER_TEMP/windows-$ed"
+            mkdir -p "$work";cp -r scripts src ui vendor editions test package.json "$work/"
+            export NODE_PATH="$PWD/node_modules"
+            cd "$work"
+            echo "EDITION $ed"
+            for suite in catalog update; do
+              if ! npm run test:electron -- --suite="$suite" --application="$app" --data-root="$RUNNER_TEMP/pc-profile" --container-no-sandbox;then
+                grep -Ev 'ERROR:|WARNING:|^\s*$' "verification/electron-$suite.log"|tail -16 |cut -c1-220 || true
+                return 1
+              fi
+              echo "EDITION_PASS $ed $suite $(grep -E '^ELECTRON_[A-Z]+_PASS:' verification/electron-$suite.log | tail -1)"
+            done
+          }
+          package_checks distribution & d=$!
+          package_checks developer & e=$!
+          fail=0
+          wait "$d" || fail=1;wait "$e" || fail=1
+          exit "$fail"
