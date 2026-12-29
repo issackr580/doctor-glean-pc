@@ -68,6 +68,7 @@ const login='<form><label>합성 로그인 <input type="password"></label><butto
 
 async function run(){
 await app.whenReady();
+let delayedCatalog;
 for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
  const profile=session.fromPartition(`persist:doctor-glean-pc-${edition.id}-v1-${id}`);
  await profile.protocol.handle('https',request=>{
@@ -88,7 +89,12 @@ for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
   const doctorReady=modes.doctorville==='registration'?doctorCards.replaceAll('</a>',registrationPosted?'<span>신청완료</span></a>':`<button onclick="event.preventDefault();event.stopPropagation();fetch('/synthetic-registration',{method:'POST'}).then(()=>this.outerHTML='<span>신청완료</span>')">신청하기</button></a>`):modes.doctorville==='entry-ready'?doctorCards.replaceAll('</a>','<button onclick="fetch(\'/synthetic-entry\',{method:\'POST\'})">입장하기</button></a>'):modes.doctorville==='application-catalog'?applications:doctorCards;
   const ready=(id==='doctorville'?doctorReady:id==='keymedi'?keyCards:'<main>웨비나</main>')+'<a href="/logout">로그아웃</a>';
   const body=modes[id]==='login'?login:`<script>document.write(localStorage.getItem('synthetic-login')==='ready'?${JSON.stringify(ready)}:${JSON.stringify(login)});const b=document.getElementById('synthetic-login');if(b)b.onclick=()=>{localStorage.setItem('synthetic-login','ready');location.reload();};</script>`;
-  return new Response(shell(body),{headers:{'content-type':'text/html; charset=utf-8'}});
+  const response=new Response(shell(body),{headers:{'content-type':'text/html; charset=utf-8'}});
+  if(id==='doctorville'&&delayedCatalog){
+   delayedCatalog.waiting=true;
+   return delayedCatalog.promise.then(()=>response);
+  }
+  return response;
  });
 }
 const report=join(temporary,'report-'+edition.id+'.txt'),developerReport=join(temporary,'developer-report.json'),entryReport=join(temporary,'entry-report.txt'),openedPages=[];
@@ -387,6 +393,10 @@ try{
  control.setContentSize(780,760);
  await evaluate(`window.doctorGlean.setDate(${JSON.stringify(tomorrow)})`);
  await until(()=>evaluate(`document.querySelector('#schedule-title').textContent==='선택일 강의'`));
+ check('an unread date does not inherit a completed query from today',await evaluate(`(()=>{
+  const status=document.getElementById('progress').textContent;
+  return status.includes('미조회 2곳')&&!status.includes('조회 종료')&&!document.getElementById('message').textContent.includes('강의 조회를 마쳤어요');
+ })()`));
  const copyMarker='SYNTHETIC_CLIPBOARD_BEFORE_DATE_CHANGE';
  await clipboard.writeText(copyMarker);
  const staleCopy=await evaluate(`window.doctorGlean.copySchedule(${JSON.stringify(today)})`);
@@ -399,12 +409,21 @@ try{
  check('Today button restores the selected Korean date and cached lectures',await until(()=>evaluate(`
   document.getElementById('query-date').value===${JSON.stringify(today)} && document.querySelectorAll('#lectures article').length===2`)));
 
- await evaluate('window.doctorGlean.collect()');
- await until(async()=>{const s=await state();return s.collection.running&&s.collection.site==='doctorville';});
- await evaluate('window.doctorGlean.openSite("keymedi")');
- check('opening another login window does not cancel an ongoing site query',(await state()).collection.running&&(await state()).collection.site==='doctorville');
- await evaluate('window.doctorGlean.finishLogin("keymedi")');
- check('finishing another login queues its query instead of cancelling the owner',(await state()).pendingQueries.some(row=>row.site==='keymedi'));
+ // Hold the first response until the second window has actually loaded. A
+ // finish request during its first navigation is intentionally rejected.
+ delayedCatalog=Promise.withResolvers();
+ try{
+  await evaluate('window.doctorGlean.collect()');
+  await until(()=>delayedCatalog.waiting);
+  await evaluate('window.doctorGlean.openSite("keymedi")');
+  await until(async()=>{
+   const site=(await state()).sites.find(row=>row.id==='keymedi');
+   return site.open&&site.session.load==='ready'&&site.session.login==='authenticated';
+  });
+  check('opening another login window does not cancel an ongoing site query',(await state()).collection.running&&(await state()).collection.site==='doctorville');
+  const finished=await evaluate('window.doctorGlean.finishLogin("keymedi")');
+  check('finishing another login queues its query instead of cancelling the owner',finished.ok&&finished.queryStarted&&(await state()).pendingQueries.some(row=>row.site==='keymedi'));
+ }finally{delayedCatalog.resolve();delayedCatalog=undefined;}
  await until(async()=>{const s=await state();return !s.collection.running&&!s.pendingQueries.length&&s.results.keymedi?.events.length===1;},40000);
  check('queued login query completes after the original query',(await state()).collection.reason==='finished');
  await pause(250);

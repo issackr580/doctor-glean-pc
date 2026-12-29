@@ -13,6 +13,13 @@ test('a stale cached list cannot become a current complete result',()=>{
  assert.equal(resultGroup(stale),'login');assert.match(siteLabel(stale),/저장된 목록.*로그인/);
  assert.equal(resultGroup({status:'ok',reason:'list_read',coverage:true,stale:true,events:[{}]}),'partial');
 });
+test('detailed connection failures and entry interruptions keep the stored-list warning',()=>{
+ for(const [reason,detail] of [['network_error','사이트 주소에 연결하지 못했어요.'],['entry_priority','자동 입장을 먼저 확인한 뒤 조회를 이어가요.']]){
+  const row={...partial(1),reason,inspection:{failure:'dns_error'}};
+  assert.equal(siteLabel(row),detail);
+  assert.equal(siteLabel({...row,stale:true}),'저장된 목록 · '+detail);
+ }
+});
 test('only selected sites contribute to the summary and a manual window stays actionable',()=>{
  assert.equal(collectionSummary({hmp:{status:'busy',events:[]}},['hmp']),'사이트 창 열림 1곳');
  assert.equal(collectionSummary({},['doctorville']),'미조회 1곳');

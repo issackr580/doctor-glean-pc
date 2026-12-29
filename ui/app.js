@@ -1,5 +1,5 @@
 'use strict';
-import {reasonLabels,siteLabel,collectionSummary,resultGroup} from '../src/catalog-presentation.js';
+import {catalogProgress,siteLabel,resultGroup} from '../src/catalog-presentation.js';
 import {renderAutomation} from './automation-view.js';
 import {registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
 import {setupCredentials,renderCredentials,openCredential,credentialLabel,credentialAccessNotice,resultLabel,siteWaitLabel} from './credential-view.js';
@@ -18,9 +18,19 @@ const progressMessages={
  quick:'오늘 확인을 시작했어요. 재개한 작업만 실행해요.',
  daily:'출석·퀴즈 상태를 확인해요. 버튼 제출은 하지 않아요.',
 };
-function say(text){message.textContent=text;}
+let messageRevision=0;
+function say(text){messageRevision++;message.textContent=text;}
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
-async function perform(action,success){try{const r=await action();say(typeof success==='function'?success(r):r?.ok?success:r?.reason==='automation_storage_error'?'설정을 저장하지 못해 자동 실행을 중지했어요. 자동 실행 탭에서 복구 방법을 확인해 주세요.':r?.reason==='pause_not_saved'?'현재는 중지했지만 다시 시작하면 이전 작업이 실행될 수 있어요. 저장 문제를 해결한 뒤 전체 중지를 다시 눌러 주세요.':r?.reason==='state_unavailable'?'재개 선택을 해제했어요. 실행 기록 저장을 확인해 주세요.':r?.reason==='data_blocked'?'앱 데이터 사용 설정으로 접속을 보류했어요.':r?.reason==='site_wait'?'사이트의 대기 기한 뒤 다시 열어 주세요.':r?.reason==='busy'?'진행 중인 작업이나 직접 사용하는 사이트 창을 마친 뒤 다시 확인해 주세요.':r?.reason==='paused'?'자동 실행 탭에서 재개할 작업을 선택해 주세요.':r?.reason==='no_selection'?'재개한 작업 중 오늘 실행할 조회·일일 작업이 없어요.':r?.reason==='invalid_selection'?'조회할 사이트를 하나 이상 선택해 주세요.':r?.reason==='window_unavailable'?'사이트 창을 만들지 못했어요. 오류보고를 저장해 주세요.':r?.reason==='session_storage_error'?'세션 저장 요청을 마치지 못했어요. 사이트 창을 유지하고 다시 시도해 주세요.':'작업을 완료하지 못했어요.');await refresh();return r;}catch{say('프로그램 상태를 확인하지 못했어요.');}}
+async function perform(action,success){
+ const previous=messageRevision;
+ // A late query acknowledgement must leave newer settings and stop warnings visible.
+ const report=text=>{if(success!==progressMessages.collect||messageRevision===previous)say(text);};
+ try{
+  const r=await action();
+  report(typeof success==='function'?success(r):r?.ok?success:r?.reason==='automation_storage_error'?'설정을 저장하지 못해 자동 실행을 중지했어요. 자동 실행 탭에서 복구 방법을 확인해 주세요.':r?.reason==='pause_not_saved'?'현재는 중지했지만 다시 시작하면 이전 작업이 실행될 수 있어요. 저장 문제를 해결한 뒤 전체 중지를 다시 눌러 주세요.':r?.reason==='state_unavailable'?'재개 선택을 해제했어요. 실행 기록 저장을 확인해 주세요.':r?.reason==='data_blocked'?'앱 데이터 사용 설정으로 접속을 보류했어요.':r?.reason==='site_wait'?'사이트의 대기 기한 뒤 다시 열어 주세요.':r?.reason==='busy'?'진행 중인 작업이나 직접 사용하는 사이트 창을 마친 뒤 다시 확인해 주세요.':r?.reason==='paused'?'자동 실행 탭에서 재개할 작업을 선택해 주세요.':r?.reason==='no_selection'?'재개한 작업 중 오늘 실행할 조회·일일 작업이 없어요.':r?.reason==='invalid_selection'?'조회할 사이트를 하나 이상 선택해 주세요.':r?.reason==='window_unavailable'?'사이트 창을 만들지 못했어요. 오류보고를 저장해 주세요.':r?.reason==='session_storage_error'?'세션 저장 요청을 마치지 못했어요. 사이트 창을 유지하고 다시 시도해 주세요.':'작업을 완료하지 못했어요.');
+  await refresh();return r;
+ }catch{report('프로그램 상태를 확인하지 못했어요.');}
+}
 function sessionLabel(site){
  const s=site.session;if(!s||s.load==='not_opened'&&!s.authSource)return '';
  const errors={window_unavailable:'사이트 창을 만들지 못했어요. 오류보고를 저장해 주세요.',dns_error:'사이트 주소에 연결하지 못했어요.',offline:'인터넷 연결을 확인해 주세요.',time_limit:'사이트 연결 시간이 지났어요.',certificate_error:'인증서를 확인하지 못했어요.',load_failed:'사이트 화면을 불러오지 못했어요.',renderer_stopped:'사이트 창이 중단됐어요.',popup_blocked:'새 창 열기가 차단됐어요. 「로그인 화면」을 이용해 주세요.',navigation_blocked:'허용하지 않은 화면 이동을 막았어요.'};
@@ -81,7 +91,7 @@ function renderDoctorvilleApplications(state){
   row.append(apply);return row;
  }));
 }
-function renderAgenda(state,events){
+function renderAgenda(state,events,{running,pending}){
  const isToday=state.date===state.today;
  document.getElementById('schedule-title').textContent=isToday?'오늘 강의':'선택일 강의';
  document.getElementById('date').textContent=dateLabel.format(new Date(state.date+'T00:00:00Z'))+' · 한국 시간';
@@ -126,8 +136,6 @@ function renderAgenda(state,events){
  }
  if(!slots.length){
   const empty=node('div',undefined,'agenda-empty');
-  const pending=state.pendingQueries?.some(job=>job.date===state.date);
-  const running=state.collection.running&&state.collection.date===state.date;
   const checked=state.sites.filter(site=>site.selected).every(site=>{
    const result=state.results[site.id];
    return ['complete','read'].includes(resultGroup(result));
@@ -228,7 +236,7 @@ async function refresh(){
    }
    label.append(document.createTextNode(site.name));info.append(label);
    if(site.catalog){
-    const current=state.collection.running&&state.collection.site===site.id;
+    const current=state.collection.running&&state.collection.date===state.date&&state.collection.site===site.id;
     info.append(node('p',current?(state.collection.reason==='recovering_login'?'저장 계정 로그인 확인 중…':'조회 중…'):siteLabel(state.results[site.id]),'site-status'));
    }
    const sessionText=sessionLabel(site);if(sessionText)info.append(node('p',sessionText,'session-status'));
@@ -248,7 +256,7 @@ async function refresh(){
    const occupied=!!state.automation?.active||!!state.credentials?.active||state.collection.running||site.open;
    if(site.catalog){
     const retry=node('button','이 사이트만 조회');retry.type='button';retry.disabled=occupied;
-    retry.addEventListener('click',()=>perform(()=>api.collectSite(site.id),'이 사이트의 목록을 다시 확인해요.'));actions.append(retry);
+    retry.addEventListener('click',()=>perform(()=>api.collectSite(site.id),progressMessages.collect));actions.append(retry);
     if(state.results[site.id]?.status==='login'&&state.credentials?.vault.sites.some(row=>row.site===site.id)){
      const recover=node('button','저장 계정으로 로그인');recover.type='button';
      recover.disabled=occupied||!!waitLabel||!state.credentials.vault.available||!!credentialAccessNotice(state);
@@ -258,11 +266,10 @@ async function refresh(){
    row.append(info,actions);return row;
   });siteList.replaceChildren(...rows);
   const selected=state.sites.filter(site=>site.selected),events=selected.flatMap(site=>(state.results[site.id]?.events??[]).map(event=>({...event,siteName:site.name,stale:state.results[site.id].stale}))).sort((a,b)=>a.time.localeCompare(b.time)||a.siteName.localeCompare(b.siteName));
-  renderAgenda(state,events);
+  const progress=catalogProgress(state);
+  renderAgenda(state,events,progress);
   renderDoctorvilleApplications(state);
-  const progress=document.getElementById('progress');
-  progress.textContent=state.collection.running?`조회 ${state.collection.completed}/${state.collection.total} · ${state.sites.find(site=>site.id===state.collection.site)?.name??''}`:state.collection.reason==='finished'?'조회 종료 · '+collectionSummary(state.results,selected.map(site=>site.id)):reasonLabels[state.collection.reason]??'';
-  if(state.pendingQueries?.length)progress.textContent+=(progress.textContent?' · ':'')+'강의 조회 대기 '+state.pendingQueries.length+'곳';
+  document.getElementById('progress').textContent=progress.text;
   renderAutomation(state,api,perform);renderPortOptions(state);
   renderCredentials(state);
   if(!updateReadySent){updateReadySent=true;api.updateReady().catch(()=>{updateReadySent=false;});}
@@ -272,7 +279,7 @@ async function refresh(){
   // Retire only the original progress message. Preserve later errors and stop warnings.
   if(message.textContent===progressMessages.quick&&(state.paused||!collecting&&!checking))say('');
   if(message.textContent===progressMessages.daily&&!checking)say('');
-  if(message.textContent===progressMessages.collect&&!collecting)say(state.collection.reason==='finished'?'강의 조회를 마쳤어요.':'');
+  if(message.textContent===progressMessages.collect&&!progress.running&&!progress.pending)say('');
  }finally{refreshing=false;if(repeat){repeat=false;refresh().catch(()=>say('프로그램 상태를 확인하지 못했어요.'));}}
 }
 datePicker.addEventListener('change',event=>selectDate(event.target.value,'조회 날짜를 바꿨어요.'));
