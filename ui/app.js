@@ -21,6 +21,21 @@ const progressMessages={
 let messageRevision=0;
 function say(text){messageRevision++;message.textContent=text;}
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
+// Rows move and actions can appear or disappear between state snapshots.
+const focusKeys=new WeakMap();
+function listButton(text,...identity){
+ const button=node('button',text);button.type='button';
+ focusKeys.set(button,JSON.stringify(identity));
+ return button;
+}
+function replaceRows(list,rows){
+ const active=document.activeElement,key=focusKeys.get(active);
+ const restore=key&&list.contains(active);
+ list.replaceChildren(...rows);
+ if(!restore||document.activeElement!==document.body||document.querySelector('dialog[open]'))return;
+ const matches=[...list.querySelectorAll('button,input')].filter(el=>focusKeys.get(el)===key);
+ if(matches.length===1&&!matches[0].disabled&&matches[0].checkVisibility({visibilityProperty:true}))matches[0].focus({preventScroll:true});
+}
 async function perform(action,success){
  const previous=messageRevision;
  // A late query acknowledgement must leave newer settings and stop warnings visible.
@@ -83,10 +98,10 @@ function renderDoctorvilleApplications(state){
  const refresh=document.getElementById('doctorville-applications-refresh');
  refresh.disabled=state.collection.running&&state.collection.site==='doctorville'||state.pendingQueries?.some(job=>job.site==='doctorville');
  refresh.onclick=()=>perform(()=>api.refreshDoctorvilleApplications(),'닥터빌 사전 신청 목록의 전체 확인을 요청했어요.');
- document.getElementById('doctorville-application-list').replaceChildren(...targets.map(event=>{
+ replaceRows(document.getElementById('doctorville-application-list'),targets.map(event=>{
   const row=node('article',undefined,'agenda-row');
   row.append(node('p',dateLabel.format(new Date(event.date+'T00:00:00Z'))+' '+event.time+' · '+event.title,'lecture-title'));
-  const apply=node('button','신청 페이지 열기');apply.type='button';
+  const apply=listButton('신청 페이지 열기',event.date,event.id);
   apply.onclick=()=>perform(()=>api.openDoctorvilleApplication(event.id),'닥터빌 신청 페이지를 열었어요.');
   row.append(apply);return row;
  }));
@@ -119,8 +134,8 @@ function renderAgenda(state,events,{running,pending}){
     const meta=node('div',undefined,'agenda-registration');
     if(status)meta.append(node('span',status,'site-status'));
     if(event.site==='hmp'&&event.registrationStatus==='not_registered'&&!event.lectureEnded&&api.requestRegistration){
-     const apply=node('button',registrationButtonLabel(state.registration?.lectures[event.id]));
-     apply.type='button';
+     const label=registrationButtonLabel(state.registration?.lectures[event.id]);
+     const apply=listButton(label,state.date,event.id,state.registration?.lectureKeys[event.id],label);
      apply.disabled=event.stale||!!state.registration?.active||!!state.automation?.active||state.collection.running||!!state.credentials?.active||state.registration?.storageUnavailable===true;
      apply.onclick=()=>perform(()=>api.requestRegistration('catalog',state.registration?.lectureKeys[event.id]),registrationReplyLabel);
      meta.append(apply);
@@ -146,7 +161,7 @@ function renderAgenda(state,events,{running,pending}){
   if(!running&&!pending&&!checked)empty.append(node('p','「사이트·계정」에서 사이트별 조회 상태를 확인하세요.','muted'));
   slots.push(empty);
  }
- document.getElementById('lectures').replaceChildren(...slots);
+ replaceRows(document.getElementById('lectures'),slots);
  // The picker and main process can both move ahead of the displayed lectures.
  const date=state.date;
  copyButton.disabled=false;
@@ -232,6 +247,7 @@ async function refresh(){
    const row=node('div',undefined,'site'),info=node('div',undefined,'site-info'),label=node('label',undefined,'site-name');
    if(site.catalog){
     const check=document.createElement('input');check.type='checkbox';check.checked=selection.has(site.id);check.disabled=state.collection.running;check.setAttribute('data-site',site.id);
+    focusKeys.set(check,JSON.stringify([site.id,'select']));
     check.addEventListener('change',()=>perform(()=>selection.change(site.id,check.checked),'조회 사이트를 저장했어요.'));label.append(check);
    }
    label.append(document.createTextNode(site.name));info.append(label);
@@ -242,29 +258,29 @@ async function refresh(){
    const sessionText=sessionLabel(site);if(sessionText)info.append(node('p',sessionText,'session-status'));
    const saved=credentialLabel(site.id,state.credentials,site.serverWait);if(saved)info.append(node('p',saved,'session-status'));
    const actions=node('div',undefined,'site-actions');
-   const button=node('button',site.open?'열린 창 보기':'사이트 열기');button.type='button';
+   const button=listButton(site.open?'열린 창 보기':'사이트 열기',site.id,'open');
    button.addEventListener('click',()=>perform(()=>api.openSite(site.id),'로그인 뒤 그 창 위쪽의 「로그인 마침」을 눌러 주세요.'));actions.append(button);
    const wait=site.serverWait;
    const waitLabel=siteWaitLabel(wait);
    if(waitLabel){
     actions.append(node('span',waitLabel));
-    if(wait.manual){const ack=document.createElement('button');ack.textContent='직접 확인했어요';ack.onclick=()=>perform(()=>api.confirmSiteWait(site.id,wait.at,wait.revision),'현재 사이트 상태를 확인했어요.');actions.append(ack);}
+    if(wait.manual){const ack=listButton('직접 확인했어요',site.id,'ack',wait.at,wait.revision);ack.onclick=()=>perform(()=>api.confirmSiteWait(site.id,wait.at,wait.revision),'현재 사이트 상태를 확인했어요.');actions.append(ack);}
    }
-   if(site.loginEntry){const login=node('button','로그인 화면');login.type='button';login.addEventListener('click',()=>perform(()=>api.openLogin(site.id),'로그인 화면을 열었어요. 로그인 뒤 상단의 「로그인 마침」을 눌러 주세요.'));actions.append(login);}
-   if(site.open){const finish=node('button',site.catalog?'로그인 마침 · 조회':'로그인 마침');finish.type='button';finish.addEventListener('click',async()=>{const r=await perform(()=>api.finishLogin(site.id),'세션 저장 요청을 마쳤어요. 조회 결과에서 로그인 상태를 확인해 주세요.');const notice=loginFinishMessage(r?.reason);if(notice)say(notice);});actions.append(finish);}
-   const account=node('button','계정 저장·복구');account.type='button';account.addEventListener('click',()=>openCredential(site.id));actions.append(account);
+   if(site.loginEntry){const login=listButton('로그인 화면',site.id,'login');login.addEventListener('click',()=>perform(()=>api.openLogin(site.id),'로그인 화면을 열었어요. 로그인 뒤 상단의 「로그인 마침」을 눌러 주세요.'));actions.append(login);}
+   if(site.open){const finish=listButton(site.catalog?'로그인 마침 · 조회':'로그인 마침',site.id,'finish');finish.addEventListener('click',async()=>{const r=await perform(()=>api.finishLogin(site.id),'세션 저장 요청을 마쳤어요. 조회 결과에서 로그인 상태를 확인해 주세요.');const notice=loginFinishMessage(r?.reason);if(notice)say(notice);});actions.append(finish);}
+   const account=listButton('계정 저장·복구',site.id,'account');account.addEventListener('click',()=>openCredential(site.id));actions.append(account);
    const occupied=!!state.automation?.active||!!state.credentials?.active||state.collection.running||site.open;
    if(site.catalog){
-    const retry=node('button','이 사이트만 조회');retry.type='button';retry.disabled=occupied;
+    const retry=listButton('이 사이트만 조회',site.id,'retry');retry.disabled=occupied;
     retry.addEventListener('click',()=>perform(()=>api.collectSite(site.id),progressMessages.collect));actions.append(retry);
     if(state.results[site.id]?.status==='login'&&state.credentials?.vault.sites.some(row=>row.site===site.id)){
-     const recover=node('button','저장 계정으로 로그인');recover.type='button';
+     const recover=listButton('저장 계정으로 로그인',site.id,'recover');
      recover.disabled=occupied||!!waitLabel||!state.credentials.vault.available||!!credentialAccessNotice(state);
      recover.addEventListener('click',async()=>{try{const r=await api.recoverCredential(site.id);say(resultLabel(r)+(r.ok?' 강의 목록을 다시 확인해요.':''));await refresh();}catch{say('저장 계정의 로그인 상태를 확인하지 못했어요.');}});actions.append(recover);
     }
    }
    row.append(info,actions);return row;
-  });siteList.replaceChildren(...rows);
+  });replaceRows(siteList,rows);
   const selected=state.sites.filter(site=>site.selected),events=selected.flatMap(site=>(state.results[site.id]?.events??[]).map(event=>({...event,siteName:site.name,stale:state.results[site.id].stale}))).sort((a,b)=>a.time.localeCompare(b.time)||a.siteName.localeCompare(b.siteName));
   const progress=catalogProgress(state);
   renderAgenda(state,events,progress);

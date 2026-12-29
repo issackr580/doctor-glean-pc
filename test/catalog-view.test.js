@@ -6,9 +6,17 @@ const today='2026-12-29',tomorrow='2026-12-30';
 const children=node=>[node,...node.children.flatMap(child=>typeof child==='string'?[]:children(child))];
 
 async function agenda(t){
- const fields=new Map(),noop=()=>{};
+ const fields=new Map(),noop=()=>{},focused=[];
  const element=tag=>({tag,children:[],dataset:{},classList:{toggle:noop},textContent:'',
-  append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},
+  get childElementCount(){return this.children.length;},
+  contains(target){return children(this).includes(target);},
+  querySelectorAll(selector){return children(this).filter(child=>selector.split(',').includes(child.tag));},
+  checkVisibility(){return ![...fields.values()].some(root=>root.hidden&&root.contains(this));},
+  focus(){document.activeElement=this;focused.push(this);},
+  append(...items){this.children.push(...items);},replaceChildren(...items){
+   if(this.contains(document.activeElement))document.activeElement=document.body;
+   this.children=items;
+  },
   addEventListener(k,f){this['on'+k]=f;},setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}});
  const field=id=>{if(!fields.has(id))fields.set(id,element('div'));return fields.get(id);};
  const state={date:today,today,sites:[{id:'docple',name:'닥플',catalog:true,selected:true},{id:'hmp',name:'한미',catalog:true,selected:false}],
@@ -19,7 +27,7 @@ async function agenda(t){
  const api={state:()=>structuredClone(state),onChanged:f=>refresh=f,onAutomationSettings:noop,updateReady:async()=>{},
   collect:()=>({ok:true}),setDate:date=>{state.date=date;state.results={};return {ok:true};},
   selectSites:ids=>{for(const site of state.sites)site.selected=ids.includes(site.id);return {ok:true};}};
- globalThis.document={...element(),getElementById:field,createElement:element,createTextNode:String,querySelector:()=>null,querySelectorAll:()=>[]};
+ globalThis.document={...element(),body:element('body'),getElementById:field,createElement:element,createTextNode:String,querySelector:()=>null,querySelectorAll:()=>[]};
  globalThis.window={...element(),doctorGlean:api};
  t.after(()=>{delete globalThis.window;delete globalThis.document;});
  await import('../ui/app.js?case='+encodeURIComponent(t.name));
@@ -28,8 +36,68 @@ async function agenda(t){
   const box=children(field('sites')).find(node=>node['data-site']===site);
   box.checked=!box.checked;return box.onchange();
  };
- return {state,api,refresh,field,toggle,progress:()=>field('progress').textContent,message:()=>field('message').textContent};
+ return {state,api,refresh,field,toggle,focused,progress:()=>field('progress').textContent,message:()=>field('message').textContent};
 }
+
+test('refresh restores only the same site control after checkbox changes, row moves and new login actions',async t=>{
+ const {state,refresh,field,toggle,focused}=await agenda(t);
+ const control=text=>children(field('sites').children[state.sites.findIndex(s=>s.id==='hmp')])
+  .find(n=>text?n.textContent===text:n['data-site']==='hmp');
+ control().focus();await toggle('hmp');
+ assert.equal(document.activeElement,control());
+ assert.equal(control().checked,true);
+ const account='계정 저장·복구';
+ control(account).focus();
+ state.sites[1].open=true;state.sites.reverse();await refresh();
+ assert.equal(document.activeElement,control(account));
+ assert.equal(focused.length,4);
+ control('로그인 마침 · 조회').focus();
+ state.sites[0].open=false;await refresh();
+ assert.equal(document.activeElement,document.body);
+ control('이 사이트만 조회').focus();
+ state.collection.running=true;await refresh();
+ assert.equal(document.activeElement,document.body);
+});
+
+test('registration and application focus follows the exact offer and never follows a different date or action',async t=>{
+ const {state,api,refresh,field,focused}=await agenda(t);
+ const lecture=(id,time)=>({site:'hmp',registrationStatus:'not_registered',id,time,title:id,date:today});
+ state.sites[1].selected=true;
+ state.sites.push({id:'doctorville',name:'닥터빌',selected:true,catalog:true});
+ state.results.hmp={status:'ok',events:[lecture('a','15:00')]};
+ state.registration={lectures:{},lectureKeys:{a:'key-a',b:'key-b'}};
+ let requests=0;api.requestRegistration=api.openDoctorvilleApplication=()=>{requests++;};
+ state.doctorvilleApplications=[{id:'offer',date:today,time:'12:00',title:'강의'}];
+ field('doctorville-applications').open=true;
+ await refresh();
+ const apply=()=>field('lectures').querySelectorAll('button').at(-1);
+ const offer=()=>field('doctorville-application-list').querySelectorAll('button').at(-1);
+ apply().focus();state.results.hmp.events.push(lecture('b','11:00'));await refresh();
+ assert.equal(document.activeElement,apply());
+ state.registration.lectures.a={};await refresh();
+ assert.equal(document.activeElement,document.body);
+ apply().focus();state.date=tomorrow;await refresh();
+ assert.equal(document.activeElement,document.body);
+ offer().focus();state.doctorvilleApplications.unshift({id:'other',date:today,time:'10:00',title:'강의'});await refresh();
+ assert.equal(document.activeElement,offer());
+ state.doctorvilleApplications.push({...state.doctorvilleApplications[1]});await refresh();
+ assert.equal(document.activeElement,document.body);
+ assert.equal(focused.length,5);assert.equal(requests,0);
+});
+
+test('a pending refresh leaves focus on the toolbar, date picker or modal and skips hidden lists',async t=>{
+ const {api,state,refresh,field,focused}=await agenda(t);
+ const box=()=>children(field('sites')).find(n=>n.tag==='input');
+ for(const target of ['copy','query-date','credential-dialog']){
+  const delayed=Promise.withResolvers();api.state=()=>delayed.promise;
+  box().focus();const running=refresh();
+  field(target).focus();delayed.resolve(structuredClone(state));await running;
+  assert.equal(document.activeElement,field(target));
+ }
+ box().focus();field('sites').hidden=true;await refresh();
+ assert.equal(document.activeElement,document.body);
+ assert.equal(focused.length,7);
+});
 
 test('changing sites or dates cannot transfer completion and storage errors to an unread list',async t=>{
  const {state,refresh,field,toggle,progress,message}=await agenda(t);

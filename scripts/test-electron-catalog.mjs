@@ -254,6 +254,17 @@ try{
  await evaluate(`window.doctorGlean.surveySettings({mode:'off',delay:60,reminder:false})`);
  await evaluate(`document.getElementById('tab-sites').click();void 0`);
  check('site controls are visible from the account tab',await evaluate(`document.querySelector('#sites button').getClientRects().length>0`));
+ const hanmiSelect=`document.querySelector('#sites input[data-site="hmp"]')`;
+ const hanmiOpen=`${hanmiSelect}.closest('.site').querySelector('.site-actions button')`;
+ control.focus();control.webContents.focus();
+ await evaluate(`${hanmiSelect}.focus();void 0`);
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Tab'});
+ await until(()=>evaluate(`document.activeElement===${hanmiOpen}`));
+ const beforeFocusRefresh=requests.length;
+ await evaluate(`document.activeElement.dataset.focusTest='old';window.doctorGlean.selectSites(${JSON.stringify(catalogChoices(initial))})`);
+ await until(()=>evaluate(`!document.querySelector('[data-focus-test]')`));
+ check('keyboard focus remains on the Hanmi open button after a full site-list refresh with no new requests',
+  await evaluate(`document.activeElement===${hanmiOpen}`)&&requests.length===beforeFocusRefresh);
  await evaluate('[...document.querySelectorAll("#sites button")].find(b=>b.textContent==="계정 저장·복구").click()');
  check('account settings open in the local control dialog',await evaluate('document.querySelector("#credential-dialog").open'));
  await evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
