@@ -95,17 +95,49 @@ function setupMedigateCounter(api,perform){
   paint();
  };
 }
-export function setupPortOptions(api,perform){
- const renderMemo=setupMemo(api,perform),renderCounter=setupMedigateCounter(api,perform);
+function setupSurveySettings(api,perform){
  const mode=document.getElementById('survey-mode'),delay=document.getElementById('survey-delay'),reminder=document.getElementById('survey-reminder');
- for(const input of [mode,delay,reminder])input.onchange=()=>perform(()=>api.surveySettings({mode:mode.value,delay:Number(delay.value),reminder:reminder.checked}),'닥터빌 설문 설정을 저장했어요.');
+ let pending,saved,sequence=0,confirmed=0,awaitingRefresh=false;
+ function paint(){
+  if(pending||!saved)return;
+  mode.value=saved.mode;delay.value=String(saved.delay);reminder.checked=saved.reminder;
+ }
+ // Each write replaces all three settings. A stale refresh must not undo an opt-out.
+ for(const input of [mode,delay,reminder])input.onchange=()=>{
+  const request=++sequence,edit=pending={mode:mode.value,delay:Number(delay.value),reminder:reminder.checked};
+  return perform(async()=>{
+   try{
+    const reply=await api.surveySettings(edit);
+    if(reply?.ok&&request>confirmed){confirmed=request;saved=edit;awaitingRefresh=true;}
+    return reply;
+   }finally{
+    if(pending===edit)pending=null;
+    paint();
+   }
+  },'닥터빌 설문 설정을 저장했어요.');
+ };
+ return (settings,failed)=>{
+  mode.disabled=delay.disabled=reminder.disabled=!!failed;
+  if(!settings)return;
+  // app.js serializes state reads, so at most one can predate the write.
+  if(awaitingRefresh){
+   awaitingRefresh=false;
+   if(settings.mode!==saved.mode||settings.delay!==saved.delay||settings.reminder!==saved.reminder)return;
+  }
+  saved=settings;paint();
+ };
+}
+export function setupPortOptions(api,perform){
+ const renderMemo=setupMemo(api,perform),renderCounter=setupMedigateCounter(api,perform),renderSurveySettings=setupSurveySettings(api,perform);
  return state=>{
   if(!state.options)return;
   renderCounter(state);
   renderMemo(state);
   const settings=state.automation?.surveySettings;
-  if(settings){mode.value=settings.mode;delay.value=String(settings.delay);reminder.checked=settings.reminder;}
-  document.getElementById('survey-status').textContent=state.automation?.surveyStorageUnavailable?'설문 상태를 저장할 수 없어 자동 확인을 중단했어요.':'';
+  renderSurveySettings(settings,state.automation?.surveySettingsFailed);
+  document.getElementById('survey-status').textContent=state.automation?.surveySettingsFailed?
+   '설문 설정을 저장하지 못했어요. 이전 설정이 남아 있을 수 있어요. 저장 공간과 폴더 권한을 확인하고 전체 중지를 저장한 뒤 앱을 다시 열어 설문 설정을 확인해 주세요.':
+   state.automation?.surveyStorageUnavailable?'설문 상태를 저장할 수 없어 이번 실행 중 설문 자동 확인을 중단했어요.':'';
   document.getElementById('survey-usage').replaceChildren(...(state.usage?.surveys??[]).map(row=>el('p',
     (row.phase==='survey_reminder'?'설문 마감 알림 확인':'설문 개시 확인')+' · PC '+row.appVersion+' · 확인 '+row.attempts+'회 · 문서 '+row.mainFrameLoads+'회 · 리디렉션 '+row.redirects+'회 · 브라우저 관측 '+(row.browserEncodedBytes===null?'미측정':row.browserEncodedBytes+'바이트'))));
   const daily=document.getElementById('daily-selection');

@@ -370,6 +370,7 @@ async function mainIpc(){
   equal((await evaluate("window.doctorGleanDeveloper.setEnabled(true)")).ok,true);
   await validationLimitReport(call);
   await failedDataRestriction(call,evaluate,remotePreferences);
+  await failedSurveyOptout(call,evaluate);
  }
 }
 
@@ -443,6 +444,31 @@ async function failedDataRestriction(call,evaluate,remotePreferences){
  equal(reads,original+1);
  manual.destroy();
  await until(()=>evaluate(`document.querySelector('#sites [data-site="hmp"]')?.closest('.site').querySelector('.site-actions button').textContent==='사이트 열기'`));
+}
+
+async function failedSurveyOptout(call,evaluate){
+ const file=join(data,'surveys-v1.json'),prompt=dialog.showMessageBox;
+ const settings={mode:'active',delay:60,reminder:true};
+ equal((await call("surveySettings("+JSON.stringify(settings)+")")).ok,true);
+ const epoch=(await call('state()')).resume.epoch;
+ dialog.showMessageBox=async()=>({response:1});
+ try{equal((await call("setPaused(false,['doctorville:survey'],"+epoch+")")).ok,true);}
+ finally{dialog.showMessageBox=prompt;}
+ renameSync(file,file+'.old');mkdirSync(file);
+ let reply;
+ try{reply=await call("surveySettings({mode:'off',delay:60,reminder:true})");}
+ finally{rmdirSync(file);renameSync(file+'.old',file);}
+ equal(reply.reason,'automation_storage_error');
+ const current=await call('state()');
+ equal(current.paused,true);
+ equal(current.automation.surveySettingsFailed,true);
+ equal(current.resume.active,[]);
+ equal(JSON.parse(readFileSync(file)).settings,settings);
+ equal(JSON.parse(readFileSync(join(data,'state-v1.json'))).paused,true);
+ equal(JSON.parse(readFileSync(join(data,'resume-selection-v1.json'))).keys,[]);
+ equal((await call("setPaused(false,['doctorville:survey'],"+current.resume.epoch+")")).reason,'automation_storage_error');
+ await until(()=>evaluate('document.getElementById("survey-status").textContent.includes("이전 설정")'));
+ equal(await evaluate('["survey-mode","survey-delay","survey-reminder"].every(id=>document.getElementById(id).disabled)'),true);
 }
 
 async function validationLimitReport(call){

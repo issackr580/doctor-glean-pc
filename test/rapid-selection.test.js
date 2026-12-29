@@ -8,8 +8,8 @@ import {automaticEntrySite} from '../src/entry-support.js';
 import {setupPortOptions} from '../ui/port-options.js';
 import {renderAutomation} from '../ui/automation-view.js';
 
-function controls(t){
- const fields=new Map(),writes=[];
+function formFields(t){
+ const fields=new Map();
  const element=()=>({children:[],append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;}});
  const field=id=>{
   if(!fields.has(id))fields.set(id,element());
@@ -17,6 +17,11 @@ function controls(t){
  };
  globalThis.document={getElementById:field,createElement:element,createTextNode:String};
  t.after(()=>{delete globalThis.document;});
+ return field;
+}
+
+function controls(t){
+ const field=formFields(t),writes=[];
  const save=keys=>{
   const {promise,resolve}=Promise.withResolvers();
   writes.push({keys,resolve});return promise;
@@ -34,6 +39,80 @@ function controls(t){
  const toggle=input=>{input.checked=!input.checked;return input.onchange();};
  return {render,inputs,toggle,writes,field};
 }
+
+function surveyControls(t){
+ const field=formFields(t),writes=[];
+ const initial={mode:'active',delay:60,reminder:true};
+ const api={surveySettings(settings){
+  const pending=Promise.withResolvers();
+  writes.push({settings,...pending});return pending.promise;
+ }};
+ // The app refreshes state before perform returns, unless a refresh is already in flight.
+ const render=setupPortOptions(api,async action=>{
+  const reply=await action();
+  if(reply.snapshot)show(reply.snapshot);
+  return reply;
+ });
+ const show=surveySettings=>render({date:'2026-12-29',today:'2026-12-29',options:{memos:{},dailyKeys:[]},dailyTasks:[],automation:{surveySettings}});
+ const mode=field('survey-mode'),delay=field('survey-delay'),reminder=field('survey-reminder');
+ const read=()=>({mode:mode.value,delay:Number(delay.value),reminder:reminder.checked});
+ show(initial);
+ return {mode,delay,reminder,show,initial,read,writes};
+}
+
+for(const key of ['mode','reminder'])test('a stale redraw and a delay change cannot re-enable the survey '+key,async t=>{
+ const {mode,reminder,delay,show,initial,read,writes}=surveyControls(t);
+ if(key==='mode')mode.value='off';else reminder.checked=false;
+ const first=(key==='mode'?mode:reminder).onchange();
+ show(initial);
+ delay.value='75';const second=delay.onchange();
+ const requested={...initial,[key]:key==='mode'?'off':false,delay:75};
+ assert.deepEqual(writes[1].settings,requested);
+ writes[0].resolve({ok:false,snapshot:initial});await first;
+ assert.deepEqual(read(),requested);
+ writes[1].resolve({ok:true});await second;
+ show(initial);
+ assert.deepEqual(read(),requested);
+ show(requested);
+ assert.deepEqual(read(),requested);
+ assert.equal(writes.length,2);
+});
+
+test('failed survey edits restore the last saved settings even when perform redraws before returning',async t=>{
+ const {mode,delay,reminder,initial,read,writes}=surveyControls(t);
+ mode.value='off';const first=mode.onchange();
+ delay.value='90';const second=delay.onchange();
+ const saved={...initial,mode:'off'};
+ writes[0].resolve({ok:true,snapshot:saved});await first;
+ assert.equal(delay.value,'90');
+ writes[1].resolve({ok:false,snapshot:saved});await second;
+ assert.deepEqual(read(),saved);
+ reminder.checked=false;const third=reminder.onchange();
+ writes[2].reject(Error('unavailable'));await assert.rejects(third,/unavailable/);
+ assert.deepEqual(read(),saved);
+});
+
+test('a failed follow-up keeps the confirmed opt-out while the fresh survey state is queued',async t=>{
+ const {mode,delay,show,initial,read,writes}=surveyControls(t);
+ mode.value='off';const first=mode.onchange();
+ delay.value='90';const second=delay.onchange();
+ writes[0].resolve({ok:true});await first;
+ show(initial);
+ writes[1].resolve({ok:false});await second;
+ assert.deepEqual(read(),{...initial,mode:'off'});
+ show(writes[0].settings);
+ show(initial);
+ assert.deepEqual(read(),initial);
+});
+
+test('a late first survey reply cannot replace a newer confirmed opt-out',async t=>{
+ const {mode,reminder,read,writes}=surveyControls(t);
+ mode.value='off';const first=mode.onchange();
+ reminder.checked=false;const second=reminder.onchange();
+ writes[1].resolve({ok:true,snapshot:writes[1].settings});await second;
+ writes[0].resolve({ok:true});await first;
+ assert.deepEqual(read(),{mode:'off',delay:60,reminder:false});
+});
 
 test('a storage fault closes a pending resume choice and explains the recovery order',t=>{
  const {field,render}=controls(t);

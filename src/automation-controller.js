@@ -17,6 +17,7 @@ export class AutomationController{
  #dailyEpoch;
  #automaticReads=[];
  #cancelledBatches=0;
+ #surveySettingsFailed=false;
  constructor({file,ledger,permitted=()=>true,createPage,createInspectionPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange=()=>{},onEvent=()=>{},onError=()=>{},now=Date.now,traceEntry,observeEntry,medigateCounter,entryContextEpoch=()=>0,dataEnabledAt=()=>0,executionAllowed=()=>true,followupAllowed=()=>true,surveyAllowed=()=>false,surveyContext=()=>'',notifySurvey,options=new PcOptions(join(dirname(file),'pc-options-v1.json'))}){
   Object.assign(this,{ledger,permitted,createPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange,onError,now,dataEnabledAt,executionAllowed,followupAllowed});this.store=new WorkflowStore(file,{now,policyConsumed:j=>Object.values(ledger.snapshot().jobs).some(r=>r.site==='hmp'&&r.target===j.key&&r.slot===j.slot&&r.dueAt===j.due)});this.options=options;this.active=null;this.pendingDaily=[];this.followupReads=[];this.closed=false;
   this.quizSchedule=new IntermdFollowupSchedule(join(dirname(file),'morning-schedule-v1.json'));this.store.recover();
@@ -30,7 +31,7 @@ export class AutomationController{
   this.entry=new EntryRunner({...common,entryAllowed:id=>permitted(id+':entry'),catalog,traceEntry,observeEntry,medigateCounter,contextEpoch:entryContextEpoch});this.entry.recover();this.lounge=new LoungeRunner(common);
   this.#alignDailyQueue(this.now());this.rearm();this.timer=setInterval(()=>this.tick(),250);this.timer.unref();
  }
- get storageUnavailable(){return this.store.failed||this.options.failed||this.store.loungeSettings.disableFailed;}
+ get storageUnavailable(){return this.store.failed||this.options.failed||this.store.loungeSettings.disableFailed||this.#surveySettingsFailed;}
  allowed(){return !this.closed&&this.executionAllowed()&&!this.ledger.snapshot().paused&&!this.storageUnavailable;}
  get busy(){return !!this.active||this.daily.busy||this.entry.busy||this.lounge.busy;}
  rearm(){this.loungeAt=nextLoungePreparation(this.now());}
@@ -40,11 +41,20 @@ export class AutomationController{
   return {loungeSettings:{...settings,paused,scheduled},nextLounge:scheduled?this.loungeAt:0};
  }
  enableLounge(){this.store.saveLoungeConsent(true);this.rearm();this.onChange();this.tick();}
- snapshot(){return {features:this.store.features(),entrySites:this.store.entrySites(),automaticEntrySites:this.store.entrySites().filter(automaticEntrySite),today:this.store.day(),entries:this.store.entries(),surveys:this.survey.snapshot(),surveySettings:this.survey.settings(),surveyStorageUnavailable:!!this.survey.failed,daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:this.queuedDaily,...this.loungeState(),storageUnavailable:this.storageUnavailable};}
+ snapshot(){return {features:this.store.features(),entrySites:this.store.entrySites(),automaticEntrySites:this.store.entrySites().filter(automaticEntrySite),today:this.store.day(),entries:this.store.entries(),surveys:this.survey.snapshot(),surveySettings:this.survey.settings(),surveyStorageUnavailable:!!this.survey.failed,surveySettingsFailed:this.#surveySettingsFailed,daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:this.queuedDaily,...this.loungeState(),storageUnavailable:this.storageUnavailable};}
  diagnostics(){return {...this.store.diagnostics(),storageUnavailable:this.storageUnavailable,surveys:this.survey.snapshot({diagnostics:true}),quizFuses:this.quiz.fuses.summary(),daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:this.queuedDaily,...this.loungeState(),lounge:{...loungeReport(this.store.day().lounge),evidenceUnavailable:!!(this.store.loungeEvidence.unavailable||this.store.loungeSettings.timingUnavailable)}};}
  setFeature(key,value){if(key==='lounge'&&value===false)this.lounge.cancel();this.store.setFeature(key,value);if(!value){if(key==='entry')this.entry.cancel();if(['dailyClaim','quizAuto','brand'].includes(key))this.daily.cancelAutomatic();}this.rearm();if(key==='entry'&&value)this.entry.reserveCatalog(kstDate(this.now()),this.catalog(kstDate(this.now())));this.onChange();this.tick();}
  setEntrySites(ids){this.store.setEntrySites(ids);this.onChange();this.tick();}
- setSurveySettings(settings){this.survey.setSettings(settings);}
+ setSurveySettings(settings){
+  if(this.#surveySettingsFailed)throw Error('storage_error');
+  try{this.survey.setSettings(settings);}
+  catch(error){
+   // The saved settings may still authorize an unwanted read after restart.
+   // Only a failed settings write needs the IPC's durable stop and resume guard.
+   if(error.message==='storage_error')this.#surveySettingsFailed=true;
+   throw error;
+  }
+ }
  async preflightEntry(key){
   if(this.closed||typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||this.busy||this.catalogBusy())return {ok:false,reason:'busy'};
   this.active='preflight';this.onChange();
