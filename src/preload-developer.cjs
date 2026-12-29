@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('doctorGlean',Object.freeze({
   refreshDoctorvilleApplications:()=>ipcRenderer.invoke('pc:doctorville-applications-refresh'),
   quit:()=>ipcRenderer.invoke('pc:quit'),
   previewReport:()=>ipcRenderer.invoke('pc:report-preview'),
+  dismissReport:token=>ipcRenderer.invoke('pc:report-dismiss',token),
   copyReport:token=>ipcRenderer.invoke('pc:report-copy',token),
   exportReport:token=>ipcRenderer.invoke('pc:export-report',token),
   checkUpdate:()=>ipcRenderer.invoke('pc:update-check'),

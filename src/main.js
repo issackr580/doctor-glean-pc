@@ -864,13 +864,20 @@ function ipc(){
   });
   registerIPC('pc:finish-login',id=>finishSiteLogin(id));
   registerIPC('pc:report-preview',()=>reportPreview.freeze(JSON.stringify({...diagnosticSnapshot(),...developerTools?.reportDetails?.()},null,2)+'\n'));
-  registerIPC('pc:report-copy',token=>{const text=reportPreview.text(token);if(text===null)return {ok:false};clipboard.writeText(text);return {ok:true};});
+  registerIPC('pc:report-dismiss',token=>({ok:reportPreview.dismiss(token)}));
+  registerIPC('pc:report-copy',async token=>{
+    const text=reportPreview.text(token);
+    if(text===null)return {ok:false,reason:'preview_expired'};
+    try{await clipboard.writeText(text);return {ok:true};}
+    catch{return {ok:false,reason:'copy_failed'};}
+  });
   registerIPC('pc:export-report',async token=>{
-    const frozen=token===undefined?null:reportPreview.text(token);if(token!==undefined&&frozen===null)return {ok:false};
+    if(token!==undefined&&reportPreview.text(token)===null)return {ok:false,reason:'preview_expired'};
     const result=await dialog.showSaveDialog(control,{title:'오류보고 저장',defaultPath:`doctor-glean-pc-${kstDate()}.txt`,filters:[{name:'텍스트 파일',extensions:['txt']}]});
     if(result.canceled||!result.filePath)return {ok:true,cancelled:true};
-    const report={...diagnosticSnapshot(),...developerTools?.reportDetails?.()};
-    await writeFile(result.filePath,frozen??JSON.stringify(report,null,2)+'\n',{encoding:'utf8',mode:0o600});
+    const text=token===undefined?JSON.stringify({...diagnosticSnapshot(),...developerTools?.reportDetails?.()},null,2)+'\n':reportPreview.text(token);
+    if(text===null)return {ok:false,reason:'preview_expired'};
+    await writeFile(result.filePath,text,{encoding:'utf8',mode:0o600});
     return {ok:true};
   });
 }

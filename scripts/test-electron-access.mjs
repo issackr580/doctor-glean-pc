@@ -1,6 +1,6 @@
-import {app,BrowserWindow,session,shell,dialog} from 'electron';
+import {app,BrowserWindow,session,shell,dialog,clipboard} from 'electron';
 import {createServer} from 'node:http';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmdirSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -373,7 +373,49 @@ async function mainIpc(){
   await credentialCancellation(call);
   await failedDataRestriction(call,evaluate,remotePreferences);
   await failedSurveyOptout(call,evaluate);
+  await reportPreviewCases(call,evaluate);
  }
+}
+
+async function reportPreviewCases(call,evaluate){
+ const originalSave=dialog.showSaveDialog,originalCopy=clipboard.writeText;
+ const file=join(temp,'preview-synthetic.txt');
+ const click=id=>evaluate('document.getElementById("report'+id+'").click();void 0');
+ const opened=()=>evaluate('document.getElementById("report-dialog").open');
+ const visible=word=>until(()=>evaluate('document.getElementById("report-status").textContent.includes('+JSON.stringify(word)+')'));
+ const preview=()=>evaluate('document.getElementById("report-preview").value');
+ try{
+  const first=await call('previewReport()');
+  const choice=Promise.withResolvers(),started=Promise.withResolvers();
+  dialog.showSaveDialog=()=>{started.resolve();return choice.promise;};
+  const saving=call('exportReport('+JSON.stringify(first.token)+')');
+  await started.promise;
+  await click('');await until(opened);
+  choice.resolve({canceled:false,filePath:file});
+  equal((await saving).reason,'preview_expired');
+  equal(existsSync(file),false);
+  const shown=await preview();
+  equal(shown.length>0,true);
+  clipboard.writeText=async()=>{throw Error('synthetic clipboard refusal');};
+  await click('-copy');await visible('복사하지 못했어요');
+  let copied;
+  clipboard.writeText=async text=>{copied=text;};
+  await click('-copy');await visible('복사했어요');
+  equal(copied===shown,true);
+  dialog.showSaveDialog=async()=>({canceled:true});
+  await click('-save');await visible('취소');
+  dialog.showSaveDialog=async()=>({canceled:false,filePath:temp});
+  await click('-save');await visible('저장하지 못했어요');
+  equal(await opened(),true);
+  dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+  await click('-save');await until(async()=>!await opened());
+  equal(readFileSync(file,'utf8')===shown,true);
+  equal(await preview(),'');
+  await click('');await until(opened);
+  await evaluate('document.getElementById("report-dialog").requestClose();void 0');
+  equal(await opened(),false);
+  equal(await preview(),'');
+ }finally{dialog.showSaveDialog=originalSave;clipboard.writeText=originalCopy;}
 }
 
 async function rejectedCredential(call,remotePreferences){

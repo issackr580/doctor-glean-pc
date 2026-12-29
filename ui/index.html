@@ -211,7 +211,17 @@
     </div>
     <button id="terms-close" type="button" hidden>닫기</button>
   </dialog>
-  <dialog id="report-dialog"><h2>오류보고 미리보기</h2><p>버전·작업 상태와 시도 결과를 확인해 주세요. 복사·저장은 현재 미리 본 내용을 사용해요.</p><textarea id="report-preview" rows="18" readonly aria-label="오류보고 미리보기"></textarea><div class="query-controls"><button id="report-copy" type="button">복사</button><button id="report-save" type="button">TXT 저장</button><button id="report-close" type="button">닫기</button></div></dialog>
+  <dialog id="report-dialog" aria-labelledby="report-title">
+    <h2 id="report-title">오류보고 미리보기</h2>
+    <p>버전·작업 상태와 시도 결과를 확인해 주세요. 복사·저장은 현재 미리 본 내용을 사용해요.</p>
+    <textarea id="report-preview" rows="18" readonly aria-label="오류보고 미리보기"></textarea>
+    <p id="report-status" role="status"></p>
+    <div class="query-controls">
+      <button id="report-copy" type="button">복사</button>
+      <button id="report-save" type="button">TXT 저장</button>
+      <button id="report-close" type="button">닫기</button>
+    </div>
+  </dialog>
   <dialog id="credential-dialog" aria-labelledby="credential-title">
     <h2 id="credential-title">계정 저장·복구</h2><p id="credential-storage"></p><p id="credential-saved"></p>
     <p id="credential-site-wait" role="status" hidden></p>
