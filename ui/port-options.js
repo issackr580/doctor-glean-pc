@@ -42,14 +42,49 @@ function setupMemo(api,perform){
   paint();
  };
 }
+function setupMedigateCounter(api,perform){
+ const input=document.getElementById('medigate-counter-page'),save=document.getElementById('save-medigate-counter-page');
+ const label=document.getElementById('medigate-month'),feedback=document.getElementById('medigate-counter-feedback');
+ let month,draft,saving,notice='';
+ function paint(){
+  save.disabled=!draft||!!saving;
+  const message=!draft?notice:draft===saving?'저장 중…':draft.failed?'저장하지 못했어요. 행사 주소와 저장 공간을 확인해 주세요.':'아직 저장하지 않았어요.';
+  if(feedback.textContent!==message)feedback.textContent=message;
+ }
+ input.oninput=()=>{
+  draft={month,url:input.value.trim()};notice='';paint();
+ };
+ save.onclick=async()=>{
+  if(!draft||saving)return;
+  const edit=saving=draft;
+  paint();
+  try{
+   const reply=await perform(()=>api.setMedigateCounterPage(edit.url,edit.month),
+    edit.month+(edit.url?' 집계 주소를 저장했어요.':' 집계 주소를 자동으로 확인해요.'));
+   if(draft!==edit)return;
+   if(reply?.ok){input.value=edit.url;draft=null;}
+   else edit.failed=true;
+  }finally{saving=null;paint();}
+ };
+ return state=>{
+  // The counter follows the current Korean month, even when viewing next month's lectures.
+  const current=state.today.slice(0,7);
+  if(month!==current){
+   if(document.activeElement===input||document.activeElement===save)document.activeElement.blur();
+   notice=draft?'달이 바뀌었어요. 새 달의 행사 주소를 확인해 주세요.':'';
+   month=current;draft=null;label.dateTime=label.textContent=month;input.disabled=false;
+  }
+  if(!draft&&input.value!==(state.medigateCounterPage??''))input.value=state.medigateCounterPage??'';
+  paint();
+ };
+}
 export function setupPortOptions(api,perform){
- const renderMemo=setupMemo(api,perform),counter=document.getElementById('medigate-counter-page');
+ const renderMemo=setupMemo(api,perform),renderCounter=setupMedigateCounter(api,perform);
  const mode=document.getElementById('survey-mode'),delay=document.getElementById('survey-delay'),reminder=document.getElementById('survey-reminder');
  for(const input of [mode,delay,reminder])input.onchange=()=>perform(()=>api.surveySettings({mode:mode.value,delay:Number(delay.value),reminder:reminder.checked}),'닥터빌 설문 설정을 저장했어요.');
- document.getElementById('save-medigate-counter-page').onclick=()=>perform(()=>api.setMedigateCounterPage(counter.value.trim()),'이번 달 집계 주소를 저장했어요.');
  return state=>{
   if(!state.options)return;
-  if(document.activeElement!==counter)counter.value=state.medigateCounterPage??'';
+  renderCounter(state);
   renderMemo(state);
   const settings=state.automation?.surveySettings;
   if(settings){mode.value=settings.mode;delay.value=String(settings.delay);reminder.checked=settings.reminder;}

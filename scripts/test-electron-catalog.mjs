@@ -182,6 +182,22 @@ try{
  await until(async()=>(await state()).options.memos[today]==='SYNTHETIC_LOCAL_MEMO_EDIT');
  check('explicit memo save leaves the other date untouched',!Object.hasOwn((await state()).options.memos,tomorrow));
  await evaluate(`document.querySelector('#date-memo').closest('details').open=false;void 0`);
+ const month=today.slice(0,7),previousMonth=kstDate(kstInstant(month+'-01','00:00')-1).slice(0,7);
+ const counterUrl='https://www.medigate.net/event/20261205092020307';
+ await evaluate(`(()=>{
+  const input=document.querySelector('#medigate-counter-page');
+  input.closest('details').open=true;input.value=${JSON.stringify(counterUrl)};
+  input.dispatchEvent(new Event('input'));document.querySelector('#save-medigate-counter-page').click();
+ })()`);
+ await until(async()=>(await state()).medigateCounterPage===counterUrl);
+ const setCounter=(url,period)=>evaluate(`window.doctorGlean.setMedigateCounterPage(${JSON.stringify(url)},${JSON.stringify(period)})`);
+ check('a stale month cannot replace or clear the saved Medigate event URL',
+  !(await setCounter('https://www.medigate.net/event/20261103092020307',previousMonth)).ok &&
+  !(await setCounter('',previousMonth)).ok && !(await setCounter('')).ok && (await state()).medigateCounterPage===counterUrl);
+ check('current month still requires an official Medigate URL and accepts an explicit clear',
+  !(await setCounter(counterUrl+'?invalid=1',month)).ok && (await state()).medigateCounterPage===counterUrl &&
+  (await setCounter('',month)).ok && (await state()).medigateCounterPage==='');
+ await evaluate(`document.querySelector('#medigate-counter-page').closest('details').open=false;void 0`);
  await until(()=>evaluate(`document.getElementById('windows-startup-status').textContent.includes('Windows 실행판')`));
  check('Windows startup setting is disabled and does not write on the Linux control',await evaluate(`(async()=>{
   const input=document.getElementById('windows-startup');

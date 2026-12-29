@@ -33,7 +33,7 @@ contextBridge.exposeInMainWorld('doctorGlean',Object.freeze({
   onLoungeReset:callback=>{ipcRenderer.on('pc:lounge-reset',()=>callback());},
   setFeature:(key,value)=>ipcRenderer.invoke('pc:set-feature',key,value),
   selectDaily:keys=>ipcRenderer.invoke('pc:daily-selection',keys),
-  setMedigateCounterPage:url=>ipcRenderer.invoke('pc:medigate-counter-page',url),
+  setMedigateCounterPage:(url,month)=>ipcRenderer.invoke('pc:medigate-counter-page',url,month),
   saveMemo:(date,text)=>ipcRenderer.invoke('pc:memo',date,text),
   setEntryHosts:rows=>ipcRenderer.invoke('pc:entry-hosts',rows),
   skipSurvey:(key,value)=>ipcRenderer.invoke('pc:survey-skip',key,value),

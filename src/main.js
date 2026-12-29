@@ -180,20 +180,24 @@ function browserEvent(site,kind){
   browserEvents.push({site,kind,at:Date.now()});if(browserEvents.length>30)browserEvents.shift();
   developerTools?.event({area:'browser',phase:kind,site});notify();
 }
-function validQueryDate(date){try{kstInstant(date,'00:00');const today=kstDate();return date>=today&&date<=kstDate(kstInstant(today,'00:00')+7*86_400_000);}catch{return false;}}
+function validQueryDate(date,today=kstDate()){try{kstInstant(date,'00:00');return date>=today&&date<=kstDate(kstInstant(today,'00:00')+7*86_400_000);}catch{return false;}}
 function notify(){if(control&&!control.isDestroyed())control.webContents.send('pc:changed');}
-const buildState=()=>({
+function buildState(){
+ const today=kstDate();
+ if(!validQueryDate(viewDate,today))viewDate=today;
+ return {
   terms:terms.snapshot(),resume:resumeSelection.snapshot(),
-  version:VERSION,processStartedAt:PROCESS_STARTED_AT,appName:EDITION.name,applicationId:EDITION.appId,edition:EDITION.id,date:validQueryDate(viewDate)?viewDate:(viewDate=kstDate()),today:kstDate(),
-  maxDate:kstDate(kstInstant(kstDate(),'00:00')+7*86_400_000),paused:state.snapshot().paused,
+  version:VERSION,processStartedAt:PROCESS_STARTED_AT,appName:EDITION.name,applicationId:EDITION.appId,edition:EDITION.id,date:viewDate,today,
+  maxDate:kstDate(kstInstant(today,'00:00')+7*86_400_000),paused:state.snapshot().paused,
   sites:SITES.map(({id,name,loginUrl})=>({id,name,serverWait:siteWait?.status(id),open:[...manualOwners.values()].includes(id),loginEntry:!!loginUrl,session:effectiveSession(id),catalog:true,selected:catalog.selected().includes(id)})),
-  collection:collector.snapshot(),results:catalog.view(validQueryDate(viewDate)?viewDate:kstDate()).results,
+  collection:collector.snapshot(),results:catalog.view(viewDate).results,
   doctorvilleApplications:doctorvilleApplicationOffers().map(({id,date,time,title})=>({id,date,time,title})),
   doctorvilleApplicationsCheckedAt:doctorvilleOffersOwner===doctorvilleCatalogOwner()?doctorvilleApplicationsCheckedAt:0,
   pendingQueries:catalogQueue?.snapshot()??[],docpleValidationLimit:docpleValidationTraffic?.firstSite429??null,
   siteWaitUntrusted:!!siteWait&&!siteWait.clockTrusted(Date.now()),dataAccess:dataAccess.snapshot(),usage:resourceUse(),options:pcOptions?.snapshot(),credentials:credentials?.snapshot(),update:updater?.snapshot(),
-  medigateCounterPage:medigateCountPages?.get(kstDate().slice(0,7)),automationAvailable:true,automation:automation?.snapshot(),registration:registrationState(),dailyTasks:DAILY_TASKS.map(({key,label,site})=>({key,label,site})),
-});
+  medigateCounterPage:medigateCountPages?.get(today.slice(0,7)),automationAvailable:true,automation:automation?.snapshot(),registration:registrationState(),dailyTasks:DAILY_TASKS.map(({key,label,site})=>({key,label,site})),
+ };
+}
 
 function diagnosticSnapshot(){
  const snapshot=state.snapshot(),now=Date.now(),date=kstDate(now),dayStart=kstInstant(date,'00:00');
@@ -680,8 +684,10 @@ function ipc(){
   registerIPC('pc:cancel-collection',()=>{catalogQueue.clear();collector.cancel();return {ok:true};});
   registerIPC('pc:daily-selection',keys=>{attendanceSelectionEpoch++;catalogQueue.invalidateAutomatic();automation.daily.cancel();pcOptions.selectDaily(keys);syncResume();notify();return {ok:true};});
   registerIPC('pc:memo',(date,text)=>{if(!validQueryDate(date))return {ok:false};pcOptions.memo(date,text);notify();return {ok:true};});
-  registerIPC('pc:medigate-counter-page',url=>{
-    medigateCountPages.set(kstDate().slice(0,7),url);automation.manualOpened('medigate');notify();return {ok:true};
+  registerIPC('pc:medigate-counter-page',(url,month)=>{
+    const current=kstDate().slice(0,7);
+    if(month!==current)return {ok:false,reason:'invalid_date'};
+    medigateCountPages.set(current,url);automation.manualOpened('medigate');notify();return {ok:true};
   });
   registerIPC('pc:entry-hosts',rows=>{if(automation.busy||remoteWindows.size||credentials.busy||collector.snapshot().running)return {ok:false,reason:'busy'};pcOptions.hosts(rows);notify();return {ok:true};});
   registerIPC('pc:survey-skip',(key,value)=>({ok:automation.survey.skip(key,value)}));

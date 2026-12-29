@@ -136,8 +136,9 @@
         <p id="survey-status" role="status"></p><div id="survey-results"></div>
       </details>
       <details class="control"><summary>메디게이트 월간 수강 집계</summary>
-        <label>이번 달 행사 주소 <input id="medigate-counter-page" type="url" placeholder="https://www.medigate.net/event/…"></label>
-        <button id="save-medigate-counter-page" type="button">저장</button>
+        <label><time id="medigate-month"></time> 행사 주소 <input id="medigate-counter-page" type="url" placeholder="https://www.medigate.net/event/…" aria-describedby="medigate-counter-feedback" disabled></label>
+        <button id="save-medigate-counter-page" type="button" disabled>저장</button>
+        <p id="medigate-counter-feedback" role="status"></p>
         <p class="muted">공식 페이지를 자동으로 찾지 못하면 이번 달 행사 주소를 입력해 주세요. 빈 값으로 저장하면 자동 확인으로 돌아갑니다.</p>
       </details>
       <div class="control"><label>앱 데이터 사용 <select id="data-mode"><option value="always">항상 허용</option><option value="wifi">Wi-Fi에서만 허용</option><option value="off">모두 끄기</option></select></label><p id="data-mode-status" role="status"></p></div>
