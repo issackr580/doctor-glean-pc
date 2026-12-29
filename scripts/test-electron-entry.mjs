@@ -235,7 +235,7 @@ async function run(){
   if(request.method==='POST'){hmpPosts++;hmpReserved=Object.values(JSON.parse(readFileSync(join(hmpDirectory,'state.json'))).jobs).some(row=>['attempting','unknown'].includes(row.state)&&row.slot===32);return new Response('{}',{headers:{'content-type':'application/json'}});}
   return new Response(shell(plainGrouped),{headers:{'content-type':'text/html; charset=utf-8'}});
  });
- let hmpNow=kstInstant(date,clock)+1000;const hmpRunner=new EntryRunner({ledger:hmpLedger,store:hmpStore,now:()=>hmpNow,sleep:async ms=>{hmpNow+=ms;await new Promise(r=>setTimeout(r,0));},createPage:async(_site,signal)=>syntheticEntryClock(new AutomationPage('hmp',signal,hmpPrefs),()=>hmpNow)}),hmpEntry={...entry,...job('hmp')};hmpStore.putEntry(hmpEntry);
+ let hmpNow=kstInstant(date,clock)+1000;const hmpRunner=new EntryRunner({ledger:hmpLedger,store:hmpStore,now:()=>hmpNow,sleep:async ms=>{hmpNow+=ms;await waitForDispatchWindow(ms);},createPage:async(_site,signal)=>syntheticEntryClock(new AutomationPage('hmp',signal,hmpPrefs),()=>hmpNow)}),hmpEntry={...entry,...job('hmp')};hmpStore.putEntry(hmpEntry);
  await hmpRunner.run(hmpEntry);const hmpResult=hmpStore.entries()[0];
  check('native Hanmi supplemental click preserves schema2 checkpoint lease and the +25 schedule',hmpPosts===1&&hmpReserved&&hmpResult.receipt.status==='clicked'&&hmpResult.slot===1&&hmpResult.status==='reserved');
  const blueDir=join(root,'blue-host'),bluePartition='entry-blue-'+randomUUID(),blueLedger=new LocalState(join(blueDir,'state.json')),blueStore=new WorkflowStore(join(blueDir,'workflows.json'));let bluePosts=0,blueLease=false;
