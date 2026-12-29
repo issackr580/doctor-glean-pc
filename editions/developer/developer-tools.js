@@ -5,8 +5,13 @@ import {randomUUID} from 'node:crypto';
 
 export function createDeveloperTools({directory,register,save,copy,notify,policy,edition,version,snapshot,build={}}){
  const journal=new DeveloperJournal(join(directory,'developer-diagnostics-v1.json'));let previous='',epoch=0,frozen;
- const revoke=()=>{epoch++;frozen=undefined;};
- const valid=token=>typeof token==='string'&&!!frozen&&journal.status().enabled&&frozen.token===token&&frozen.epoch===epoch&&Date.now()<frozen.until;
+ let validation;
+ const revoke=()=>{epoch++;frozen=undefined;validation=undefined;};
+ const reportGuard=()=>{
+  const current=epoch,retained=journal.reportGuard();
+  return ()=>current===epoch&&retained();
+ };
+ const valid=token=>typeof token==='string'&&!!frozen&&frozen.token===token&&Date.now()<frozen.until&&frozen.retained();
  const entryEvent=(job,kind,phase,detail)=>{try{journal.entry(job,kind,phase,detail);}catch{}};
  const event=input=>{
   try{
@@ -29,17 +34,37 @@ export function createDeveloperTools({directory,register,save,copy,notify,policy
    event({area:'collection',phase:state.running?'phase':'finish',site:state.site??'',completed:state.completed??0,total:state.total??0,reason:state.reason});
   },
   status:()=>journal.status(),
+  reportGuard,
+  observeValidation(trace,signal){
+   if(!journal.status().enabled)return;
+   const scope={trace,details:{}};validation=scope;
+   return event=>{
+    if(scope!==validation||signal.aborted||trace.closedAt||!journal.status().enabled)return;
+    if(event.kind==='response_429')scope.details.firstConfirmedInitiator??=event;
+    else{
+     const candidates=scope.details.initiatorCandidates??=[];
+     candidates.push(event);
+     if(candidates.length>6)candidates.shift();
+    }
+   };
+  },
+  validationReport(trace){
+   return trace&&trace===validation?.trace&&journal.status().enabled?{...trace,...validation.details}:trace;
+  },
   reportDetails(){try{return journal.status().enabled?{entryJournal:journal.export().entryJournal}:{};}catch{return {}; }},
   register(){
    register('pc-dev:status',()=>journal.status());
    register('pc-dev:enabled',value=>{if(typeof value!=='boolean')return {ok:false};revoke();const ok=journal.setEnabled(value);if(ok)event({area:'control',phase:value?'enable':'disable',site:''});notify();return {ok};});
    register('pc-dev:clear',()=>{revoke();const ok=journal.clear();notify();return {ok};});
-   register('pc-dev:export',()=>save('doctor-glean-pc-developer-diagnostics.json',{appVersion:version,applicationId:edition.appId,edition:edition.id,...journal.export(),currentState:snapshot()}));
+   register('pc-dev:export',()=>{
+    const retained=reportGuard();
+    return save('doctor-glean-pc-developer-diagnostics.json',{appVersion:version,applicationId:edition.appId,edition:edition.id,...journal.export(),currentState:snapshot()},retained);
+   });
    register('pc-dev:entry-list',()=>({ok:true,enabled:journal.status().enabled,records:journal.export().entryJournal.records.map(row=>({executionId:row.executionId,site:row.site,date:row.date,time:row.time,slot:row.slot,kind:row.kind,updatedAt:row.updatedAt,...entryEvidence(row)}))}));
    register('pc-dev:entry-preview',executionId=>{
     frozen=undefined;if(typeof executionId!=='string'||!journal.status().enabled)return {ok:false};
-    const text=focusReport(journal.export().entryJournal,executionId);if(!text)return {ok:false};
-    frozen={token:randomUUID(),text,epoch,until:Date.now()+300000};return {ok:true,token:frozen.token,text,summary:JSON.parse(text).summary};
+    const retained=reportGuard(),text=focusReport(journal.export().entryJournal,executionId);if(!text)return {ok:false};
+    frozen={token:randomUUID(),text,retained,until:Date.now()+300000};return {ok:true,token:frozen.token,text,summary:JSON.parse(text).summary};
    });
    register('pc-dev:entry-save',token=>{if(!valid(token))return {ok:false};const text=frozen.text;return save('doctor-glean-pc-entry-report.txt',text,()=>valid(token));});
    register('pc-dev:entry-copy',async token=>{if(!valid(token))return {ok:false};await copy(frozen.text);return {ok:true};});

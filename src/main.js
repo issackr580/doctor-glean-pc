@@ -219,7 +219,7 @@ function diagnosticSnapshot(){
   }),
   docpleMonitoringWait:siteWait?.monitoringStatus()??null,
   docpleManualAuthResponses:[...docpleManualAuthResponses.values()],
-  docpleValidationPageViewsOmitted,docpleValidationTraffic,
+  docpleValidationPageViewsOmitted,docpleValidationTraffic:developerTools?.validationReport?.(docpleValidationTraffic)??docpleValidationTraffic,
   recentActivity:recentDiagnostics(now,{catalog,workflows:automation.store,survey:automation.survey}),
   siteSessions:SITES.map(({id})=>({site:id,open:[...manualOwners.values()].includes(id),...effectiveSession(id,todayResults,daily)})),credentials:credentials?.snapshot(),registration:registration?.store.snapshot(),browserEvents:[...browserEvents],developerDiagnostics:developerTools?.status(),
   attempts:Object.values(snapshot.jobs).map(({site,kind,date,slot,state,updatedAt})=>({site,kind,date,slot,state,updatedAt}))};
@@ -869,7 +869,10 @@ function ipc(){
     openSite(id,true);return {ok:true};
   });
   registerIPC('pc:finish-login',id=>finishSiteLogin(id));
-  registerIPC('pc:report-preview',()=>reportPreview.freeze(JSON.stringify({...diagnosticSnapshot(),...developerTools?.reportDetails?.()},null,2)+'\n'));
+  registerIPC('pc:report-preview',()=>{
+    const retained=developerTools?.reportGuard?.();
+    return reportPreview.freeze(JSON.stringify({...diagnosticSnapshot(),...developerTools?.reportDetails?.()},null,2)+'\n',retained);
+  });
   registerIPC('pc:report-dismiss',token=>({ok:reportPreview.dismiss(token)}));
   registerIPC('pc:report-copy',async token=>{
     const text=reportPreview.text(token);
@@ -940,16 +943,7 @@ else{
          validationProfile.setPermissionCheckHandler(()=>false);
          validationProfile.on('will-download',event=>event.preventDefault());
         }
-        const onDocple429Initiator=validationTrace&&EDITION.developer&&developerTools?.status()?.enabled?event=>{
-         if(signal.aborted||validationTrace.closedAt||!developerTools.status().enabled)return;
-         if(event.kind==='response_429'){
-          validationTrace.firstConfirmedInitiator??=event;
-         }else{
-          const candidates=validationTrace.initiatorCandidates??=[];
-          candidates.push(event);
-          if(candidates.length>6)candidates.shift();
-         }
-        }:undefined;
+        const onDocple429Initiator=validationTrace?developerTools?.observeValidation?.(validationTrace,signal):undefined;
         const page=new AutomationPage(id,signal,{...prefs,disableDialogs:true},{traffic,onDocple429Initiator});
         if(validationTrace)page.setValidationPhase=phase=>{validationTrace.phase=phase;};
         if(validationProfile){

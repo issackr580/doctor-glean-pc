@@ -74,12 +74,65 @@ test('an untrusted stored UUID cannot merge another reservation into selected ou
  const base={area:'entry',reference:job.key,site:job.site,date:job.date,time:job.time,slot:0,entryKind:'entry',executionId:'00000000-0000-4000-8000-000000000001',phase:'inspect',at:now,status:'ready'};
  const output=entryRecords([base,{...base,reference:'b'.repeat(64),status:'clicked',at:now+1},{...base,site:'doctorville',status:'clicked',at:now+2}]);assert.equal(output.recordCount,1);assert.equal(output.records[0].events.length,1);assert.equal(output.records[0].events[0].status,'ready');
 });
+for(const change of ['off','clear and restart','expire','prune','unchanged'])test('pending developer reports respect recording scope on '+change,async t=>{
+ const {dir}=fixture(t),handlers=new Map(),written=[],copied=[],choice=Promise.withResolvers();
+ let time=now;
+ t.mock.method(Date,'now',()=>time);
+ const tools=createDeveloperTools({directory:dir,register:(name,fn)=>handlers.set(name,fn),
+  async save(_name,payload,valid){await choice.promise;if(valid&&!valid())return {ok:false};written.push(payload);return {ok:true};},
+  copy:text=>copied.push(text),notify(){},edition:{id:'developer'},snapshot:()=>({})});
+ tools.register();
+ const call=(name,...args)=>handlers.get('pc-dev:'+name)(...args);
+ call('enabled',true);
+ if(change==='expire')time+=7*86400000-1000;
+ tools.traceEntry(job,'entry').finish({status:'clicked'});
+ if(change==='prune')time=Date.parse('2026-11-03T23:59:59+09:00');
+ const id=call('entry-list').records[0].executionId,entry=call('entry-preview',id);
+ assert.equal(entry.ok,true);
+ const pending=call('export'),focused=call('entry-save',entry.token);
+ if(change==='off')call('enabled',false);
+ if(change==='clear and restart'){call('clear');call('enabled',true);}
+ time+=2000;
+ choice.resolve();
+ const allowed=change==='unchanged';
+ assert.equal((await pending).ok,allowed);
+ assert.equal((await focused).ok,allowed);
+ assert.equal((await call('entry-copy',entry.token)).ok,allowed);
+ assert.equal(copied.length,Number(allowed));
+ assert.equal(written.length,allowed?2:0);
+ assert.equal((await call('export')).ok,true);
+ assert.equal(JSON.stringify(written.at(-1)).includes(id),allowed);
+});
 test('ordinary developer error reports include the same bounded entry journal only while opted in',t=>{
  const {dir}=fixture(t),handlers=new Map();const tools=createDeveloperTools({directory:dir,register:(n,fn)=>handlers.set(n,fn),notify(){},edition:{id:'developer'},version:'0.1.0-preview.25'});tools.register();
  assert.deepEqual(tools.reportDetails(),{});handlers.get('pc-dev:enabled')(true);
  tools.traceEntry(job,'preflight').event('inspect',{status:'target_missing',dateMissingCards:2,targetSource:'catalog',url:'https://PRIVATE',rawDate:'PRIVATE_DATE'});
  const data=tools.reportDetails();assert.equal(data.entryJournal.records[0].events.at(-1).dateMissingCards,2);assert.equal(data.entryJournal.records[0].events.at(-1).targetSource,'catalog');assert.doesNotMatch(JSON.stringify(data),/PRIVATE|https:|rawDate|owner|reference/);
  handlers.get('pc-dev:enabled')(false);assert.deepEqual(tools.reportDetails(),{});
+});
+test('clearing developer diagnostics retires validation details and late callbacks but keeps ordinary wait evidence',t=>{
+ const {dir}=fixture(t),handlers=new Map();
+ const tools=createDeveloperTools({directory:dir,register:(name,fn)=>handlers.set(name,fn),notify(){}});
+ tools.register();
+ const trace={closedAt:0,firstSite429:{status:429}},controller=new AbortController();
+ const subscribe=()=>tools.observeValidation(trace,controller.signal);
+ assert.equal(subscribe(),undefined);
+ handlers.get('pc-dev:enabled')(true);
+ const late=subscribe();
+ for(let line=1;line<=7;line++)late({kind:'request',line});
+ late({kind:'response_429',line:8});
+ const active=tools.validationReport(trace);
+ assert.deepEqual(active.initiatorCandidates.map(e=>e.line),[2,3,4,5,6,7]);
+ assert.equal(active.firstConfirmedInitiator.line,8);
+ assert.equal(trace.firstConfirmedInitiator,undefined);
+ handlers.get('pc-dev:clear')();
+ handlers.get('pc-dev:enabled')(true);
+ late({kind:'response_429',line:9});
+ assert.deepEqual(tools.validationReport(trace),{closedAt:0,firstSite429:{status:429}});
+ const current=subscribe();
+ current({kind:'request',line:10});controller.abort();current({kind:'request',line:11});
+ late({kind:'request',line:12});
+ assert.deepEqual(tools.validationReport(trace).initiatorCandidates.map(e=>e.line),[10]);
 });
 test('schedule verification keeps its original execution identity and exports only bounded clock evidence',t=>{
  const {journal}=fixture(t);journal.setEnabled(true,now);

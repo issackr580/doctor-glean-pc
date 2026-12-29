@@ -47,6 +47,7 @@ function persist(file,data){
 }
 export class DeveloperJournal{
  #file;#data={schemaVersion:1,startedAt:0,until:0,events:[]};#commit;#unavailable=false;#writeFailures=0;
+ #prunedRevision=0;
  constructor(file,{commit=persist}={}){
   this.#file=file;this.#commit=commit;
   try{
@@ -68,8 +69,15 @@ export class DeveloperJournal{
  #save(next){try{this.#commit(this.#file,next);this.#data=next;return true;}catch{this.#unavailable=true;this.#writeFailures++;return false;}}
  status(now=Date.now()){
   const next=this.#pruned(now);
+  if(next.events.length<this.#data.events.length)this.#prunedRevision++;
   if(!this.#unavailable&&JSON.stringify(next.events)!==JSON.stringify(this.#data.events))this.#save(next);
   return {enabled:!this.#unavailable&&now>=this.#data.startedAt&&now<this.#data.until,startedAt:this.#data.startedAt,until:this.#data.until,eventCount:next.events.length,dailyLimitReached:next.events.filter(row=>kstDay(row.at)===kstDay(now)).length>=MAX_EVENTS,writeFailures:this.#writeFailures,unavailable:this.#unavailable};
+ }
+ reportGuard(){
+  const {enabled}=this.status(),revision=this.#prunedRevision;
+  // New events may arrive while the picker is open. Removing old events
+  // at Korea midnight must also retire reports that still contain them.
+  return ()=>!enabled||(this.status().enabled&&this.#prunedRevision===revision);
  }
  setEnabled(value,now=Date.now()){
   if(typeof value!=='boolean'||!number(now))return false;
