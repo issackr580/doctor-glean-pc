@@ -494,8 +494,46 @@ async function failedDataRestriction(call,evaluate,remotePreferences){
  equal(await manual.webContents.executeJavaScript("fetch('/restored').then(r=>r.ok,()=>false)"),true);
  equal((await call('state()')).paused,true);
  equal(reads,original+1);
+ await lateLoginFinish(call,profile,manual,()=>reads);
  manual.destroy();
  await until(()=>evaluate(`document.querySelector('#sites [data-site="hmp"]')?.closest('.site').querySelector('.site-actions button').textContent==='사이트 열기'`));
+}
+
+async function lateLoginFinish(call,profile,manual,reads){
+ const {CredentialManager}=await load('credential-manager');
+ const recover=CredentialManager.prototype.recover,flush=profile.cookies.flushStore;
+ const date=(await call('state()')).date;
+ const changes={
+  stop:()=>call('setPaused(true)'),
+  date:async()=>{
+   const other=(await call('state()')).maxDate;
+   await call('setDate('+JSON.stringify(other)+')');
+   await call('setDate('+JSON.stringify(date)+')');
+  },
+  account:()=>call("removeCredential('hmp')"),
+  document:()=>manual.loadURL(manual.webContents.getURL()),
+ };
+ CredentialManager.prototype.recover=async()=>({status:'authenticated'});
+ try{
+  for(const action of ['finishLogin','recoverCredential']){
+   for(const [name,change] of Object.entries(changes)){
+    if(action==='recoverCredential'&&name==='document')continue;
+    const release=Promise.withResolvers(),started=Promise.withResolvers();
+    profile.cookies.flushStore=()=>{started.resolve();return release.promise;};
+    const result=call(action+"('hmp')");
+    await started.promise;
+    try{await change();}finally{release.resolve();}
+    const requests=reads(),reply=await result;
+    equal(reply.ok,false,'late '+action+' after '+name);
+    if(action==='recoverCredential')equal(reply.status,'cancelled');
+    const snapshot=await call('state()');
+    equal(manual.isDestroyed(),false);
+    equal(snapshot.pendingQueries,[]);
+    equal(snapshot.collection.running,false);
+    equal(reads(),requests);
+   }
+  }
+ }finally{profile.cookies.flushStore=flush;CredentialManager.prototype.recover=recover;}
 }
 
 async function failedSurveyOptout(call,evaluate){

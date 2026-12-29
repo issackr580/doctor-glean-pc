@@ -331,19 +331,37 @@ function navigateSite(window,id,url,allowLoginFallback=true){
   window.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(page)).catch(()=>{});
  });
 }
+// Session persistence may finish after a stop, a pause for sleep or a round
+// trip through another date. Those earlier actions must not enqueue new reads.
+function loginReadContext(site){
+ const network=dataAccess.controller.signal,generation=catalogQueue.generation,day=kstDate(),date=viewDate;
+ const account=site&&credentials.vault.epoch(site);
+ const current=()=>!quitting&&!network.aborted&&dataAccess.allowed()&&generation===catalogQueue.generation&&
+  day===kstDate()&&date===viewDate&&validQueryDate(date)&&(!site||credentials.vault.epoch(site)===account);
+ return {date,network,current};
+}
 async function finishSiteLogin(id){
  if(!siteById(id))return {ok:false,reason:'invalid_site'};
  if(!dataAccess.allowed())return {ok:false,reason:'data_blocked'};
- const network=dataAccess.controller.signal;
+ const context=loginReadContext(id);
  const windows=[...manualOwners].filter(([,owner])=>owner===id).map(([window])=>window);
+ const documents=windows.map(window=>({url:window.webContents.getURL(),version:navigationVersions.get(window)}));
+ const invalidated=()=>{
+  if(context.network.aborted)return 'data_blocked';
+  if(!context.current())return 'login_context_changed';
+  if([...manualOwners.values()].filter(owner=>owner===id).length!==windows.length||windows.some((window,i)=>
+   window.isDestroyed()||manualOwners.get(window)!==id||window.webContents.getURL()!==documents[i].url||
+   navigationVersions.get(window)!==documents[i].version))return 'login_unconfirmed';
+  return '';
+ };
  for(const window of windows)loginVisits.delete(window);
  const inspections=await Promise.all(windows.map(async window=>{await observeDocple(window,id);return inspectSession(window,id);}));
- if(network.aborted)return {ok:false,reason:'data_blocked'};
+ const changed=invalidated();if(changed)return {ok:false,reason:changed};
  const checkDocple=()=>{
   if(!siteWait.allowed(id))return 'site_wait';
-  if(!windows.length||[...manualOwners.values()].filter(owner=>owner===id).length!==windows.length||windows.some((window,i)=>{
+  if(!windows.length||windows.some((window,i)=>{
    const result=inspections[i];
-   return !result||result.login==='loading'||window.isDestroyed()||manualOwners.get(window)!==id||window.webContents.isLoadingMainFrame()||window.webContents.getURL()!==result.url||navigationVersions.get(window)!==result.version;
+   return !result||result.login==='loading'||window.webContents.isLoadingMainFrame()||window.webContents.getURL()!==result.url||navigationVersions.get(window)!==result.version;
   }))return 'login_unconfirmed';
   if(!inspections.some(result=>result.login==='authenticated'&&result.route!=='login')&&inspections.some(result=>result.login==='login_required'||result.route==='login'))return 'login_required';
   return '';
@@ -351,15 +369,12 @@ async function finishSiteLogin(id){
  if(id==='docple'){const reason=checkDocple();if(reason)return {ok:false,reason};}
  // The action acknowledges the user's login step; it is not authentication proof.
  const saved=await flushProfile(id);
- if(network.aborted)return {ok:false,reason:'data_blocked'};
+ const obsolete=invalidated();if(obsolete)return {ok:false,reason:obsolete};
  if(!saved)return {ok:false,reason:'session_storage_error'};
  if(id==='docple'){const reason=checkDocple();if(reason)return {ok:false,reason};}
  for(const window of windows)if(!window.isDestroyed()){closingWindows.add(window);window.destroy();}
  showControl();
- if(catalog.selected().includes(id)){
-  if(!validQueryDate(viewDate))viewDate=kstDate();
-  catalogQueue.request(viewDate,[id]);
- }
+ if(catalog.selected().includes(id))catalogQueue.request(context.date,[id]);
  automation?.requestDaily({readOnly:true,keys:DAILY_TASKS.filter(task=>task.site===id&&pcOptions.snapshot().dailyKeys.includes(task.key)&&automation.store.day().daily[task.key]?.status==='login').map(task=>task.key)});
  return {ok:true,queryStarted:catalog.selected().includes(id)};
 }
@@ -776,36 +791,44 @@ function ipc(){
   registerIPC('pc:daily',readOnly=>{if(typeof readOnly!=='boolean')return {ok:false,reason:'invalid_setting'};return automation.requestDaily({readOnly});});
   registerIPC('pc:quick-run',()=>automation.quick());
   const credentialReply=(result,kind)=>({ok:['saved','authenticated'].includes(result.status),status:safeCredentialStatus(result.status),kind,submitted:result.submitted===true,attempted:result.attempted===true,...credentialDetail(result.detail),...(Number.isSafeInteger(result.retryAt)?{retryAt:result.retryAt}:{})});
-  const refreshCredentialProfile=async(site,result,network,automatic=false)=>{
-   if(network.aborted||result.status!=='authenticated')return;
+  const refreshCredentialProfile=async(site,result,context,automatic=false)=>{
+   if(result.status!=='authenticated')return result;
+   const current=()=>context.current()&&(!automatic||resumeSelection.allows(site+':login'));
+   if(!current())return {...result,status:'cancelled'};
+   const saved=await flushProfile(site);
+   if(!current())return {...result,status:'cancelled'};
+   if(!saved)return {...result,status:'storage_error'};
    sessionChange(site,{login:'authenticated',authSource:'verified_profile',checkedAt:Date.now(),lastError:''});
-   await flushProfile(site);
-   if(network.aborted)return;
-   if(catalog.selected().includes(site)&&(!automatic||resumeSelection.allows(site+':catalog'))){if(!validQueryDate(viewDate))viewDate=kstDate();catalogQueue.request(viewDate,[site],{automatic});}
+   if(catalog.selected().includes(site)&&(!automatic||resumeSelection.allows(site+':catalog')))catalogQueue.request(context.date,[site],{automatic});
    const daily=automation.store.day().daily;
    const keys=DAILY_TASKS.filter(task=>task.site===site&&(!automatic||resumeSelection.allows(task.key))&&pcOptions.snapshot().dailyKeys.includes(task.key)&&
     (daily[task.key]?.status==='login'||task.key==='docple:attendance'&&daily[task.key]?.status!=='complete')).map(task=>task.key);
    if(keys.length)automation.requestDaily({readOnly:true,automatic,keys});
+   return result;
   };
   // A rejected or busy account request must not interrupt a running site task.
   const prepareCredential=id=>{if(collector.snapshot().running&&collector.snapshot().site===id)collector.cancel();automation.manualOpened(id);registration?.cancel(id);};
   registerIPC('pc:credential-save',async(site,id,password,automatic,requestId)=>{
-   const network=dataAccess.controller.signal;
+   // A successful save changes the vault epoch. Bind recovery to the new account.
+   const context=loginReadContext();
    try{
     const saved=await credentials.save(site,id,password,automatic,{requestId,onStart:prepareCredential});id='';password='';if(saved.status!=='saved')return credentialReply(saved,'save');
     syncResume();
     let profileStatus='not_checked';
-    if(!network.aborted&&automatic&&!state.snapshot().paused&&resumeSelection.allows(site+':login')){
+    if(context.current()&&automatic&&!state.snapshot().paused&&resumeSelection.allows(site+':login')){
      if(site==='docple')profileStatus='deferred';
-     else{const recovered=await credentials.recover(site,{automatic:true});profileStatus=recovered.status;await refreshCredentialProfile(site,recovered,network,true);}
+     else{
+      const recovery=loginReadContext(site),recovered=await credentials.recover(site,{automatic:true});
+      profileStatus=(await refreshCredentialProfile(site,recovered,recovery,true)).status;
+     }
     }
     return {...credentialReply(saved,'save'),profileStatus};
    }finally{id='';password='';}
   });
   registerIPC('pc:credential-recover',async(site,requestId)=>{
-   const network=dataAccess.controller.signal;
+   const context=loginReadContext(site);
    const result=await credentials.recover(site,{requestId,onStart:prepareCredential});
-   await refreshCredentialProfile(site,result,network);return credentialReply(result,'recover');
+   return credentialReply(await refreshCredentialProfile(site,result,context),'recover');
   });
   registerIPC('pc:credential-automatic',(site,value)=>credentials.setAutomatic(site,value));
   registerIPC('pc:credential-remove',site=>credentials.remove(site));

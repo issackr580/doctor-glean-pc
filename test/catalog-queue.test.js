@@ -81,6 +81,42 @@ test('a queued explicit Doctorville sweep survives a normal refresh and collapse
  assert.deepEqual(calls,[false,true]);
 });
 
+test('queued login follow-ups drop a replaced account without promoting other manual reads to quick login',async()=>{
+ let busy=true,cookies=0,hmpAccount=1;
+ const calls=[],accountContext=site=>site==='hmp'?hmpAccount:1;
+ const queue=new CatalogQueue({busy:()=>busy,validDate:()=>true,accountContext,
+  context:site=>accountContext(site)+':'+cookies,
+  start:async(_day,sites,{userInitiatedSites,quickRecoverySites})=>calls.push({sites,userInitiatedSites,quickRecoverySites})});
+ queue.request('2026-12-25',['hmp','ckd']);
+ hmpAccount++;cookies++;
+ busy=false;queue.pump();await new Promise(resolve=>setImmediate(resolve));queue.close();
+ assert.deepEqual(calls,[{sites:['ckd'],userInitiatedSites:[],quickRecoverySites:[]}]);
+});
+
+test('a previous account cannot turn a replacement account’s automatic request into a manual one',async()=>{
+ let busy=true,account=1;
+ const calls=[],date='2026-12-25';
+ const queue=new CatalogQueue({busy:()=>busy,validDate:()=>true,accountContext:()=>account,context:()=>account+':0',
+  start:async(_day,sites)=>calls.push(...sites)});
+ queue.request(date,['ckd']);
+ account++;
+ queue.request(date,['ckd'],{automatic:true,userInitiated:true});
+ queue.invalidateAutomatic();
+ busy=false;queue.pump();await new Promise(resolve=>setImmediate(resolve));queue.close();
+ assert.deepEqual(calls,[]);
+});
+
+test('a cookie-only context change preserves a manual read without a separate account generation',async()=>{
+ let busy=true,cookies=0;
+ const calls=[],queue=new CatalogQueue({busy:()=>busy,validDate:()=>true,context:()=>cookies,
+  start:async(_day,sites)=>calls.push(...sites)});
+ queue.request('2026-12-25',['ckd']);
+ queue.request('2026-12-25',['hmp'],{automatic:true});
+ cookies++;
+ busy=false;queue.pump();await new Promise(resolve=>setImmediate(resolve));queue.close();
+ assert.deepEqual(calls,['ckd']);
+});
+
 test('the pending user batch keeps the same accounts through cookie refreshes and drops a replaced account',async()=>{
  const sites=['doctorville','keymedi','hmp','intermd','medigate'];
  for(const accountReplaced of [false,true]){
