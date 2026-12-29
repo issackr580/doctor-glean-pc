@@ -578,6 +578,11 @@ async function failedDataRestriction(call,evaluate,remotePreferences){
  finally{BrowserWindow.prototype.setMenu=setMenu;}
  const manual=await until(()=>BrowserWindow.getAllWindows().find(w=>w.webContents.session===profile));
  await until(()=>manual.webContents.executeJavaScript('!!document.getElementById("draft")'));
+ equal(await evaluate(`(()=>{
+  const select=document.getElementById('data-mode');
+  const notice=document.getElementById(select.getAttribute('aria-describedby')).textContent;
+  return select.value==='always'&&['Wi-Fi','모두 끄기','통신을 차단','사이트 창','다시 시작','먼저 저장'].every(word=>notice.includes(word));
+ })()`),true,'both restrictions explain the restart and unsaved work before a selection');
  const original=reads;
  const flush=profile.cookies.flushStore,started=Promise.withResolvers(),release=Promise.withResolvers();
  profile.cookies.flushStore=()=>{started.resolve();return release.promise;};

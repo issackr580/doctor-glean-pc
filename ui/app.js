@@ -220,7 +220,8 @@ async function refresh(){
   dataMode.onchange=()=>saveMode(dataMode.value);
   retryData.hidden=state.dataAccess.reason!=='storage_error';
   retryData.onclick=()=>saveMode('off');
-  document.getElementById('data-mode-status').textContent=({
+  document.getElementById('data-mode-status').textContent=state.dataAccess.allowed?
+   '「Wi-Fi에서만 허용」과 「모두 끄기」는 현재 모두 통신을 차단해요. 선택하면 사이트 창이 닫히고 앱이 다시 시작돼요. 메모와 작성 중인 내용을 먼저 저장해 주세요.':({
    wifi_route_unverified:'PC 브라우저와 업데이트의 Wi-Fi 경로를 고정할 수 없어 접속을 보류해요.',
    storage_error:'지금은 통신을 차단했지만 다시 시작하면 이전 설정으로 연결될 수 있어요. 저장 공간과 폴더 권한을 확인한 뒤 앱을 닫기 전에 「모두 끄기 다시 저장」을 눌러 주세요.',
    data_off:'예약·사이트 열기·업데이트 통신이 꺼져 있어요.',
