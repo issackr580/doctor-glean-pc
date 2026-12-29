@@ -431,6 +431,8 @@ test('a cross-site vault failure leaves a manual session check running',async t=
  assert.equal(result.attempted,false);
 });
 test('Docple can get a new 429 before submitting login, and the wait survives restart',async t=>{
+ // The initial submit and the simulated wait belong to one Korea calendar day.
+ t.mock.method(Date,'now',()=>Date.parse('2026-12-29T12:00:00+09:00'));
  const clock=setup(t),site='docple',waitFile=join(clock.root,'wait.json');
  let gate=new SiteWait(waitFile,clock),opened=0,filled=0;
  const manager=new CredentialManager({directory:clock.root,applicationId:'developer',protect:protector(),now:clock.now,

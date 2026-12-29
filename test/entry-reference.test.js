@@ -9,15 +9,16 @@ import {EntryRunner} from '../src/entry-runner.js';
 import {AutomationController} from '../src/automation-controller.js';
 import {LocalState} from '../src/local-state.js';
 import {WorkflowStore,cleanReceipt} from '../src/workflow-store.js';
-import {kstDate} from '../src/schedule.js';
-const date=kstDate(),url='https://www.doctorville.co.kr/seminar/seminarDetail?seminarId=17';
+import {kstInstant} from '../src/schedule.js';
+const date='2026-12-29',url='https://www.doctorville.co.kr/seminar/seminarDetail?seminarId=17';
 const job={key:'a'.repeat(64),site:'doctorville',date,time:'18:30',title:'합성 일정 확인',slot:0};
 const event={site:job.site,date,time:job.time,title:job.title,url};
 const catalog=(events=[event])=>({doctorville:{site:'doctorville',date,status:'review',events}});
 const missing={status:'target_missing',reason:'schedule_unmatched',titleMatches:2,dateMissingCards:2,dateMatches:0,timeMatches:0,targetMatched:false};
 function setup(t){
  const root=mkdtempSync(join(tmpdir(),'pc-reference-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
- let now=Date.now();const ledger=new LocalState(join(root,'state.json')),store=new WorkflowStore(join(root,'workflows.json'));
+ let now=kstInstant(date,job.time);
+ const ledger=new LocalState(join(root,'state.json')),store=new WorkflowStore(join(root,'workflows.json'),{now:()=>now});
  const row={...job,start:now,due:now-1000,deadline:now+600000,nextAt:now-1000,status:'reserved',retries:0,attempts:[],entryAttempted:false};store.putEntry(row);
  const loads=[],calls=[],events=[];
  const page={url:'about:blank',route:'catalog',version:0,load:async function(next){loads.push(next);this.url=next;this.version++;},call:async function(name,args){calls.push([name,args[1]]);assert.equal(args[1],'preflight');return this.url===url?{status:'ready',reason:'entry_ready',targetMatched:true,dateMatches:1,timeMatches:1,entryControls:1}:missing;},close(){this.closed=true;}};
@@ -66,7 +67,7 @@ test('a fresh changed start is reported without rescheduling or consuming the ol
  s.options.catalog=()=>catalog([{...event,time:'18:40'}]);
  s.page.call=async function(){return this.url===url?{...missing,reason:'scope_changed',titleMatches:1,dateMatches:1,dateMissingCards:0}:missing;};
  await new EntryRunner(s.options).preflight(job.key);
- const {preflight,inspection,...after}=new WorkflowStore(join(s.root,'workflows.json')).entries()[0];
+ const {preflight,inspection,...after}=new WorkflowStore(join(s.root,'workflows.json'),{now:s.options.now}).entries()[0];
  assert.deepEqual(after,before);assert.equal(preflight.reason,'scope_changed');assert.equal(inspection.reason,'scope_changed');assert.equal(preflight.attempted,false);
  assert.equal(s.loads.filter(v=>v===url).length,1);assert.equal(s.events.find(e=>e.catalogReference).catalogReference,'schedule_changed');assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);
 });
@@ -81,7 +82,7 @@ test('cancelling a detail read drops late results and preserves the reservation'
  assert.equal(s.store.entries()[0].status,'reserved');assert.equal(s.store.entries()[0].preflight.status,'cancelled');assert.equal(s.calls.length,2);assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);
 });
 test('already dispatched entry cannot run another preflight or change its old evidence',async t=>{
- const s=setup(t);s.store.updateEntry(job.key,{status:'clicked',entryAttempted:true,receipt:cleanReceipt({status:'clicked',attempted:true,navigationObserved:true}),preflight:cleanReceipt(missing)});
+ const s=setup(t);s.store.updateEntry(job.key,{status:'clicked',entryAttempted:true,receipt:cleanReceipt({status:'clicked',attempted:true,navigationObserved:true},s.options.now()),preflight:cleanReceipt(missing,s.options.now())});
  const before=readFileSync(join(s.root,'workflows.json'),'utf8');const result=await new EntryRunner(s.options).preflight(job.key);
  assert.equal(result.ok,false);assert.equal(s.loads.length,0);assert.equal(readFileSync(join(s.root,'workflows.json'),'utf8'),before);
 });
