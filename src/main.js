@@ -14,7 +14,6 @@ import {configureUsage,changeUsage,flushUsage,resourceUse,trackPage} from './res
 import {app,BrowserWindow,Menu,Tray,nativeImage,ipcMain,session,dialog,clipboard,powerMonitor,safeStorage,net,shell,Notification,webContents} from 'electron';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {writeFile} from 'node:fs/promises';
 import {readFileSync,mkdirSync} from 'node:fs';
 import {release} from 'node:os';
 import {snapshotIdentityState} from './identity-snapshot.js';
@@ -53,7 +52,7 @@ import {RegistrationController,RegistrationStore,registrationKey} from './regist
 import {pcEntryPage,pcEntrySource} from './entry-page.js';
 import {doctorvilleDetailNavigation} from './automation-policy.js';
 import {boundedWork,waitFor} from './async-work.js';
-import {ReportPreview} from './report-preview.js';
+import {ReportPreview,writeReportFile} from './report-preview.js';
 import {recentDiagnostics} from './recent-diagnostics.js';
 import {PcOptions} from './pc-options.js';
 import {canRegisterEntry} from './execution-presentation.js';
@@ -895,10 +894,11 @@ function ipc(){
     if(token!==undefined&&reportPreview.text(token)===null)return {ok:false,reason:'preview_expired'};
     const result=await dialog.showSaveDialog(control,{title:'오류보고 저장',defaultPath:`doctor-glean-pc-${kstDate()}.txt`,filters:[{name:'텍스트 파일',extensions:['txt']}]});
     if(result.canceled||!result.filePath)return {ok:true,cancelled:true};
+    const retained=developerTools?.reportGuard?.(),sameUsage=usageGuard();
     const text=token===undefined?JSON.stringify({...diagnosticSnapshot(),...developerTools?.reportDetails?.()},null,2)+'\n':reportPreview.text(token);
     if(text===null)return {ok:false,reason:'preview_expired'};
-    await writeFile(result.filePath,text,{encoding:'utf8',mode:0o600});
-    return {ok:true};
+    const valid=token===undefined?()=>sameUsage()&&(!retained||retained()):()=>reportPreview.text(token)!==null;
+    return await writeReportFile(result.filePath,text,valid)?{ok:true}:{ok:false,reason:'preview_expired'};
   });
 }
 
@@ -929,8 +929,8 @@ else{
         policy:{allowedNavigation,remotePreferences},snapshot:diagnosticSnapshot,usageGuard,save:async(defaultPath,content,valid=()=>true)=>{
           const selected=await dialog.showSaveDialog(control,{title:'개발자 진단 저장',defaultPath,filters:[{name:'진단 파일',extensions:[defaultPath.endsWith('.txt')?'txt':'json']}]});
           if(selected.canceled||!selected.filePath)return {ok:true,cancelled:true};
-          if(!valid())return {ok:false};
-          await writeFile(selected.filePath,typeof content==='string'?content:JSON.stringify(content,null,2)+'\n',{encoding:'utf8',mode:0o600});return {ok:true};
+          const text=typeof content==='string'?content:JSON.stringify(content,null,2)+'\n';
+          return {ok:await writeReportFile(selected.filePath,text,valid)};
         }});
       if(developerTools.available!==EDITION.developer)throw Error('edition_mismatch');
       developerTools.event({area:'process',phase:'start',site:''});

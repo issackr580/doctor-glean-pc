@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ReportPreview} from '../src/report-preview.js';
+import {mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {ReportPreview,writeReportFile} from '../src/report-preview.js';
 import {setupReports} from '../ui/report-view.js';
 
 function controls(t,overrides={}){
@@ -88,4 +91,28 @@ test('discarding an old token leaves newer frozen bytes intact and expiry drops 
  now+=600001;
  assert.equal(preview.text(current.token),null);
  assert.equal(preview.current,null);
+});
+
+test('an export revoked during writing leaves the previous file and no staging data',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'pc-exports-')),file=join(folder,'보고서.txt');
+ t.after(()=>rmSync(folder,{recursive:true,force:true}));
+ const preview=new ReportPreview(),{token,text}=preview.freeze('새 합성 보고서\n');
+ writeFileSync(file,'earlier');
+ const saving=writeReportFile(file,text,()=>preview.text(token)!==null);
+ preview.dismiss(token);
+ assert.equal(await saving,false);
+ assert.equal(readFileSync(file,'utf8'),'earlier');
+ assert.deepEqual(readdirSync(folder),['보고서.txt']);
+ assert.equal(await writeReportFile(file,text),true);
+ assert.equal(readFileSync(file,'utf8'),text);
+ assert.deepEqual(readdirSync(folder),['보고서.txt']);
+});
+
+test('an unreplaceable destination is left intact and a failed export removes temporary data',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'pc-exports-')),destination=join(folder,'existing');
+ t.after(()=>rmSync(folder,{recursive:true,force:true}));
+ mkdirSync(destination);writeFileSync(join(destination,'prior.txt'),'prior');
+ await assert.rejects(writeReportFile(destination,'synthetic'));
+ assert.deepEqual(readdirSync(folder),['existing']);
+ assert.equal(readFileSync(join(destination,'prior.txt'),'utf8'),'prior');
 });
