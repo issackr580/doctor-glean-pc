@@ -387,7 +387,14 @@ try{
  control.setContentSize(780,760);
  await evaluate(`window.doctorGlean.setDate(${JSON.stringify(tomorrow)})`);
  await until(()=>evaluate(`document.querySelector('#schedule-title').textContent==='선택일 강의'`));
- await evaluate(`document.getElementById('today').click();void 0`);
+ const copyMarker='SYNTHETIC_CLIPBOARD_BEFORE_DATE_CHANGE';
+ await clipboard.writeText(copyMarker);
+ const staleCopy=await evaluate(`window.doctorGlean.copySchedule(${JSON.stringify(today)})`);
+ const undatedCopy=await evaluate('window.doctorGlean.copySchedule()');
+ check('a stale or missing agenda date cannot overwrite the clipboard',
+  [staleCopy,undatedCopy].every(reply=>reply.ok===false&&reply.reason==='invalid_date')&&(await clipboard.readText())===copyMarker);
+ check('Today immediately blocks copying until the agenda refreshes',await evaluate(`
+  document.getElementById('today').click();document.getElementById('copy').disabled`));
  await until(()=>evaluate(`document.querySelector('#schedule-title').textContent==='오늘 강의'`));
  check('Today button restores the selected Korean date and cached lectures',await until(()=>evaluate(`
   document.getElementById('query-date').value===${JSON.stringify(today)} && document.querySelectorAll('#lectures article').length===2`)));
@@ -404,8 +411,10 @@ try{
  control.setSize(800,1320);await pause(250);
  await control.webContents.executeJavaScript('window.scrollTo(0,0)');
  writeFileSync(new URL('../verification/catalog-preview-'+edition.id+'.png',import.meta.url),(await control.webContents.capturePage()).toPNG());
- await evaluate('window.doctorGlean.copySchedule()');
+ await evaluate('document.getElementById("copy").click();void 0');
+ await until(async()=>(await clipboard.readText())!==copyMarker);
  check('real clipboard receives compact schedule',(await clipboard.readText()).includes(syntheticClock.replace(':','')+' 닥빌 키메'));
+ check('the rendered date supplies its own saved memo',(await clipboard.readText()).endsWith('메모: SYNTHETIC_LOCAL_MEMO_EDIT'));
  check('clipboard starts with today’s confirmed answers',(await clipboard.readText()).startsWith('닥터빌 퀴즈 정답 2, 1, 3\n\n$ '));
  check('copy omits deselected sites',!(await clipboard.readText()).includes('미확인: 한미'));
  modes.doctorville='entry-ready';
@@ -554,7 +563,7 @@ try{
   const before=requests.length,denied=await evaluate('window.doctorGlean.requestRegistration("catalog",'+JSON.stringify(originalKey)+')');
   check('an earlier HMP application key cannot open a page or send a request after a failed save',
    denied.reason==='registration_unavailable'&&requests.length===before&&hmpRegistrationPosts===0&&BrowserWindow.getAllWindows().length===1);
-  await evaluate('window.doctorGlean.copySchedule()');
+  await evaluate(`window.doctorGlean.copySchedule(${JSON.stringify(today)})`);
   check('copied schedule marks the previous HMP list as unconfirmed after a failed save',(await clipboard.readText()).includes('저장된 목록: 한미'));
  }finally{rmdirSync(catalogFile);renameSync(catalogFile+'.old',catalogFile);}
  await evaluate('window.doctorGlean.collectSite("hmp")');

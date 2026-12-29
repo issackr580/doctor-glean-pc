@@ -742,7 +742,13 @@ function ipc(){
   registerIPC('pc:survey-skip',(key,value)=>({ok:automation.survey.skip(key,value)}));
   registerIPC('pc:survey-open',openSurvey);
   registerIPC('pc:survey-settings',settings=>{automation.setSurveySettings(settings);syncResume();return {ok:true};});
-  registerIPC('pc:copy-schedule',async()=>{await clipboard.writeText(formatPcSchedule(viewDate,catalog.selected(),catalog.view(viewDate).results,automation.store.day(viewDate).quizAuto)+(pcOptions.snapshot().memos[viewDate]?'\n\n메모: '+pcOptions.snapshot().memos[viewDate]:''));return {ok:true};});
+  registerIPC('pc:copy-schedule',async date=>{
+    if(date!==viewDate||!validQueryDate(date))return {ok:false,reason:'invalid_date'};
+    const memo=pcOptions.snapshot().memos[date];
+    const schedule=formatPcSchedule(date,catalog.selected(),catalog.view(date).results,automation.store.day(date).quizAuto);
+    await clipboard.writeText(schedule+(memo?'\n\n메모: '+memo:''));
+    return {ok:true};
+  });
   registerIPC('pc:pause',async(value,keys,epoch)=>{
     if(value===true)return {...stopAutomation(),state:buildState()};
     if(value!==false)return {ok:false,reason:'invalid_setting'};

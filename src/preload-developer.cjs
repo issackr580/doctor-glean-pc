@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('doctorGlean',Object.freeze({
   confirmSiteWait:(id,at,revision)=>ipcRenderer.invoke('pc:confirm-site-wait',id,at,revision),
   collectSite:id=>ipcRenderer.invoke('pc:collect-site',id),
   cancelCollection:()=>ipcRenderer.invoke('pc:cancel-collection'),
-  copySchedule:()=>ipcRenderer.invoke('pc:copy-schedule'),
+  copySchedule:date=>ipcRenderer.invoke('pc:copy-schedule',date),
   setPaused:(value,keys,epoch)=>ipcRenderer.invoke('pc:pause',value,keys,epoch),
   onAutomationSettings:callback=>ipcRenderer.on('pc:automation-settings',()=>callback()),
   openSite:id=>ipcRenderer.invoke('pc:open-site',id),

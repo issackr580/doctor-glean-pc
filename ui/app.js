@@ -57,6 +57,12 @@ function setupNavigation(){
  }
 }
 const dateLabel=new Intl.DateTimeFormat('ko-KR',{month:'long',day:'numeric',weekday:'long',timeZone:'UTC'});
+const datePicker=document.getElementById('query-date'),copyButton=document.getElementById('copy');
+copyButton.disabled=true;
+function selectDate(date,notice){
+ copyButton.disabled=true;
+ return perform(()=>api.setDate(date),notice);
+}
 const applicationCheckTime=new Intl.DateTimeFormat('ko-KR',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'});
 function renderDoctorvilleApplications(state){
  const targets=state.doctorvilleApplications??[],checkedAt=state.doctorvilleApplicationsCheckedAt;
@@ -82,7 +88,7 @@ function renderAgenda(state,events){
  document.getElementById('schedule-count').textContent=events.length?'강의 '+events.length+'개':'';
  const today=document.getElementById('today');
  today.disabled=isToday;
- today.onclick=()=>perform(()=>api.setDate(state.today),'오늘 일정으로 이동했어요.');
+ today.onclick=()=>selectDate(state.today,'오늘 일정으로 이동했어요.');
  const groups=new Map();
  for(const event of events){
   if(!groups.has(event.time))groups.set(event.time,[]);
@@ -133,6 +139,15 @@ function renderAgenda(state,events){
   slots.push(empty);
  }
  document.getElementById('lectures').replaceChildren(...slots);
+ // The picker and main process can both move ahead of the displayed lectures.
+ const date=state.date;
+ copyButton.disabled=false;
+ copyButton.onclick=()=>{
+  if(copyButton.disabled)return;
+  if(datePicker.value!==date){say('조회 날짜를 확인한 뒤 다시 눌러 주세요.');return;}
+  return perform(()=>api.copySchedule(date),reply=>reply?.ok?date+' 간략 목록을 복사했어요.':
+   reply?.reason==='invalid_date'?'날짜가 바뀌어 복사하지 않았어요. 일정을 확인한 뒤 다시 눌러 주세요.':'간략 목록을 복사하지 못했어요.');
+ };
 }
 const terms=document.getElementById('terms'),accept=document.getElementById('terms-accept');
 const decision=document.getElementById('terms-decision'),dismiss=document.getElementById('terms-close');
@@ -195,7 +210,7 @@ async function refresh(){
   document.title=state.appName;document.getElementById('app-name').textContent=state.appName;
   document.getElementById('edition').textContent=state.edition==='developer'?'PC 개발자용 · 검증판':'PC 배포용 · 검증판';
   document.getElementById('version').textContent='PC '+state.version;
-  const date=document.getElementById('query-date');date.min=state.today;date.max=state.maxDate;date.value=state.date;
+  datePicker.min=state.today;datePicker.max=state.maxDate;datePicker.value=state.date;
   document.getElementById('collect').disabled=state.collection.running;
   document.getElementById('cancel').hidden=!state.collection.running;
   const runState=document.getElementById('run-state');
@@ -260,10 +275,9 @@ async function refresh(){
   if(message.textContent===progressMessages.collect&&!collecting)say(state.collection.reason==='finished'?'강의 조회를 마쳤어요.':'');
  }finally{refreshing=false;if(repeat){repeat=false;refresh().catch(()=>say('프로그램 상태를 확인하지 못했어요.'));}}
 }
-document.getElementById('query-date').addEventListener('change',event=>perform(()=>api.setDate(event.target.value),'조회 날짜를 바꿨어요.'));
+datePicker.addEventListener('change',event=>selectDate(event.target.value,'조회 날짜를 바꿨어요.'));
 document.getElementById('collect').addEventListener('click',()=>perform(()=>api.collect(),progressMessages.collect));
 document.getElementById('cancel').addEventListener('click',()=>perform(()=>api.cancelCollection(),'조회를 중지했어요.'));
-document.getElementById('copy').addEventListener('click',()=>perform(()=>api.copySchedule(),'간략 목록을 복사했어요.'));
 document.getElementById('stop').addEventListener('click',()=>perform(()=>api.setPaused(true),'전체 작업을 중지했어요.'));
 document.getElementById('quick').addEventListener('click',()=>perform(()=>api.quickRun(),progressMessages.quick));
 document.getElementById('daily-check').addEventListener('click',()=>perform(()=>api.checkDaily(true),progressMessages.daily));
