@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync,existsSync} from 'node:fs';
+import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync,existsSync,renameSync,rmdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {AutomationController} from '../src/automation-controller.js';
@@ -66,6 +66,20 @@ test('fresh, reboot, stale timer, sleep, saved opt-in, global pause and revoke g
  assert.equal(a.diagnostics().nextLounge,0);a.close();
  a=s.app();assert.equal(a.snapshot().loungeSettings.consented,false);
  a.loungeAt=due;assert.equal(await a.lounge.run(date,due),false);a.close();
+});
+test('failed withdrawal of a saved lounge opt-in reaches the same stop guard as a failed settings write',t=>{
+ const s=setup(t),a=s.app();
+ t.after(()=>a.close());
+ a.enableLounge();a.ledger.setPaused(false);
+ assert.equal(a.snapshot().loungeSettings.scheduled,true);
+ renameSync(s.opt,s.opt+'.saved');mkdirSync(s.opt);
+ try{assert.throws(()=>a.setFeature('lounge',false),/storage_error/);}
+ finally{rmdirSync(s.opt);renameSync(s.opt+'.saved',s.opt);}
+ assert.equal(a.snapshot().loungeSettings.scheduled,false);
+ assert.equal(a.snapshot().storageUnavailable,true);
+ assert.equal(a.snapshot().loungeSettings.disableFailed,true);
+ assert.equal(a.allowed(),false);
+ assert.equal(s.store().features().lounge,true);
 });
 test('invalid consent and failed atomic save cannot authorize a worker or reset other settings',t=>{
  const s=setup(t),first=s.store();

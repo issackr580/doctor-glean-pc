@@ -34,6 +34,9 @@ export class LoungeSettings{
   catch{this.failed=true;throw Error('storage_error');}
  }
  get enabled(){return !this.failed&&this.state.enabled&&this.state.consented;}
+ // A failed opt-out leaves the previous consent on disk. A fresh or unreadable
+ // file has no known consent and still disables only this feature.
+ get disableFailed(){return this.failed&&this.state.enabled;}
  get pacing(){return this.timing.mode;}
  setPacing(mode){
   if(!validMode(mode))throw Error('invalid_setting');
@@ -50,7 +53,7 @@ export class LoungeSettings{
   catch{this.timingUnavailable=true;}
  }
  timingFor(row){return this.timing.runs.find(run=>run.startedAt===row.startedAt);}
- snapshot(){return {enabled:this.enabled,consented:this.enabled,noticePending:this.state.noticePending,storageUnavailable:this.failed,pacing:this.pacing};}
+ snapshot(){return {enabled:this.enabled,consented:this.enabled,noticePending:this.state.noticePending,storageUnavailable:this.failed,pacing:this.pacing,...(this.disableFailed?{disableFailed:true}:{})};}
  dismissNotice(){if(this.state.noticePending)this.write({...this.state,noticePending:false});}
  save(enabled){
   if(typeof enabled!=='boolean')throw Error('invalid_setting');

@@ -24,7 +24,9 @@ export function setupLounge(api,refresh){
   pacingHint.hidden=pacing.value!=='pairs';
   pacingStatus.textContent=running?'실행이 끝난 뒤 바꿀 수 있어요.':pacingBusy?'간격을 저장하고 있어요.':pacingMessage||'간격만 즉시 저장돼요.';
   byId('lounge-reset-info').hidden=!!(enabled||token);
-  if(unavailable)feedback.textContent='저장 상태를 확인하지 못했어요. 저장 공간과 파일 권한을 확인해 주세요.';
+  if(unavailable)feedback.textContent=current?.disableFailed?
+   '해제를 저장하지 못해 기존 설정이 남아 있어요. 저장 공간과 폴더 권한을 확인하고 전체 중지를 눌러 주세요. 중지 저장 후 앱을 다시 열어 자정 포인트를 꺼 주세요.':
+   '저장 상태를 확인하지 못했어요. 저장 공간과 파일 권한을 확인해 주세요.';
  }
  // Pacing is a separate preference. Never submit or discard a pending approval here.
  pacing.onchange=async()=>{

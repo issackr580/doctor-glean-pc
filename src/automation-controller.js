@@ -30,7 +30,7 @@ export class AutomationController{
   this.entry=new EntryRunner({...common,entryAllowed:id=>permitted(id+':entry'),catalog,traceEntry,observeEntry,medigateCounter,contextEpoch:entryContextEpoch});this.entry.recover();this.lounge=new LoungeRunner(common);
   this.#alignDailyQueue(this.now());this.rearm();this.timer=setInterval(()=>this.tick(),250);this.timer.unref();
  }
- get storageUnavailable(){return this.store.failed||this.options.failed;}
+ get storageUnavailable(){return this.store.failed||this.options.failed||this.store.loungeSettings.disableFailed;}
  allowed(){return !this.closed&&this.executionAllowed()&&!this.ledger.snapshot().paused&&!this.storageUnavailable;}
  get busy(){return !!this.active||this.daily.busy||this.entry.busy||this.lounge.busy;}
  rearm(){this.loungeAt=nextLoungePreparation(this.now());}
