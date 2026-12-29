@@ -174,9 +174,19 @@ async function refresh(){
   renderTerms(state.terms);
   renderQuizAnswer(state);
   renderUpdate(state.update);
-  const dataMode=document.getElementById('data-mode');dataMode.value=state.dataAccess.mode;
- dataMode.onchange=()=>perform(()=>api.setDataMode(dataMode.value),'데이터 사용 설정을 적용했어요.');
- document.getElementById('data-mode-status').textContent=({wifi_route_unverified:'PC 브라우저와 업데이트의 Wi-Fi 경로를 고정할 수 없어 접속을 보류해요.',storage_error:'데이터 설정 저장소를 확인할 수 없어 접속을 보류해요.',data_off:'예약·사이트 열기·업데이트 통신이 꺼져 있어요.'})[state.dataAccess.reason]??'';
+  const dataMode=document.getElementById('data-mode'),retryData=document.getElementById('data-mode-retry');
+  dataMode.value=state.dataAccess.mode;
+  const saveMode=mode=>perform(()=>api.setDataMode(mode),result=>result?.ok?'데이터 사용 설정을 적용했어요.':
+   result?.reason==='pause_not_saved'?'통신 설정과 전체 중지를 저장하지 못했어요. 앱을 닫기 전에 모두 끄기와 전체 중지를 다시 저장해 주세요.':
+   '설정을 저장하지 못했어요. 앱 데이터 사용 안내를 확인해 주세요.');
+  dataMode.onchange=()=>saveMode(dataMode.value);
+  retryData.hidden=state.dataAccess.reason!=='storage_error';
+  retryData.onclick=()=>saveMode('off');
+  document.getElementById('data-mode-status').textContent=({
+   wifi_route_unverified:'PC 브라우저와 업데이트의 Wi-Fi 경로를 고정할 수 없어 접속을 보류해요.',
+   storage_error:'지금은 통신을 차단했지만 다시 시작하면 이전 설정으로 연결될 수 있어요. 저장 공간과 폴더 권한을 확인한 뒤 앱을 닫기 전에 「모두 끄기 다시 저장」을 눌러 주세요.',
+   data_off:'예약·사이트 열기·업데이트 통신이 꺼져 있어요.',
+  })[state.dataAccess.reason]??'';
  const usage=state.usage,toggle=document.getElementById('usage-toggle');
   document.getElementById('usage-status').textContent=(usage.enabled?'기록 중 · '+new Date(usage.until).toLocaleString('ko-KR')+' 종료':'기록 꺼짐')+' · API 요청 '+usage.apiRequests+'회 / 본문 '+usage.apiBodyBytes+'바이트 · 브라우저 관측 '+usage.browserEncodedBytes+'바이트 · 목록 DOM 판독 '+usage.domReads+'회 · 전체 범위 확인 '+usage.catalogComplete+'/'+usage.catalogResults+'건 · Windows 전체 사용량 미측정';
   toggle.textContent=usage.enabled?'기록 중지':'7일간 기록';

@@ -141,7 +141,10 @@
         <p id="medigate-counter-feedback" role="status"></p>
         <p class="muted">공식 페이지를 자동으로 찾지 못하면 이번 달 행사 주소를 입력해 주세요. 빈 값으로 저장하면 자동 확인으로 돌아갑니다.</p>
       </details>
-      <div class="control"><label>앱 데이터 사용 <select id="data-mode"><option value="always">항상 허용</option><option value="wifi">Wi-Fi에서만 허용</option><option value="off">모두 끄기</option></select></label><p id="data-mode-status" role="status"></p></div>
+      <div class="control"><label>앱 데이터 사용 <select id="data-mode" aria-describedby="data-mode-status"><option value="always">항상 허용</option><option value="wifi">Wi-Fi에서만 허용</option><option value="off">모두 끄기</option></select></label>
+        <p id="data-mode-status" role="status"></p>
+        <button id="data-mode-retry" type="button" hidden>모두 끄기 다시 저장</button>
+      </div>
       <details class="control"><summary>로컬 사용량 진단</summary><p id="usage-status"></p><div id="survey-usage"></div><button id="usage-toggle" type="button">7일간 기록</button> <button id="usage-delete" type="button">기록 삭제</button></details>
       <footer><span id="version"></span><button id="terms-open" type="button">이용약관</button><button id="report" class="text-button" type="button">오류보고 저장</button><button id="lounge-notice-open" type="button">업데이트 내역</button><button id="update-check" type="button">PC 업데이트 확인</button><button id="update-install" type="button" hidden>다운로드·업데이트</button><button id="update-zip" type="button" hidden>받아 둔 패치 ZIP 설치</button><button id="update-page" type="button" hidden>공식 배포 페이지 열기</button><p id="update-result" role="status"></p><button id="quit" type="button">프로그램 종료</button><p>X는 트레이에 숨기기예요. 업데이트는 버튼을 누를 때만 진행해요.</p></footer>
     </section>

@@ -19,7 +19,20 @@ export class DataAccess{
   if(!modes.includes(mode))throw Error('invalid_setting');
   if(mode===this.mode&&!this.failed)return;
   this.mode='off';this.controller.abort();this.controller=new AbortController();
-  try{atomicJson(this.pending,{changing:true});const enabledAt=mode==='always'?Date.now():0;this.write(this.file,{mode,enabledAt});unlinkSync(this.pending);this.enabledAt=enabledAt;this.mode=mode;this.failed=false;}
+  try{
+   let marked=true;
+   try{atomicJson(this.pending,{changing:true});}
+   catch(error){
+    // A restrictive file is safe on its own. Enabling still needs a durable
+    // marker to block access if the write is interrupted before completion.
+    if(mode==='always')throw error;
+    marked=existsSync(this.pending);
+   }
+   const enabledAt=mode==='always'?Date.now():0;
+   this.write(this.file,{mode,enabledAt});
+   if(marked)unlinkSync(this.pending);
+   this.enabledAt=enabledAt;this.mode=mode;this.failed=false;
+  }
   catch{this.failed=true;throw Error('storage_error');}
  }
  require(){if(!this.allowed())throw Error('data_blocked');}

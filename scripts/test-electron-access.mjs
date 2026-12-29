@@ -1,6 +1,6 @@
 import {app,BrowserWindow,session,shell,dialog} from 'electron';
 import {createServer} from 'node:http';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -369,7 +369,80 @@ async function mainIpc(){
   }finally{vault.enabled=enabled;dialog.showMessageBox=prompt;proto.save=save;proto.recover=recover;await call('setPaused(true)');}
   equal((await evaluate("window.doctorGleanDeveloper.setEnabled(true)")).ok,true);
   await validationLimitReport(call);
+  await failedDataRestriction(call,evaluate,remotePreferences);
  }
+}
+
+async function failedDataRestriction(call,evaluate,remotePreferences){
+ const file=join(data,'data-access-v1.json'),pending=file+'.pending';
+ const profile=session.fromPartition(remotePreferences('hmp',metadata.doctorGleanEdition).partition);
+ let reads=0;
+ await profile.protocol.handle('https',()=>{reads++;return html('<input id="draft" value="synthetic">');});
+ equal((await call("selectSites(['hmp'])")).ok,true);
+ const epoch=(await call('state()')).resume.epoch;
+ equal((await call("setPaused(false,['hmp:catalog'],"+epoch+")")).ok,true);
+ let menu;
+ const setMenu=BrowserWindow.prototype.setMenu;
+ BrowserWindow.prototype.setMenu=function(value){
+  if(this.webContents.session===profile)menu=value;
+  return setMenu.call(this,value);
+ };
+ try{equal((await call("openSite('hmp')")).ok,true);}
+ finally{BrowserWindow.prototype.setMenu=setMenu;}
+ const manual=await until(()=>BrowserWindow.getAllWindows().find(w=>w.webContents.session===profile));
+ await until(()=>manual.webContents.executeJavaScript('!!document.getElementById("draft")'));
+ const original=reads;
+ const flush=profile.cookies.flushStore,started=Promise.withResolvers(),release=Promise.withResolvers();
+ profile.cookies.flushStore=()=>{started.resolve();return release.promise;};
+ const finishing=call("finishLogin('hmp')");
+ await started.promise;
+ // Reject both atomic replacements. Preserve the exact pre-failure setting
+ // to check what a fresh process would load before and after a local retry.
+ renameSync(file,file+'.old');mkdirSync(file);mkdirSync(pending);
+ let reply;
+ try{reply=await call("setDataMode('off')");}
+ finally{
+  rmdirSync(file);rmdirSync(pending);renameSync(file+'.old',file);
+  profile.cookies.flushStore=flush;release.resolve();
+ }
+ equal((await finishing).reason,'data_blocked','a delayed login finish must retain the offline form');
+ const {DataAccess}=await load('data-access');
+ const current=await call('state()');
+ equal(current.dataAccess.allowed,false);
+ equal(new DataAccess(file).allowed(),true);
+ equal(reply.reason,'data_storage_error');
+ equal(current.paused,true);
+ equal(current.resume.active,[]);
+ equal(JSON.parse(readFileSync(join(data,'state-v1.json'))).paused,true);
+ equal((await call("setPaused(false,['hmp:catalog'],"+current.resume.epoch+")")).reason,'data_storage_error');
+ equal((await call("openSite('hmp')")).reason,'data_blocked');
+ menu.getMenuItemById('finish-login').click();
+ await until(()=>manual.isDestroyed()||manual.getTitle().includes('데이터'));
+ equal(manual.isDestroyed(),false);
+ let loads=0;
+ const loadURL=manual.loadURL;
+ manual.loadURL=function(...args){loads++;return loadURL.apply(this,args);};
+ try{
+  menu.getMenuItemById('open-login').click();
+  menu.items.find(item=>item.label==='다시 열기').click();
+  equal(loads,0);
+ }finally{manual.loadURL=loadURL;}
+ equal(await manual.webContents.executeJavaScript('document.getElementById("draft").value==="synthetic"'),true);
+ equal(await manual.webContents.executeJavaScript("fetch('/blocked').then(()=>true,()=>false)"),false);
+ await until(()=>evaluate('!document.getElementById("data-mode-retry").hidden'));
+ equal(await evaluate('document.getElementById("data-mode-status").textContent.includes("다시 시작")'),true);
+ await evaluate('document.getElementById("data-mode-retry").click()');
+ await until(async()=>(await call('state()')).dataAccess.reason==='data_off');
+ equal(new DataAccess(file).allowed(),false);
+ equal((await call('state()')).paused,true);
+ equal((await call('state()')).pendingQueries,[]);
+ equal(reads,original);
+ equal((await call("setDataMode('always')")).ok,true);
+ equal(await manual.webContents.executeJavaScript("fetch('/restored').then(r=>r.ok,()=>false)"),true);
+ equal((await call('state()')).paused,true);
+ equal(reads,original+1);
+ manual.destroy();
+ await until(()=>evaluate(`document.querySelector('#sites [data-site="hmp"]')?.closest('.site').querySelector('.site-actions button').textContent==='사이트 열기'`));
 }
 
 async function validationLimitReport(call){

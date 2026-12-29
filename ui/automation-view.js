@@ -47,11 +47,16 @@ function openResume({epoch,choices},api,perform){
 function renderResume(state,api,perform){
  const dialog=document.getElementById('resume-dialog'),button=document.getElementById('resume');
  const {epoch,choices,active}=state.resume;
- const unavailable=state.automation.storageUnavailable;
+ const dataError=state.dataAccess?.reason==='storage_error';
+ const unavailable=state.automation.storageUnavailable||dataError;
  if(dialog.open&&(unavailable||!state.paused||String(epoch)!==dialog.dataset.epoch))dialog.close();
  button.disabled=state.paused&&!!unavailable;
  button.textContent=state.paused?'선택 재개':'자동 실행 중지';
  button.onclick=state.paused?()=>openResume(state.resume,api,perform):()=>perform(()=>api.setPaused(true),'자동 실행을 중지했어요.');
+ if(dataError){
+  document.getElementById('resume-summary').textContent='앱 데이터 설정을 저장할 수 없어 재개할 수 없어요. 설정·도움말에서 「모두 끄기 다시 저장」을 눌러 주세요.';
+  return;
+ }
  if(unavailable){
   document.getElementById('resume-summary').textContent='설정을 저장하지 못해 재개할 수 없어요. 저장 공간과 폴더 권한을 확인한 뒤 전체 중지를 눌러 주세요. 중지 상태를 저장한 후 앱을 완전히 종료하고 다시 열어 설정을 확인해 주세요.';
   return;

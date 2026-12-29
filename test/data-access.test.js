@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DataAccess} from '../src/data-access.js';
@@ -8,6 +8,56 @@ import {WorkflowStore} from '../src/workflow-store.js';
 import {kstInstant} from '../src/schedule.js';
 import {SiteWait,observeSiteResponse} from '../src/site-wait.js';
 const dir=()=>mkdtempSync(join(tmpdir(),'pc-v168-'));
+test('a failed data marker still permits a durable restriction but never enables access',t=>{
+ const root=dir();t.after(()=>rmSync(root,{recursive:true,force:true}));
+ for(const mode of ['off','wifi']){
+  const file=join(root,mode);
+  writeFileSync(file,JSON.stringify({mode:'always',enabledAt:1}));
+  const policy=new DataAccess(file),signal=policy.controller.signal;
+  // A file cannot be the parent of the marker. The actual settings remain writable.
+  policy.pending=join(file,'marker');
+  policy.set(mode);
+  assert.ok(signal.aborted);
+  assert.equal(policy.snapshot().mode,mode);
+  const restored=new DataAccess(file);
+  assert.equal(restored.snapshot().mode,mode);
+  assert.equal(restored.allowed(),false);
+  assert.equal(restored.enabledAt,0);
+  assert.throws(()=>policy.set('always'),/storage_error/);
+  assert.equal(policy.snapshot().reason,'storage_error');
+  assert.equal(new DataAccess(file).snapshot().mode,mode);
+ }
+});
+test('failure of both data writes blocks this session and lets the same restriction be retried',t=>{
+ const root=dir();t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const file=join(root,'mode');
+ writeFileSync(file,JSON.stringify({mode:'always'}));
+ const policy=new DataAccess(file),write=policy.write,signal=policy.controller.signal;
+ policy.pending=join(file,'marker');
+ policy.write=()=>{throw Error('disk_full');};
+ assert.throws(()=>policy.set('off'),/storage_error/);
+ assert.ok(signal.aborted);
+ assert.deepEqual(policy.snapshot(),{mode:'off',allowed:false,reason:'storage_error'});
+ policy.write=write;
+ policy.set('off');
+ assert.equal(new DataAccess(file).snapshot().reason,'data_off');
+});
+test('a failed enable after writing always stays blocked until an explicit successful retry',t=>{
+ const root=dir();t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const file=join(root,'mode');
+ new DataAccess(file).set('off');
+ const policy=new DataAccess(file,(path,data)=>{
+  writeFileSync(path,JSON.stringify(data));
+  throw Error('interrupted');
+ });
+ assert.throws(()=>policy.set('always'),/storage_error/);
+ assert.equal(policy.allowed(),false);
+ const restored=new DataAccess(file);
+ assert.equal(restored.snapshot().reason,'storage_error');
+ assert.equal(restored.allowed(),false);
+ restored.set('always');
+ assert.equal(new DataAccess(file).allowed(),true);
+});
 test('data choice invalidates running work, survives restart, blocks on corrupt or interrupted save',()=>{
  const file=join(dir(),'mode'),a=new DataAccess(file);assert.ok(a.allowed());const signal=a.controller.signal;
  for(const mode of ['off','wifi']){a.set(mode);assert.equal(signal.aborted,true);assert.throws(()=>new DataAccess(file).require());}

@@ -227,7 +227,7 @@ function registrationState(){
 function registrationFinished(target){
  if(quitting)return;
  automation?.entry.registrationConfirmed(target);
- if(validQueryDate(target.date))catalogQueue?.request(target.date,[target.site]);
+ if(dataAccess.allowed()&&validQueryDate(target.date))catalogQueue?.request(target.date,[target.site]);
  notify();
 }
 function createRegistrationPage(job,signal,{check}){
@@ -239,14 +239,20 @@ function createRegistrationPage(job,signal,{check}){
   registrationWindows.set(job.key,window);siteWindows.set(job.site,window);hardenSiteWindow(window,job.site);browserEvent(job.site,'window_opened');
   window.setTitle(siteById(job.site).name+' · 강의 신청 · 완료 후 상단의 신청 마침을 눌러 주세요');
   window.setMenu(Menu.buildFromTemplate([
-   {id:'finish-registration',label:'신청 마침 · 상태 확인',click:async()=>{try{const result=await check();if(result.ok&&result.status==='confirmed')await finishSiteLogin(job.site);else if(!window.isDestroyed())await dialog.showMessageBox(window,{type:'info',message:'선택한 강의의 신청 완료 상태를 확인하지 못했어요. 사이트에서 최종 신청을 마친 뒤 다시 확인해 주세요.'});}catch{}}},
+   {id:'finish-registration',label:'신청 마침 · 상태 확인',click:async()=>{try{
+    if(!dataAccess.allowed()||window.isDestroyed())return;
+    const network=dataAccess.controller.signal,result=await check();
+    if(network.aborted||window.isDestroyed())return;
+    if(result.ok&&result.status==='confirmed')await finishSiteLogin(job.site);
+    else await dialog.showMessageBox(window,{type:'info',message:'선택한 강의의 신청 완료 상태를 확인하지 못했어요. 사이트에서 최종 신청을 마친 뒤 다시 확인해 주세요.'});
+   }catch{}}},
    {id:'open-login',label:'로그인 화면',click:()=>{registration?.cancel(job.site);navigateSite(window,job.site,siteById(job.site).loginUrl);}},
   ]));
   const owned=window;
   window.on('closed',()=>{
    if(registrationWindows.get(job.key)!==owned)return;registrationWindows.delete(job.key);registration?.cancel(job.site);
    const confirmed=registrationConfirmed.get(job.key);registrationConfirmed.delete(job.key);
-   try{if(confirmed)registrationFinished(confirmed);else if(!quitting&&validQueryDate(job.date))catalogQueue?.request(job.date,[job.site]);}catch(error){operationError(error,'control');}
+   try{if(confirmed)registrationFinished(confirmed);else if(!quitting&&dataAccess.allowed()&&validQueryDate(job.date))catalogQueue?.request(job.date,[job.site]);}catch(error){operationError(error,'control');}
   });
  }
  const contents=window.webContents,alive=()=>{if(signal.aborted||window.isDestroyed())throw Error('cancelled');};
@@ -280,6 +286,7 @@ async function flushProfile(id){
  flushingSessions.set(id,work);try{return await work;}finally{flushingSessions.delete(id);}
 }
 function armLoginVisit(window,id){
+ if(window.isDestroyed()||!dataAccess.allowed())return;
  if(!['doctorville','intermd'].includes(id)||!resumeSelection.allows(id+':catalog')||!credentials.vault.enabled(id)||state.snapshot().paused||!catalog.selected().includes(id))return;
  loginVisits.set(window,{selection:catalogSelectionEpoch,day:kstDate(),date:viewDate,account:credentials.vault.epoch(id),epoch:state.snapshot().epoch,expires:Date.now()+150000});
 }
@@ -309,13 +316,14 @@ async function inspectSession(window,id){
  }catch{}finally{clearTimeout(timer);}
 }
 function navigateSite(window,id,url,allowLoginFallback=true){
- if(window.isDestroyed())return;
+ if(window.isDestroyed()||!dataAccess.allowed())return;
+ const network=dataAccess.controller.signal;
  if(!allowedNavigation(id,url)){sessionChange(id,{lastError:'navigation_blocked'});browserEvent(id,'navigation_blocked');return;}
  const request=(loadRequests.get(window)??0)+1;loadRequests.set(window,request);
  sessionChange(id,{load:'loading',lastError:'',login:'loading'});
  if(window.isMinimized())window.restore();window.show();window.focus();
  window.loadURL(url).catch(error=>{
-  if(window.isDestroyed()||loadRequests.get(window)!==request)return;
+  if(network.aborted||window.isDestroyed()||loadRequests.get(window)!==request)return;
   const recovery=manualLoadRecovery(id,url,error,allowLoginFallback);if(recovery==='aborted')return;
   if(recovery==='login'){browserEvent(id,'login_fallback');navigateSite(window,id,siteById(id).loginUrl,false);return;}
   const reason=loadFailure(error.errno);sessionChange(id,{load:'failed',lastError:reason,login:'not_confirmed'});
@@ -325,9 +333,12 @@ function navigateSite(window,id,url,allowLoginFallback=true){
 }
 async function finishSiteLogin(id){
  if(!siteById(id))return {ok:false,reason:'invalid_site'};
+ if(!dataAccess.allowed())return {ok:false,reason:'data_blocked'};
+ const network=dataAccess.controller.signal;
  const windows=[...manualOwners].filter(([,owner])=>owner===id).map(([window])=>window);
  for(const window of windows)loginVisits.delete(window);
  const inspections=await Promise.all(windows.map(async window=>{await observeDocple(window,id);return inspectSession(window,id);}));
+ if(network.aborted)return {ok:false,reason:'data_blocked'};
  const checkDocple=()=>{
   if(!siteWait.allowed(id))return 'site_wait';
   if(!windows.length||[...manualOwners.values()].filter(owner=>owner===id).length!==windows.length||windows.some((window,i)=>{
@@ -340,6 +351,7 @@ async function finishSiteLogin(id){
  if(id==='docple'){const reason=checkDocple();if(reason)return {ok:false,reason};}
  // The action acknowledges the user's login step; it is not authentication proof.
  const saved=await flushProfile(id);
+ if(network.aborted)return {ok:false,reason:'data_blocked'};
  if(!saved)return {ok:false,reason:'session_storage_error'};
  if(id==='docple'){const reason=checkDocple();if(reason)return {ok:false,reason};}
  for(const window of windows)if(!window.isDestroyed()){closingWindows.add(window);window.destroy();}
@@ -485,6 +497,7 @@ function hardenSiteWindow(window,id){
   });
   const navigation=(event,url)=>{
     const target=typeof url==='string'?url:event.url;
+    if(!dataAccess.allowed()){event.preventDefault();return;}
     if(!allowedNavigation(id,target)){event.preventDefault();sessionChange(id,{lastError:'navigation_blocked'});browserEvent(id,'navigation_blocked');}
   };
   contents.on('did-navigate-in-page',(_event,_url,main)=>{if(main!==false){void observeDocple(window,id);if(loginVisits.has(window))void inspectSession(window,id);}});
@@ -637,12 +650,24 @@ function ipc(){
   registerIPC('pc:data-mode',mode=>{
    const before=dataAccess.allowed();
    try{dataAccess.set(mode);}
+   catch(error){
+    if(error.message!=='storage_error')throw error;
+    // Persist a separate stop even if neither network setting can be written.
+    const stopped=stopAutomation();
+    return stopped.ok?{ok:false,reason:'data_storage_error'}:stopped;
+   }
    finally{
     if(before&&!dataAccess.allowed()){
      for(const profile of liveNetworkSessions()){profile.enableNetworkEmulation({offline:true});void profile.closeAllConnections().catch(()=>{});}
-     catalogQueue.clear();collector.cancel();automation.cancel();credentials.cancel();registration.cancel();
-     for(const window of BrowserWindow.getAllWindows())if(window!==control&&!window.isDestroyed())window.destroy();
-     // Terminate existing network-service sockets, service workers and downloads.
+     if(!dataAccess.failed){
+      catalogQueue.clear();collector.cancel();automation.cancel();credentials.cancel();registration.cancel();
+     }
+     // On a failed save, keep the user's manual forms offline for recovery.
+     // A successful transition still tears down the network service on restart.
+     for(const window of BrowserWindow.getAllWindows()){
+      if(window===control||window.isDestroyed()||dataAccess.failed&&manualOwners.has(window))continue;
+      window.destroy();
+     }
      if(!dataAccess.failed){
       if(startup.isLoginLaunch(process.argv))app.relaunch({args:process.argv.slice(1).filter(arg=>arg!==WINDOWS_STARTUP_ARGUMENT)});
       else app.relaunch();
@@ -706,9 +731,10 @@ function ipc(){
   registerIPC('pc:pause',async(value,keys,epoch)=>{
     if(value===true)return {...stopAutomation(),state:buildState()};
     if(value!==false)return {ok:false,reason:'invalid_setting'};
+    if(dataAccess.failed)return {ok:false,reason:'data_storage_error'};
     if(automation.storageUnavailable)return {ok:false,reason:'automation_storage_error'};
     const generation=controlGeneration;
-    const current=()=>visibleControl()&&generation===controlGeneration&&!quitting&&terms.accepted&&!updater.guarded&&!automation.storageUnavailable;
+    const current=()=>visibleControl()&&generation===controlGeneration&&!quitting&&terms.accepted&&!updater.guarded&&!automation.storageUnavailable&&!dataAccess.failed;
     const result=await resumeSelection.resume(keys,epoch,current,async detail=>{
       const {response}=await dialog.showMessageBox(control,{
         type:'warning',title:'자동 실행 재개 전 확인',message:'자동화 제한 공지가 있는 사이트가 포함되어 있습니다.',
@@ -750,10 +776,11 @@ function ipc(){
   registerIPC('pc:daily',readOnly=>{if(typeof readOnly!=='boolean')return {ok:false,reason:'invalid_setting'};return automation.requestDaily({readOnly});});
   registerIPC('pc:quick-run',()=>automation.quick());
   const credentialReply=(result,kind)=>({ok:['saved','authenticated'].includes(result.status),status:safeCredentialStatus(result.status),kind,submitted:result.submitted===true,attempted:result.attempted===true,...credentialDetail(result.detail),...(Number.isSafeInteger(result.retryAt)?{retryAt:result.retryAt}:{})});
-  const refreshCredentialProfile=async(site,result,automatic=false)=>{
-   if(result.status!=='authenticated')return;
+  const refreshCredentialProfile=async(site,result,network,automatic=false)=>{
+   if(network.aborted||result.status!=='authenticated')return;
    sessionChange(site,{login:'authenticated',authSource:'verified_profile',checkedAt:Date.now(),lastError:''});
    await flushProfile(site);
+   if(network.aborted)return;
    if(catalog.selected().includes(site)&&(!automatic||resumeSelection.allows(site+':catalog'))){if(!validQueryDate(viewDate))viewDate=kstDate();catalogQueue.request(viewDate,[site],{automatic});}
    const daily=automation.store.day().daily;
    const keys=DAILY_TASKS.filter(task=>task.site===site&&(!automatic||resumeSelection.allows(task.key))&&pcOptions.snapshot().dailyKeys.includes(task.key)&&
@@ -762,18 +789,23 @@ function ipc(){
   };
   const prepareCredential=id=>{if(!credentialSite(id))throw Error('invalid_site');if(collector.snapshot().running&&collector.snapshot().site===id)collector.cancel();automation.manualOpened(id);registration?.cancel(id);};
   registerIPC('pc:credential-save',async(site,id,password,automatic)=>{
+   const network=dataAccess.controller.signal;
    prepareCredential(site);try{
     const saved=await credentials.save(site,id,password,automatic);id='';password='';if(saved.status!=='saved')return credentialReply(saved,'save');
     syncResume();
     let profileStatus='not_checked';
-    if(automatic&&!state.snapshot().paused&&resumeSelection.allows(site+':login')){
+    if(!network.aborted&&automatic&&!state.snapshot().paused&&resumeSelection.allows(site+':login')){
      if(site==='docple')profileStatus='deferred';
-     else{const recovered=await credentials.recover(site,{automatic:true});profileStatus=recovered.status;await refreshCredentialProfile(site,recovered,true);}
+     else{const recovered=await credentials.recover(site,{automatic:true});profileStatus=recovered.status;await refreshCredentialProfile(site,recovered,network,true);}
     }
     return {...credentialReply(saved,'save'),profileStatus};
    }finally{id='';password='';}
   });
-  registerIPC('pc:credential-recover',async site=>{prepareCredential(site);const result=await credentials.recover(site);await refreshCredentialProfile(site,result);return credentialReply(result,'recover');});
+  registerIPC('pc:credential-recover',async site=>{
+   const network=dataAccess.controller.signal;
+   prepareCredential(site);const result=await credentials.recover(site);
+   await refreshCredentialProfile(site,result,network);return credentialReply(result,'recover');
+  });
   registerIPC('pc:credential-automatic',(site,value)=>credentials.setAutomatic(site,value));
   registerIPC('pc:credential-remove',site=>credentials.remove(site));
   registerIPC('pc:credential-cancel',site=>{if(!credentialSite(site))return {ok:false};credentials.cancel(site);return {ok:true};});
@@ -970,6 +1002,7 @@ else{
     bindPowerEvents(powerMonitor,{collector,automation,onSuspend:()=>{developerTools.event({area:'process',phase:'suspend',site:''});registration.cancel();catalogQueue.clear({keepRunning:true});credentials.cancel();},onResume:()=>{catalogQueue.pump();developerTools.event({area:'process',phase:'resume',site:''});}});
     tray=new Tray(nativeImage.createFromPath(fileURLToPath(new URL('../ui/tray.png',import.meta.url))));
     tray.setToolTip(EDITION.name);tray.on('double-click',showControl);updateTray();
-    if(!terms.accepted||openControlOnStart||updater.guarded)showControl();
+    if(dataAccess.failed&&!state.snapshot().paused)stopAutomation();
+    if(!terms.accepted||openControlOnStart||updater.guarded||dataAccess.failed)showControl();
   }).catch(()=>app.quit());
 }
