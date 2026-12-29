@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {formatPcSchedule} from '../src/catalog-format.js';
+import {sanitiseResult} from '../src/catalog-store.js';
 const date='2026-10-26';
 test('copy includes only selected sites and never certifies failed empty pages',()=>{
  const text=formatPcSchedule(date,['doctorville'],{doctorville:{status:'login',coverage:false,events:[]}});
@@ -12,6 +13,16 @@ test('compact schedule retains Hanmi grouping and manual registration status',()
   {site:'hmp',date,time:'13:10',title:'신청 강의',registrationStatus:'registered'},
  ]}};
  const text=formatPcSchedule(date,['hmp'],result);assert.match(text,/1310 한미\n/);assert.doesNotMatch(text,/한미2|미신청/);
+});
+test('Hanmi registration wins for same-title lectures in the same slot in either order',()=>{
+ const lecture=(id,registrationStatus)=>({site:'hmp',date,time:'13:10',title:'같은 제목',id,registrationStatus,
+  lectureIdentity:{schemaVersion:1,kind:'schedule',source:'hmp_go_detail',id}});
+ const a=lecture('101','not_registered'),b=lecture('102','registered');
+ for(const events of [[a,b],[b,a]]){
+  const hmp=sanitiseResult('hmp',date,{status:'review',events});
+  assert.equal(hmp.events.length,2);
+  assert.match(formatPcSchedule(date,['hmp'],{hmp}),/^1310 한미$/m);
+ }
 });
 test('stale lecture rows remain visible with an explicit saved-list warning',()=>{
  const result={doctorville:{status:'login',coverage:false,stale:true,events:[{site:'doctorville',date,time:'13:00',title:'저장 강의'}]}};

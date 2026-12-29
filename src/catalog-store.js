@@ -48,6 +48,7 @@ function scopeOf(inspection,coverage,site,date){
 const validDate=date=>{try{kstInstant(date,'00:00');return true;}catch{return false;}};
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const clone=value=>structuredClone(value);
+const finishedList=(status,reason)=>['ok','review'].includes(status)&&['list_read','list_unconfirmed'].includes(reason);
 
 function cleanEvent(site,date,event){
  if(!event||event.site!==site||event.date!==date||typeof event.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(event.time)||typeof event.title!=='string')return null;
@@ -90,8 +91,8 @@ export function sanitiseResult(site,date,raw,now=Date.now()){
  if(docpleConflicts.size){rejected+=docpleConflicts.size;for(let i=events.length-1;i>=0;i--)if(docpleConflicts.has(events[i].id))events.splice(i,1);}
  if(!valid||rejected){status='review';reason='invalid_response';}
  events.sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
- const coverage=valid&&!rejected&&raw.coverage===true,inspection=inspectResult(raw);
- return {site,date,status,reason,coverage,scope:scopeOf(inspection,coverage,site,date),inspection,events,checkedAt:now,stale:false};
+ const finished=finishedList(status,reason),coverage=valid&&finished&&raw.coverage===true,inspection=inspectResult(raw);
+ return {site,date,status,reason,coverage,scope:finished?scopeOf(inspection,coverage,site,date):'unconfirmed',inspection,events,checkedAt:now,stale:false};
 }
 
 function persist(file,data){
@@ -142,6 +143,9 @@ export class CatalogStore{
  view(date){if(!validDate(date))throw Error('invalid_date');return clone(this.#data.snapshots[date]??{date,results:{}});}
  record(site,date,raw,now=Date.now()){
   const fresh=sanitiseResult(site,date,raw,now),old=this.#data.snapshots[date]?.results[site];
+  // A normal partial list can replace older rows. A failed read can also
+  // report "review", but cannot establish that unseen lectures disappeared.
+  const finishedRead=finishedList(fresh.status,fresh.reason);
   if(site==='dtalks'){
    if(['login','blocked','error','review'].includes(fresh.status)&&!fresh.coverage)fresh.lastFailure={reason:fresh.reason,checkedAt:fresh.checkedAt,inspection:fresh.inspection};
    else if(old?.lastFailure)fresh.lastFailure=clone(old.lastFailure);
@@ -151,7 +155,7 @@ export class CatalogStore{
   if(site==='dtalks'&&old?.events.length){
    const d=raw?.diagnostics,proof=d?.dtalksSchedule;
    const starts=[...new Set(fresh.events.map(e=>e.time))].sort();
-   const authoritative=raw.done===true&&['ok','review'].includes(fresh.status)&&fresh.scope==='calendar_checked'&&fresh.coverage&&
+   const authoritative=raw.done===true&&finishedRead&&fresh.scope==='calendar_checked'&&fresh.coverage&&
     d?.calendarDate===date&&d.calendarMonth===date.slice(0,7)&&d.stopReason==='selected_month_calendar'&&
     d.calendarChecked===true&&d.calendarStatus==='checked'&&d.calendarEmpty===(fresh.events.length===0)&&
     proof?.schemaVersion===1&&proof.targetDate===date&&proof.unresolvedRows===0&&Array.isArray(proof.starts)&&
@@ -169,9 +173,7 @@ export class CatalogStore{
   }
   // An interrupted read may contain just the first page. Keep unobserved
   // same-day rows for display while treating the combined list as stale.
-  const interrupted=['cancelled','login','blocked'].includes(fresh.status)||
-   ['network_error','connection_context_changed','time_limit','navigation_changed','application_exit'].includes(fresh.reason);
-  if(interrupted&&fresh.events.length&&old?.events.length&&!fresh.stale){
+  if(!finishedRead&&fresh.events.length&&old?.events.length&&!fresh.stale){
    const identity=event=>event.lectureIdentity?JSON.stringify(event.lectureIdentity):event.id;
    const seen=new Set(fresh.events.map(identity));
    const retained=old.events.filter(event=>!seen.has(identity(event)));
@@ -182,7 +184,7 @@ export class CatalogStore{
     fresh.coverage=false;fresh.scope='unconfirmed';
    }
   }
-  const verifiedEmpty=fresh.events.length===0&&(fresh.scope==='ongoing_recruiting'||fresh.coverage&&(fresh.status==='ok'||fresh.status==='review'&&['list_checked','date_range_checked','calendar_checked'].includes(fresh.scope)));
+  const verifiedEmpty=finishedRead&&(fresh.scope==='ongoing_recruiting'||fresh.coverage&&(fresh.status==='ok'||['list_checked','date_range_checked','calendar_checked'].includes(fresh.scope)));
   if(!fresh.events.length&&!verifiedEmpty&&old?.events.length){fresh.events=clone(old.events);fresh.stale=true;fresh.previousCheckedAt=old.previousCheckedAt??old.checkedAt;}
   const next=clone(this.#data);next.snapshots[date]??={date,results:{}};next.snapshots[date].results[site]=fresh;
   const keep=new Set([date,...Object.keys(next.snapshots).filter(day=>day!==date).sort().reverse().slice(0,7)]);

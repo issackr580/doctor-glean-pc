@@ -11,9 +11,10 @@ export function formatPcSchedule(date,selected,results,quiz,now=Date.now()){
     Array.isArray(quiz.answers)&&quiz.answers.length>0&&quiz.answers.length<=20&&Array.from(quiz.answers).every(n=>Number.isInteger(n)&&n>=1&&n<=10)){
   lines.unshift('닥터빌 퀴즈 정답 '+quiz.answers.join(', '),'');
  }
- const events=dedupe(selected.flatMap(id=>results[id]?.events??[])).filter(event=>event.date===date&&selected.includes(event.site));
+ const events=selected.flatMap(id=>results[id]?.events??[]).filter(event=>event.date===date&&selected.includes(event.site));
  const buckets=new Map(),add=(time,rows)=>buckets.set(time,[...(buckets.get(time)??[]),...rows]);
- for(const event of events)if(event.site!=='hmp')add(event.time,[event]);
+ for(const event of dedupe(events.filter(event=>event.site!=='hmp')))add(event.time,[event]);
+ // Distinct Hanmi IDs can share a title and time. Resolve registration across the whole slot.
  for(const group of timeGroups(events.filter(event=>event.site==='hmp')))add(hmpTime(group),group);
  for(const [time,group] of [...buckets].sort(([a],[b])=>a.localeCompare(b))){
   const labels=[];
