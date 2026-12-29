@@ -115,8 +115,7 @@ export function renderCredentials(value){
 export function openCredential(site){dialogGeneration++;currentSite=site;document.getElementById('credential-result').textContent='';clearCandidate();display();dialog().showModal();}
 export function setupCredentials(bridge,refreshState){
  api=bridge;refresh=refreshState;
- const clear=()=>{document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';};
- const hide=()=>{clearTimeout(waitTimer);clear();dialog().close();};
+ const hide=()=>{clearTimeout(waitTimer);clearCandidate();dialog().close();};
  const close=()=>{
   const task=verification;
   verification=null;hide();
@@ -141,7 +140,7 @@ export function setupCredentials(bridge,refreshState){
  const manual=document.getElementById('credential-manual-login');
  manual.onclick=()=>{
   if(manual.hidden||manual.disabled)return;
-  const site=currentSite;clear();
+  const site=currentSite;clearCandidate();
   const alreadyOpen=state.sites.find(row=>row.id===site)?.open===true;
   return perform(()=>alreadyOpen?api.openSite(site):api.openLogin(site),result=>{
    if(result?.ok){hide();return '';}
@@ -153,7 +152,8 @@ export function setupCredentials(bridge,refreshState){
  document.getElementById('credential-form').onsubmit=event=>{
   event.preventDefault();if(busy||!dialog().open||document.getElementById('credential-save').disabled)return;
   let id=document.getElementById('credential-id').value,password=document.getElementById('credential-password').value;const automatic=document.getElementById('credential-new-automatic').checked,site=currentSite;
-  clear();
+  // The opt-in belongs to this submission. A new draft can start before the reply.
+  clearCandidate();
   return perform(requestId=>{
    try{return api.saveCredential(site,id,password,automatic,requestId);}
    finally{id='';password='';}

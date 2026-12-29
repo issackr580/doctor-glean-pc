@@ -86,6 +86,35 @@ test('a completed validation cannot cancel the next recovery while its save repl
  work.resolve({status:'saved'});await done;
  assert.deepEqual(cancels,[]);
 });
+test('a submitted account consumes its opt-in and a late reply preserves the next draft and choice',async t=>{
+ const saved=[],grants=[],pending=Promise.withResolvers();
+ const field=credentialDialog(t,{
+  async saveCredential(site,id,password,automatic){
+   grants.push(automatic);
+   if(grants.length===2)await pending.promise;
+   saved[0]={site,automatic};return {status:'saved'};
+  },
+  setCredentialAutomatic(site,automatic){saved[0]={site,automatic};return {ok:true};},
+ },saved);
+ const id=field('credential-id'),password=field('credential-password'),optIn=field('credential-new-automatic');
+ const existing=field('credential-enable'),submit=()=>field('credential-form').onsubmit({preventDefault(){}});
+ id.value=account.id+'A';password.value=account.password;optIn.checked=true;
+ await submit();
+ assert.equal(existing.checked,true);
+ existing.checked=false;await existing.onchange({target:existing});
+ assert.equal(saved[0].automatic,false);
+ id.value=account.id+'B';password.value=account.password;
+ const saving=submit(),cleared=!id.value&&!password.value&&!optIn.checked;
+ id.value=account.id+'C';password.value=account.password;optIn.checked=true;
+ pending.resolve();await saving;
+ assert.deepEqual(grants,[true,false]);
+ assert.ok(cleared);
+ assert.equal(existing.checked,false);
+ assert.ok(id.value===account.id+'C'&&password.value===account.password&&optIn.checked);
+ await submit();
+ assert.deepEqual(grants,[true,false,true]);
+ assert.equal(optIn.checked,false);
+});
 test('an unavailable vault clears the replacement form without blocking deletion or opt-out',t=>{
  const site='docple',saved={site,automatic:true};
  let requests=0;
@@ -188,6 +217,17 @@ test('a late manual login success cannot close a reopened dialog for the same si
  assert.equal(field('credential-dialog').open,false);
  assert.equal(field('credential-id').value,'');
  assert.deepEqual(calls,['docple','docple']);
+});
+test('a failed manual login switch leaves no opt-in from the discarded account',async t=>{
+ const field=credentialDialog(t,{openLogin:()=>({ok:false,reason:'window_unavailable'})},[]);
+ const id=field('credential-id'),password=field('credential-password'),optIn=field('credential-new-automatic');
+ id.value=account.id;password.value=account.password;optIn.checked=true;
+ await field('credential-manual-login').onclick();
+ assert.equal(field('credential-dialog').open,true);
+ assert.ok(!id.value&&!password.value);
+ assert.equal(optIn.checked,false);
+ optIn.checked=true;field('credential-close').onclick();
+ assert.equal(optIn.checked,false);
 });
 for(const requested of [false,true])test('saved account recovery toggle sends '+requested+' before the busy redraw and restores the saved choice on failure',async t=>{
  const site='docple',saved={site,automatic:!requested},writes=[];

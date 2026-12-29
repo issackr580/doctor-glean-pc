@@ -390,6 +390,7 @@ async function mainIpc(){
   await revokedDiagnosticReports(call,evaluate);
   await rejectedCredential(call,remotePreferences);
   await credentialCancellation(call);
+  await credentialConsent(call,evaluate);
   await failedDataRestriction(call,evaluate,remotePreferences);
   await failedSurveyOptout(call,evaluate);
   await reportPreviewCases(call,evaluate);
@@ -519,6 +520,44 @@ async function credentialCancellation(call){
   vault.available=available;runner.run=run;
  }
  equal((await saving).status,'cancelled');
+}
+
+async function credentialConsent(call,evaluate){
+ const vault=(await load('credential-vault')).CredentialVault.prototype;
+ const manager=(await load('credential-manager')).CredentialManager.prototype;
+ const available=vault.available,save=manager.save,choices=[],release=Promise.withResolvers();
+ // Exercise the actual dialog and IPC, with no DPAPI operation or login.
+ vault.available=()=>true;
+ manager.save=async(site,_id,_password,automatic)=>{
+  choices.push([site,automatic]);
+  if(choices.length===1)await release.promise;
+  return {status:'saved'};
+ };
+ const ready=()=>evaluate('document.getElementById("credential-dialog").open&&!document.getElementById("credential-save").disabled');
+ try{
+  await call('setPaused(true)');
+  await evaluate(`document.getElementById('tab-sites').click();
+   [...document.querySelector('#sites input[data-site="hmp"]').closest('.site').querySelectorAll('button')]
+    .find(b=>b.textContent==='계정 저장·복구').click();void 0`);
+  await until(ready);
+  await evaluate(`document.getElementById('credential-id').value='synthetic-first';
+   document.getElementById('credential-password').value='synthetic';
+   document.getElementById('credential-new-automatic').click();
+   document.getElementById('credential-form').requestSubmit()`);
+  await until(()=>choices.length===1);
+  equal(await evaluate('document.getElementById("credential-new-automatic").checked'),false);
+  await evaluate(`document.getElementById('credential-id').value='synthetic-next';
+   document.getElementById('credential-password').value='synthetic';void 0`);
+  release.resolve();await until(ready);
+  equal(await evaluate('document.getElementById("credential-id").value==="synthetic-next"'),true);
+  await evaluate('document.getElementById("credential-form").requestSubmit()');
+  await until(()=>choices.length===2);await until(ready);
+  equal(choices,[['hmp',true],['hmp',false]]);
+ }finally{
+  release.resolve();vault.available=available;manager.save=save;
+  await evaluate('document.getElementById("credential-close").click();void 0');
+  await call('setPaused(true)');
+ }
 }
 
 async function failedDataRestriction(call,evaluate,remotePreferences){
