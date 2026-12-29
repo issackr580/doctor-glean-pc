@@ -731,6 +731,10 @@ try{
   requests.length===beforeMidnight&&await evaluate(`document.getElementById('query-date').value===${JSON.stringify(tomorrow)} &&
    document.getElementById('memo-date').dateTime===${JSON.stringify(tomorrow)} &&
    document.getElementById('medigate-month').dateTime===${JSON.stringify(tomorrow.slice(0,7))}`));
+ check('the new day starts without showing the previous preflight batch in the control or its report',
+  !(await state()).automation.preflight&&
+  !JSON.parse((await evaluate('window.doctorGlean.previewReport()')).text).automation.preflight&&
+  await evaluate(`document.getElementById('entry-results').textContent.includes('예정 예약을 최대 40건')`));
  check('midnight keeps the expired memo available for copying without saving it',
   await evaluate(`document.getElementById('date-memo').value==='' && document.getElementById('save-memo').disabled &&
    !document.getElementById('expired-memo').hidden && document.getElementById('expired-memo-text').value==='SYNTHETIC_OVERNIGHT'`) &&

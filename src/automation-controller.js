@@ -18,6 +18,7 @@ export class AutomationController{
  #automaticReads=[];
  #cancelledBatches=0;
  #surveySettingsFailed=false;
+ #preflight;
  constructor({file,ledger,permitted=()=>true,createPage,createInspectionPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange=()=>{},onEvent=()=>{},onError=()=>{},now=Date.now,traceEntry,observeEntry,medigateCounter,entryContextEpoch=()=>0,dataEnabledAt=()=>0,executionAllowed=()=>true,followupAllowed=()=>true,surveyAllowed=()=>false,surveyContext=()=>'',notifySurvey,options=new PcOptions(join(dirname(file),'pc-options-v1.json'))}){
   Object.assign(this,{ledger,permitted,createPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange,onError,now,dataEnabledAt,executionAllowed,followupAllowed});this.store=new WorkflowStore(file,{now,policyConsumed:j=>Object.values(ledger.snapshot().jobs).some(r=>r.site==='hmp'&&r.target===j.key&&r.slot===j.slot&&r.dueAt===j.due)});this.options=options;this.active=null;this.pendingDaily=[];this.followupReads=[];this.closed=false;
   this.quizSchedule=new IntermdFollowupSchedule(join(dirname(file),'morning-schedule-v1.json'));this.store.recover();
@@ -61,12 +62,17 @@ export class AutomationController{
   try{return await this.entry.preflight(key);}
   finally{this.active=null;this.onChange();this.tick();}
  }
+ get preflightProgress(){
+  // A response or state request can cross midnight before the scheduler ticks.
+  if(this.#preflight?.date===kstDate(this.now()))return this.#preflight.progress;
+ }
  async preflightUpcoming(){
   if(this.closed||this.busy||this.catalogBusy())return {ok:false,reason:'busy'};
   const now=this.now(),date=kstDate(now),keys=this.store.entries(date).filter(job=>automaticEntrySite(job.site)&&job.status==='reserved'&&job.start>now&&this.store.entrySites().includes(job.site)).sort((a,b)=>a.start-b.start).slice(0,40).map(job=>job.key);
   const controller=new AbortController();this.preflightBatch=controller;this.active='preflight';
   const timer=setTimeout(()=>{controller.abort();this.entry.cancel();},120000);timer.unref?.();
-  const progress={running:true,total:keys.length,completed:0,skipped:0,ready:0,waiting:0,login:0,unresolved:0,reason:'running'};this.preflightProgress=progress;this.onChange();
+  const progress={running:true,total:keys.length,completed:0,skipped:0,ready:0,waiting:0,login:0,unresolved:0,reason:'running'};
+  this.#preflight={date,progress};this.onChange();
   try{
    for(const key of keys){
     if(this.closed||controller.signal.aborted||kstDate(this.now())!==date||this.now()-now>=120000){progress.reason='cancelled';break;}

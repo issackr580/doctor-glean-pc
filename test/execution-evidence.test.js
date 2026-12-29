@@ -114,6 +114,39 @@ test('batch preflight checks upcoming reservations with zero dispatches and unch
  assert.deepEqual(controller.snapshot().preflight,{running:false,total:2,completed:2,skipped:0,ready:2,waiting:0,login:0,unresolved:0,reason:'finished'});
  assert.deepEqual(controller.store.entries().map(({key,status,due})=>({key,status,due})),before);assert.equal(pages.length,2);assert.ok(pages.every(p=>p.closed));assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);
 });
+test('Korean midnight retires completed preflight counts while preserving the previous receipts',async t=>{
+ const s=setup(t),controller=batchController(t,s,async()=>page(async()=>({status:'ready',targetMatched:true,entryControls:1})),{executionAllowed:()=>false});
+ controller.entry.sleep=s.clock.sleep;
+ await controller.preflightUpcoming();
+ const before=controller.store.entries(date);
+ assert.equal(controller.snapshot().preflight.ready,2);assert.equal(controller.diagnostics().preflight.ready,2);
+ s.clock.set(at('00:00')+86_400_000);controller.tick();
+ const next=kstDate(s.clock.now());
+ controller.entry.reserveCatalog(next,{medigate:{status:'review',events:[{...s.event,date:next}]}});
+ assert.equal(controller.snapshot().entries.length,1);
+ assert.equal(controller.snapshot().preflight,undefined);assert.equal(controller.diagnostics().preflight,undefined);
+ await controller.preflightUpcoming();
+ assert.equal(controller.snapshot().preflight.ready,1);assert.equal(controller.diagnostics().preflight.total,1);
+ const reopened=new WorkflowStore(join(s.root,'workflows.json'),{now:s.clock.now});
+ assert.deepEqual(reopened.entries(date),before);assert.deepEqual(s.ledger.snapshot().jobs,{});
+});
+test('a preflight response crossing Korean midnight cannot publish prior-day progress even before the next tick',async t=>{
+ const s=setup(t),late=Promise.withResolvers();
+ let reads=0;
+ const controller=batchController(t,s,async()=>page(async()=>{reads++;return late.promise;}),{executionAllowed:()=>false});
+ controller.entry.reserveCatalog(date,{medigate:{status:'review',events:[{...s.event,time:'23:59',title:'자정 전 강의'}]}});
+ s.clock.set(at('23:58:59'));
+ const before=controller.store.entries(date),checking=controller.preflightUpcoming();
+ await new Promise(resolve=>setImmediate(resolve));
+ try{
+  assert.equal(controller.snapshot().preflight.running,true);assert.equal(reads,1);
+  s.clock.set(at('00:00')+86_400_000);
+  assert.equal(controller.snapshot().preflight,undefined);assert.equal(controller.diagnostics().preflight,undefined);
+ }finally{late.resolve({status:'ready',targetMatched:true,entryControls:1});await checking;}
+ assert.equal(controller.snapshot().preflight,undefined);assert.equal(controller.diagnostics().preflight,undefined);
+ assert.equal(controller.busy,false);assert.equal(reads,1);
+ assert.deepEqual(controller.store.entries(date),before);assert.deepEqual(s.ledger.snapshot().jobs,{});
+});
 test('a due entry aborts the batch and cannot start its next inspection page',async t=>{
  const s=setup(t);s.ledger.setPaused(false);let reads=0,deliver;
  const controller=batchController(t,s,async()=>page(async()=>{reads++;return new Promise(resolve=>{deliver=resolve;});}));
