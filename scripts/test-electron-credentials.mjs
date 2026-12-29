@@ -34,6 +34,14 @@ const inputs={
 const shell=body=>'<!doctype html><html><meta charset="utf-8"><body>'+body+'</body></html>';
 async function run(){
  await app.whenReady();
+ // A new WebContents can report no URL and no main-frame load before navigation starts.
+ const initialPartition='uncommitted-'+randomUUID(),login='https://www.dtalks.kr/login.do';
+ await session.fromPartition(initialPartition).protocol.handle('https',()=>new Response(shell(inputs.dtalks),{headers:{'content-type':'text/html; charset=utf-8'}}));
+ const initial=new AutomationPage('dtalks',new AbortController().signal,{...remotePreferences('dtalks'),partition:initialPartition});
+ try{
+  const [first]=await Promise.all([initial.ready(),initial.load(login)]);
+  check('a read scheduled before the first navigation waits for the loaded login document',first.url===login&&first.version===initial.version&&!initial.current.webContents.isLoadingMainFrame());
+ }finally{initial.close();}
  for(const scenario of ['cached','restore','post','expired-open','stuck','wrong_callback','candidate']){
   const partition='doctorville-settle-'+randomUUID(),profile=session.fromPartition(partition),file=join(root,'settle-'+scenario+'.json'),a=new CredentialAttempts(file),entry=CREDENTIAL_SITES.find(p=>p.id==='doctorville').entry,headers={'content-type':'text/html; charset=utf-8'};let sent=0,decrypted=0;
   const direct='/login/direct?ot=SYNTHETIC_PRIVATE_TOKEN';
