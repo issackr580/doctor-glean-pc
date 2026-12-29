@@ -21,7 +21,8 @@ export class DailyRunner{
   try{
    while(run.remaining.length&&allowed()){
     if(this.now()-began>540000)throw Error('time_limit');
-    if(this.shouldYield()){run.reason='entry_priority';break;}
+    // Between tasks there is no in-flight key to retry. Only the untouched queue remains.
+    if(this.shouldYield()){run.key='';run.site='';run.reason='entry_priority';break;}
     const key=run.remaining.shift(),task=taskByKey(key);run.key=key;run.site=task.site;run.claimSent=false;
     const features=this.store.features();if(!readOnly&&!this.taskSelected(key))continue;
     // The brand list has no passive receipt. Its recommendation opens a
