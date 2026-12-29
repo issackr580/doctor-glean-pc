@@ -36,6 +36,46 @@ function setup(t){
  return {controller,ledger,visits,actions,started:started.promise,release:release.resolve,nextDay:()=>{time+=86400000;}};
 }
 
+test('disabling an unrelated automation does not drop a manual status check in progress',async t=>{
+ const s=setup(t);
+ s.controller.store.setFeature('brand',true);
+ s.controller.requestDaily({keys:['doctorville:attendance','hmp:capsule'],readOnly:true});
+ await s.started;
+ s.controller.setFeature('brand',false);
+ s.release();await flush();
+ assert.deepEqual(s.visits,[['doctorville',true],['hmp',true]]);
+ assert.deepEqual(s.actions,[]);
+});
+
+test('explicit stop still cancels a manual status check and its pending sites',async t=>{
+ const s=setup(t);
+ s.controller.requestDaily({keys:['doctorville:attendance','hmp:capsule'],readOnly:true});
+ await s.started;
+ s.controller.cancel();s.release();await flush();
+ assert.deepEqual(s.visits,[['doctorville',true]]);
+ assert.deepEqual(s.actions,[]);
+});
+
+test('an automatic follow-up never inherits a separate manual check permission across resume',async t=>{
+ const s=setup(t);
+ s.controller.catalogBusy=()=>true;
+ s.controller.requestDaily({keys:['doctorville:attendance','keymedi:attendance'],readOnly:true,automatic:true});
+ s.controller.requestDaily({keys:['keymedi:attendance','hmp:capsule'],readOnly:true});
+ s.ledger.setPaused(true);s.ledger.setPaused(false);
+ s.controller.catalogBusy=()=>false;s.release();s.controller.tick();await flush();
+ assert.deepEqual(s.visits,[['keymedi',true],['hmp',true]]);
+ assert.deepEqual(s.actions,[]);
+});
+
+test('an automatic follow-up already at a site stops before visiting another site when paused',async t=>{
+ const s=setup(t);
+ s.controller.requestDaily({keys:['doctorville:attendance','hmp:capsule'],readOnly:true,automatic:true});
+ await s.started;
+ s.ledger.setPaused(true);s.release();await flush();
+ assert.deepEqual(s.visits,[['doctorville',true]]);
+ assert.deepEqual(s.actions,[]);
+});
+
 test('yielding to an entry never turns a queued status check into an attendance claim',async t=>{
  const s=setup(t);
  s.controller.requestDaily({keys:['doctorville:attendance']});

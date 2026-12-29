@@ -15,6 +15,7 @@ import {IntermdFollowupSchedule} from './morning-schedule.js';
 export class AutomationController{
  #dailyDate;
  #dailyEpoch;
+ #automaticReads=[];
  #cancelledBatches=0;
  constructor({file,ledger,permitted=()=>true,createPage,createInspectionPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange=()=>{},onEvent=()=>{},onError=()=>{},now=Date.now,traceEntry,observeEntry,medigateCounter,entryContextEpoch=()=>0,dataEnabledAt=()=>0,executionAllowed=()=>true,followupAllowed=()=>true,surveyAllowed=()=>false,surveyContext=()=>'',notifySurvey,options=new PcOptions(join(dirname(file),'pc-options-v1.json'))}){
   Object.assign(this,{ledger,permitted,createPage,isManualOpen,catalog,catalogBusy,queueCatalog,yieldCatalog,onChange,onError,now,dataEnabledAt,executionAllowed,followupAllowed});this.store=new WorkflowStore(file,{now,policyConsumed:j=>Object.values(ledger.snapshot().jobs).some(r=>r.site==='hmp'&&r.target===j.key&&r.slot===j.slot&&r.dueAt===j.due)});this.options=options;this.active=null;this.pendingDaily=[];this.followupReads=[];this.closed=false;
@@ -40,7 +41,7 @@ export class AutomationController{
  enableLounge(){this.store.saveLoungeConsent(true);this.rearm();this.onChange();this.tick();}
  snapshot(){return {features:this.store.features(),entrySites:this.store.entrySites(),automaticEntrySites:this.store.entrySites().filter(automaticEntrySite),today:this.store.day(),entries:this.store.entries(),surveys:this.survey.snapshot(),surveySettings:this.survey.settings(),surveyStorageUnavailable:!!this.survey.failed,daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:this.queuedDaily,...this.loungeState(),storageUnavailable:this.store.failed||this.options.failed};}
  diagnostics(){return {...this.store.diagnostics(),storageUnavailable:this.store.failed||this.options.failed,surveys:this.survey.snapshot({diagnostics:true}),quizFuses:this.quiz.fuses.summary(),daily:this.daily.snapshot(),preflight:this.preflightProgress,active:this.active??'',queuedDaily:this.queuedDaily,...this.loungeState(),lounge:{...loungeReport(this.store.day().lounge),evidenceUnavailable:!!(this.store.loungeEvidence.unavailable||this.store.loungeSettings.timingUnavailable)}};}
- setFeature(key,value){if(key==='lounge'&&value===false)this.lounge.cancel();this.store.setFeature(key,value);if(!value){if(key==='entry')this.entry.cancel();if(['dailyClaim','quizAuto','brand'].includes(key))this.daily.cancel();}this.rearm();if(key==='entry'&&value)this.entry.reserveCatalog(kstDate(this.now()),this.catalog(kstDate(this.now())));this.onChange();this.tick();}
+ setFeature(key,value){if(key==='lounge'&&value===false)this.lounge.cancel();this.store.setFeature(key,value);if(!value){if(key==='entry')this.entry.cancel();if(['dailyClaim','quizAuto','brand'].includes(key))this.daily.cancelAutomatic();}this.rearm();if(key==='entry'&&value)this.entry.reserveCatalog(kstDate(this.now()),this.catalog(kstDate(this.now())));this.onChange();this.tick();}
  setEntrySites(ids){this.store.setEntrySites(ids);this.onChange();this.tick();}
  setSurveySettings(settings){this.survey.setSettings(settings);}
  async preflightEntry(key){
@@ -77,25 +78,31 @@ export class AutomationController{
   }finally{clearTimeout(timer);progress.running=false;this.preflightBatch=null;this.active=null;this.onChange();this.tick();}
  }
  // Keep status checks out of the action queue, including across entry interruptions.
- get queuedDaily(){return [...new Set([...this.pendingDaily,...this.followupReads])];}
+ get queuedDaily(){return [...new Set([...this.pendingDaily,...this.followupReads,...this.#automaticReads])];}
  #alignDailyQueue(now){
   const date=kstDate(now),epoch=this.ledger.activeEpoch;
   if(this.#dailyDate!==date)this.followupReads=[];
-  if(this.#dailyDate!==date||this.#dailyEpoch!==epoch)this.pendingDaily=[];
+  if(this.#dailyDate!==date||this.#dailyEpoch!==epoch){this.pendingDaily=[];this.#automaticReads=[];}
   this.#dailyDate=date;this.#dailyEpoch=epoch;
  }
- #enqueueDaily(keys,readOnly,front=false){
-  const pending=readOnly?this.followupReads:this.pendingDaily;
-  const combined=[...new Set(front?[...keys,...pending]:[...pending,...keys])];
-  if(readOnly)this.followupReads=combined;
-  else this.pendingDaily=combined;
+ #enqueueDaily(keys,{readOnly,automatic},front=false){
+  const merge=pending=>[...new Set(front?[...keys,...pending]:[...pending,...keys])];
+  if(!readOnly)this.pendingDaily=merge(this.pendingDaily);
+  else{
+   // A manual check supersedes only matching follow-ups. Other sites still require their grant.
+   if(automatic)this.#automaticReads=merge(this.#automaticReads);
+   else this.followupReads=merge(this.followupReads);
+   this.#automaticReads=this.#automaticReads.filter(key=>!this.followupReads.includes(key));
+  }
  }
- requestDaily({readOnly=false,keys=DAILY_TASKS.map(task=>task.key)}={}){
-  if(!readOnly&&!this.allowed())return {ok:false,reason:'paused'};
-  if(!readOnly)keys=keys.filter(key=>this.daily.taskSelected(key));
+ requestDaily({readOnly=false,automatic=false,keys=DAILY_TASKS.map(task=>task.key)}={}){
+  if(!readOnly||automatic){
+   if(!this.allowed())return {ok:false,reason:'paused'};
+   keys=keys.filter(key=>this.daily.taskSelected(key));
+  }
   if(!keys.length)return {ok:false,reason:'no_selection'};
   this.#alignDailyQueue(this.now());
-  this.#enqueueDaily(keys,readOnly);
+  this.#enqueueDaily(keys,{readOnly,automatic});
   this.onChange();this.tick();return {ok:true};
  }
  quick(){
@@ -128,7 +135,7 @@ export class AutomationController{
   this.onChange();this.tick();
  }
  manualOpened(site){this.daily.manualOpened(site);this.entry.manualOpened(site);this.lounge.manualOpened(site);if(site==='doctorville')this.survey.cancel();}
- cancel(reason='cancelled'){this.#cancelledBatches++;this.preflightBatch?.abort();this.pendingDaily=[];this.followupReads=[];this.daily.cancel(reason);this.entry.cancel();this.lounge.cancel();this.survey.cancel();this.onChange();}
+ cancel(reason='cancelled'){this.#cancelledBatches++;this.preflightBatch?.abort();this.pendingDaily=[];this.followupReads=[];this.#automaticReads=[];this.daily.cancel(reason);this.entry.cancel();this.lounge.cancel();this.survey.cancel();this.onChange();}
  suspended(){this.sleeping=true;this.cancel('suspended');this.rearm();}
  resumed(){this.sleeping=false;this.rearm();this.survey.rearm();this.tick();}
  async #work(kind,work,{priority=false}={}){
@@ -164,30 +171,33 @@ export class AutomationController{
    if(prep){this.#work('prepare',()=>this.entry.run(prep,{prepare:true}));return;}
    const revision=this.allowed()&&features.entry?this.entry.revisionDue():null;
    if(revision){this.#work('schedule',()=>this.entry.reviseSchedule(revision.key));return;}
-   if(!this.pendingDaily.length&&!this.followupReads.length&&this.allowed()&&features.dailyClaim&&this.daily.taskSelected('intermd:quiz')){
+   const queued=this.pendingDaily.length||this.followupReads.length||this.#automaticReads.length;
+   if(!queued&&this.allowed()&&features.dailyClaim&&this.daily.taskSelected('intermd:quiz')){
     const date=kstDate(now),quiz=this.store.day(date).daily['intermd:quiz'],due=this.quizSchedule.quizDue(date);
     if(due>this.dataEnabledAt()&&now>=due&&now<kstInstant(date,'08:20')&&quiz?.status==='scheduled'&&quiz.checkedAt<kstInstant(date,'08:00')&&this.followupAllowed()){
      const job={...dailyTicket({site:'intermd',kind:'quiz'},date,96,now),dueAt:due,deadline:kstInstant(date,'08:20')-1};
      if(!this.ledger.consumed(job)){
       const ticket=this.ledger.reserve(job,now);
       if(ticket&&this.ledger.beginDispatch(ticket,now)){
-       this.#work('daily',async()=>{try{await this.daily.run(['intermd:quiz'],{readOnly:true});}finally{this.ledger.finish(ticket,'unknown',this.now());}});return;
+       this.#work('daily',async()=>{try{await this.daily.run(['intermd:quiz'],{readOnly:true,automatic:true});}finally{this.ledger.finish(ticket,'unknown',this.now());}});return;
       }
      }
     }
    }
-   if(this.pendingDaily.length||this.followupReads.length){
-    const readOnly=!this.pendingDaily.length,keys=readOnly?this.followupReads:this.pendingDaily;
-    if(readOnly)this.followupReads=[];
-    else this.pendingDaily=[];
-    if(!readOnly&&!this.allowed())return;
+   if(queued){
+    const readOnly=!this.pendingDaily.length,automatic=!readOnly||!this.followupReads.length;
+    let keys;
+    if(!readOnly){keys=this.pendingDaily;this.pendingDaily=[];}
+    else if(automatic){keys=this.#automaticReads;this.#automaticReads=[];}
+    else{keys=this.followupReads;this.followupReads=[];}
+    if(automatic&&!this.allowed())return;
     const epoch=this.#dailyEpoch,date=this.#dailyDate,generation=this.#cancelledBatches;
     this.#work('daily',async()=>{
-     const result=await this.daily.run(keys,{readOnly});
+     const result=await this.daily.run(keys,{readOnly,automatic});
      if(result.reason!=='entry_priority'||generation!==this.#cancelledBatches||date!==kstDate(this.now()))return;
-     if(!readOnly&&(!this.allowed()||this.ledger.activeEpoch!==epoch))return;
+     if(automatic&&(!this.allowed()||this.ledger.activeEpoch!==epoch))return;
      const remaining=result.key?[result.key,...result.remaining]:result.remaining;
-     this.#enqueueDaily(remaining,readOnly,true);
+     this.#enqueueDaily(remaining,{readOnly,automatic},true);
     });return;
    }
    const survey=this.survey.due(now);

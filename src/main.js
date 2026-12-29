@@ -682,7 +682,7 @@ function ipc(){
     catalogQueue.request(viewDate,[id],{joinRunning:true});return {ok:true};
   });
   registerIPC('pc:cancel-collection',()=>{catalogQueue.clear();collector.cancel();return {ok:true};});
-  registerIPC('pc:daily-selection',keys=>{attendanceSelectionEpoch++;catalogQueue.invalidateAutomatic();automation.daily.cancel();pcOptions.selectDaily(keys);syncResume();notify();return {ok:true};});
+  registerIPC('pc:daily-selection',keys=>{attendanceSelectionEpoch++;catalogQueue.invalidateAutomatic();automation.daily.cancelAutomatic();pcOptions.selectDaily(keys);syncResume();notify();return {ok:true};});
   registerIPC('pc:memo',(date,text)=>{if(!validQueryDate(date))return {ok:false};pcOptions.memo(date,text);notify();return {ok:true};});
   registerIPC('pc:medigate-counter-page',(url,month)=>{
     const current=kstDate().slice(0,7);
@@ -744,11 +744,11 @@ function ipc(){
    if(result.status!=='authenticated')return;
    sessionChange(site,{login:'authenticated',authSource:'verified_profile',checkedAt:Date.now(),lastError:''});
    await flushProfile(site);
-   if(catalog.selected().includes(site)&&(!automatic||resumeSelection.allows(site+':catalog'))){if(!validQueryDate(viewDate))viewDate=kstDate();catalogQueue.request(viewDate,[site]);}
+   if(catalog.selected().includes(site)&&(!automatic||resumeSelection.allows(site+':catalog'))){if(!validQueryDate(viewDate))viewDate=kstDate();catalogQueue.request(viewDate,[site],{automatic});}
    const daily=automation.store.day().daily;
    const keys=DAILY_TASKS.filter(task=>task.site===site&&(!automatic||resumeSelection.allows(task.key))&&pcOptions.snapshot().dailyKeys.includes(task.key)&&
     (daily[task.key]?.status==='login'||task.key==='docple:attendance'&&daily[task.key]?.status!=='complete')).map(task=>task.key);
-   if(keys.length)automation.requestDaily({readOnly:true,keys});
+   if(keys.length)automation.requestDaily({readOnly:true,automatic,keys});
   };
   const prepareCredential=id=>{if(!credentialSite(id))throw Error('invalid_site');if(collector.snapshot().running&&collector.snapshot().site===id)collector.cancel();automation.manualOpened(id);registration?.cancel(id);};
   registerIPC('pc:credential-save',async(site,id,password,automatic)=>{

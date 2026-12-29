@@ -11,13 +11,15 @@ export class DailyRunner{
  get busy(){return !!this.active;}
  get claimPending(){return !!this.active?.claimSent;}
  cancel(reason='cancelled'){const run=this.active;if(!run)return;run.reason=reason;run.controller.abort();run.page?.close();}
+ cancelAutomatic(){if(this.active?.automatic)this.cancel();}
  manualOpened(site){if(this.active?.site===site)this.cancel('manual_view_open');}
- async run(keys=DAILY_TASKS.map(task=>task.key),{readOnly=false}={}){
+ async run(keys=DAILY_TASKS.map(task=>task.key),{readOnly=false,automatic=false}={}){
   if(this.active)throw Error('operation_unavailable');
   const date=kstDate(this.now()),controller=new AbortController(),run={date,controller,page:null,site:'',key:'',claimSent:false,remaining:[...new Set(keys)].filter(key=>taskByKey(key)),reason:'finished'};
+  run.automatic=!readOnly||automatic;
   this.active=run;const began=this.now(),epoch=this.ledger.activeEpoch;let completed=0;
   const allowed=()=>this.active===run&&!controller.signal.aborted&&date===kstDate(this.now())&&!this.store.failed&&
-   (readOnly||epoch!==null&&epoch===this.ledger.activeEpoch);
+   (!run.automatic||epoch!==null&&epoch===this.ledger.activeEpoch);
   const publish=progress=>{this.last={running:true,date,key:run.key,site:run.site,completed,total:keys.length,reason:'running',progress,readOnly};this.onChange(this.snapshot());};
   try{
    while(run.remaining.length&&allowed()){
@@ -25,7 +27,7 @@ export class DailyRunner{
     // Between tasks there is no in-flight key to retry. Only the untouched queue remains.
     if(this.shouldYield()){run.key='';run.site='';run.reason='entry_priority';break;}
     const key=run.remaining.shift(),task=taskByKey(key);run.key=key;run.site=task.site;run.claimSent=false;
-    const features=this.store.features();if(!readOnly&&!this.taskSelected(key))continue;
+    const features=this.store.features();if(run.automatic&&!this.taskSelected(key))continue;
     // The brand list has no passive receipt. Its recommendation opens a
     // tracked detail page, so a status check must leave both rounds alone.
     const brand=task.kind.startsWith('brand');
