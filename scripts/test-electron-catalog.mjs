@@ -139,6 +139,34 @@ try{
  check('exact external entry host settings reject credential hosts',(await evaluate('window.doctorGlean.setEntryHosts([{host:"entry.example.com",http:false}])')).ok&&!(await evaluate('window.doctorGlean.setEntryHosts([{host:"www.keymedi.com",http:true}])')).ok&&(await state()).options.entryHosts[0].host==='entry.example.com');
  check('daily task selection is independent from catalog and entry',(await evaluate('window.doctorGlean.selectDaily(["doctorville:attendance"])')).ok&&(await state()).options.dailyKeys.length===1&&(await state()).automation.entrySites.length===6);
  await evaluate(`window.doctorGlean.selectDaily(${JSON.stringify(initial.options.dailyKeys)})`);
+ // Issue both clicks in one renderer turn, before either IPC response can redraw the controls.
+ const catalogChoices=s=>s.sites.filter(site=>site.catalog&&site.selected).map(site=>site.id);
+ for(const [group,original,read,restore] of [
+  ['daily-selection',initial.options.dailyKeys,s=>s.options.dailyKeys,'selectDaily'],
+  ['entry-sites',initial.automation.automaticEntrySites,s=>s.automation.automaticEntrySites,'setEntrySites'],
+ ]){
+  const selector='#'+group+' input:checked:not(:disabled)';
+  await until(()=>evaluate(`document.querySelectorAll('${selector}').length===${original.length}`));
+  const saved=await evaluate(`(async()=>{
+   const [first,second]=document.querySelectorAll('${selector}');
+   first.click();second.click();
+   return window.doctorGlean.state();
+  })()`);
+  check(group+' saves both rapid deselections before the next refresh',
+   read(saved).length===original.length-2&&read(saved).every(key=>original.includes(key))&&saved.paused);
+  await evaluate(`window.doctorGlean.${restore}(${JSON.stringify(original)})`);
+  await until(()=>evaluate(`document.querySelectorAll('${selector}').length===${original.length}`));
+ }
+ // The initial catalog has only two sites and must never be empty. Replace one with Hanmi.
+ const replacedSites=await evaluate(`(async()=>{
+  document.querySelector('#sites input[data-site="doctorville"]').click();
+  document.querySelector('#sites input[data-site="hmp"]').click();
+  return window.doctorGlean.state();
+ })()`);
+ check('two rapid changes replace one catalog selection and preserve the other',
+  JSON.stringify(catalogChoices(replacedSites).sort())==='["hmp","keymedi"]'&&replacedSites.paused);
+ await evaluate(`window.doctorGlean.selectSites(${JSON.stringify(catalogChoices(initial))})`);
+ await until(()=>evaluate(`document.querySelector('#sites input[data-site="doctorville"]').checked&&!document.querySelector('#sites input[data-site="hmp"]').checked`));
  check('edition metadata and application ID match',initial.edition===edition.id&&initial.applicationId===edition.appId&&initial.appName===edition.name);
  check('manual login retry gap matches the built edition while automatic and daily caps remain',initial.credentials.attempts.policy.manualGapMs===(edition.developer?3000:10000)&&initial.credentials.attempts.policy.automaticWindowLimit===3&&initial.credentials.attempts.policy.dailyLimit===10);
  check('another edition did not supply cached results',Object.keys(initial.results).length===0);

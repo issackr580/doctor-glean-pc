@@ -4,7 +4,7 @@ import {renderAutomation} from './automation-view.js';
 import {registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
 import {setupCredentials,renderCredentials,openCredential,credentialLabel,resultLabel,siteWaitLabel} from './credential-view.js';
 import {setupReports} from './report-view.js';
-import {setupPortOptions} from './port-options.js';
+import {checkboxSelection,setupPortOptions} from './port-options.js';
 import {setupUpdates} from './update-view.js';
 import {setupLounge} from './lounge-view.js';
 import {setupWindowsStartup} from './windows-startup-view.js';
@@ -187,11 +187,14 @@ async function refresh(){
   runState.textContent=!state.dataAccess.allowed?'데이터 접속 보류':state.siteWaitUntrusted?'자동 요청 보류':state.paused?'자동 실행 중지':'자동 실행 허용';
   runState.classList.toggle('enabled',state.dataAccess.allowed&&!state.siteWaitUntrusted&&!state.paused);
   document.getElementById('automation-state').textContent=state.siteWaitUntrusted?'PC 시계 또는 사이트 대기 기록을 확인할 수 없어 자동 요청을 보류했어요.':state.paused?'자동 실행을 중지한 상태예요.':'자동 실행을 허용한 상태예요.';
+  const siteList=document.getElementById('sites'),catalogIds=state.sites.filter(site=>site.catalog).map(site=>site.id);
+  const selection=checkboxSelection(siteList,state.sites.filter(site=>site.catalog&&site.selected).map(site=>site.id),
+   ids=>api.selectSites(catalogIds.filter(id=>ids.includes(id))));
   const rows=state.sites.map(site=>{
    const row=node('div',undefined,'site'),info=node('div',undefined,'site-info'),label=node('label',undefined,'site-name');
    if(site.catalog){
-    const check=document.createElement('input');check.type='checkbox';check.checked=site.selected;check.disabled=state.collection.running;check.setAttribute('data-site',site.id);
-    check.addEventListener('change',()=>{const ids=[...document.querySelectorAll('input[data-site]:checked')].map(e=>e.getAttribute('data-site'));perform(()=>api.selectSites(ids),'조회 사이트를 저장했어요.');});label.append(check);
+    const check=document.createElement('input');check.type='checkbox';check.checked=selection.has(site.id);check.disabled=state.collection.running;check.setAttribute('data-site',site.id);
+    check.addEventListener('change',()=>perform(()=>selection.change(site.id,check.checked),'조회 사이트를 저장했어요.'));label.append(check);
    }
    label.append(document.createTextNode(site.name));info.append(label);
    if(site.catalog){
@@ -222,7 +225,7 @@ async function refresh(){
     }
    }
    row.append(info,actions);return row;
-  });document.getElementById('sites').replaceChildren(...rows);
+  });siteList.replaceChildren(...rows);
   const selected=state.sites.filter(site=>site.selected),events=selected.flatMap(site=>(state.results[site.id]?.events??[]).map(event=>({...event,siteName:site.name,stale:state.results[site.id].stale}))).sort((a,b)=>a.time.localeCompare(b.time)||a.siteName.localeCompare(b.siteName));
   renderAgenda(state,events);
   renderDoctorvilleApplications(state);

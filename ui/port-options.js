@@ -1,4 +1,21 @@
 const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
+
+// Each IPC write replaces the whole list. A refresh can arrive before the latest reply.
+const pendingSelections=new WeakMap();
+export function checkboxSelection(group,saved,write){
+ const selected=new Set(pendingSelections.get(group)??saved);
+ return {
+  has:key=>selected.has(key),
+  async change(key,checked){
+   if(checked)selected.add(key);else selected.delete(key);
+   const keys=[...selected];
+   pendingSelections.set(group,keys);
+   try{return await write(keys);}
+   finally{if(pendingSelections.get(group)===keys)pendingSelections.delete(group);}
+  },
+ };
+}
+
 function setupMemo(api,perform){
  const memo=document.getElementById('date-memo'),save=document.getElementById('save-memo');
  const label=document.getElementById('memo-date'),feedback=document.getElementById('memo-feedback');
@@ -91,8 +108,13 @@ export function setupPortOptions(api,perform){
   document.getElementById('survey-status').textContent=state.automation?.surveyStorageUnavailable?'설문 상태를 저장할 수 없어 자동 확인을 중단했어요.':'';
   document.getElementById('survey-usage').replaceChildren(...(state.usage?.surveys??[]).map(row=>el('p',
     (row.phase==='survey_reminder'?'설문 마감 알림 확인':'설문 개시 확인')+' · PC '+row.appVersion+' · 확인 '+row.attempts+'회 · 문서 '+row.mainFrameLoads+'회 · 리디렉션 '+row.redirects+'회 · 브라우저 관측 '+(row.browserEncodedBytes===null?'미측정':row.browserEncodedBytes+'바이트'))));
-  document.getElementById('daily-selection').replaceChildren(...state.dailyTasks.map(task=>{
-   const label=el('label'),input=el('input');input.type='checkbox';input.checked=state.options.dailyKeys.includes(task.key);input.onchange=()=>perform(()=>api.selectDaily(input.checked?[...state.options.dailyKeys,task.key]:state.options.dailyKeys.filter(k=>k!==task.key)),'일일 작업 선택을 저장했어요.');label.append(input,document.createTextNode(task.label));return label;
+  const daily=document.getElementById('daily-selection');
+  const tasks=checkboxSelection(daily,state.options.dailyKeys,keys=>api.selectDaily(keys));
+  daily.replaceChildren(...state.dailyTasks.map(task=>{
+   const label=el('label'),input=el('input');
+   input.type='checkbox';input.checked=tasks.has(task.key);
+   input.onchange=()=>perform(()=>tasks.change(task.key,input.checked),'일일 작업 선택을 저장했어요.');
+   label.append(input,document.createTextNode(task.label));return label;
   }));
   const rows=(state.automation?.surveys??[]).map((r,i)=>{
    const row=el('p'),open=el('button','설문 화면 열기'),skip=el('button',r.status==='skipped'?'미참여 종료 취소':'미참여로 종료');
