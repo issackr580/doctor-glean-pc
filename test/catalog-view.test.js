@@ -39,6 +39,80 @@ async function agenda(t){
  return {state,api,refresh,field,toggle,focused,progress:()=>field('progress').textContent,message:()=>field('message').textContent};
 }
 
+async function resumeForm(t){
+ const view=await agenda(t),{state,api,field,refresh}=view;
+ const capsule={key:'hmp:capsule',site:'hmp',name:'한미',label:'캡슐',warning:false};
+ const daily={key:'docple:attendance',site:'docple',name:'닥플',label:'출석',warning:false};
+ const limited={key:'doctorville:attendance',site:'doctorville',name:'닥터빌',label:'출석',warning:true};
+ const dialog=field('resume-dialog'),apply=field('resume-apply'),cancel=field('resume-cancel'),calls=[];
+ Object.assign(dialog,{showModal(){this.open=true;},close(){this.open=false;}});
+ const input=row=>field('resume-choices').querySelectorAll('input').find(n=>n.value===row.key);
+ const check=row=>{const box=input(row);box.checked=true;box.onchange();};
+ api.setPaused=(...args)=>{calls.push(args);return {ok:false,reason:'cancelled'};};
+ state.resume.choices=[capsule,daily];
+ await refresh();field('resume').onclick();
+ return {...view,dialog,apply,cancel,calls,input,check,capsule,daily,limited,feedback:field('resume-feedback')};
+}
+
+test('resume refresh preserves unchanged controls and only keeps choices still available',async t=>{
+ const {state,refresh,apply,calls,input,check,capsule,daily,limited,feedback}=await resumeForm(t);
+ check(capsule);check(daily);const original=input(daily);original.focus();
+ state.resume.choices.reverse();await refresh();
+ assert.equal(input(daily),original);assert.equal(document.activeElement,original);
+ state.resume.choices=[daily,limited];await refresh();
+ assert.equal(input(capsule),undefined);assert.equal(input(daily).checked,true);
+ assert.equal(input(limited).checked,false);assert.match(feedback.textContent,/1개 선택/);
+ check(limited);assert.match(feedback.textContent,/이용 위험/);
+ state.resume.choices=[daily,capsule];await refresh();
+ assert.equal(input(capsule).checked,false);assert.doesNotMatch(feedback.textContent,/이용 위험/);
+ state.resume.choices=[{...daily,warning:true},capsule];await refresh();
+ assert.equal(input(daily).checked,true);assert.match(feedback.textContent,/이용 위험/);
+ await apply.onclick();
+ assert.deepEqual(calls,[[false,[daily.key],0]]);
+});
+
+test('resume checks the latest settings before sending and a failed read permits a safe retry',async t=>{
+ const {api,state,refresh,apply,dialog,check,input,capsule,daily,limited,calls,feedback}=await resumeForm(t);
+ check(capsule);check(daily);
+ state.resume.choices=[daily,limited];
+ await apply.onclick();
+ assert.equal(calls.length,0);assert.equal(dialog.open,true);
+ assert.equal(input(capsule),undefined);assert.equal(input(daily).checked,true);assert.equal(input(limited).checked,false);
+ const read=api.state;
+ api.state=async()=>{throw Error('unavailable');};await apply.onclick();
+ assert.equal(calls.length,0);assert.equal(apply.disabled,false);assert.match(feedback.textContent,/확인하지 못/);
+ api.state=read;await apply.onclick();
+ assert.deepEqual(calls,[[false,[daily.key],0]]);
+ const stale=read(),pending=Promise.withResolvers();
+ api.state=()=>pending.promise;const checking=apply.onclick();
+ api.state=read;state.resume.epoch++;await refresh();
+ assert.equal(dialog.open,false);
+ pending.resolve(stale);await checking;
+ assert.equal(calls.length,1);assert.equal(dialog.open,false);
+});
+
+test('an old resume check cannot submit after reopening and an in-flight decision cannot be edited or sent twice',async t=>{
+ const {api,state,apply,dialog,field,check,input,capsule,daily,cancel,feedback,calls}=await resumeForm(t);
+ const read=api.state,pending=Promise.withResolvers(),decision=Promise.withResolvers();
+ api.state=()=>pending.promise;
+ check(capsule);const old=apply.onclick();cancel.onclick();field('resume').onclick();check(daily);
+ pending.resolve(structuredClone(state));await old;
+ assert.deepEqual(calls,[]);assert.equal(input(daily).checked,true);
+ api.state=read;
+ api.setPaused=(...args)=>{calls.push(args);return decision.promise;};
+ const submitted=apply.onclick();await turn();
+ assert.equal(cancel.disabled,true);assert.equal(apply.disabled,true);
+ assert.equal(input(capsule).disabled,true);assert.equal(input(daily).disabled,true);
+ let prevented=false;dialog.oncancel({preventDefault(){prevented=true;}});
+ assert.ok(prevented&&dialog.open);
+ await apply.onclick();
+ assert.deepEqual(calls,[[false,[daily.key],0]]);
+ decision.resolve({ok:false,reason:'cancelled'});await submitted;
+ assert.equal(cancel.disabled,false);assert.equal(apply.disabled,false);
+ assert.equal(input(daily).disabled,false);assert.equal(input(daily).checked,true);
+ assert.match(feedback.textContent,/1개 선택/);
+});
+
 test('usage shows the reset notice and Korean end time, and retries failed settings with recording off',async t=>{
  const {state,api,refresh,field}=await agenda(t);
  const toggle=field('usage-toggle'),remove=field('usage-delete'),status=field('usage-status'),actions=[];

@@ -8,40 +8,78 @@ const playback={playing_observed:'영상 진행 관찰',requested:'재생 요청
 const clock=value=>value?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(value):'';
 function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;}
 function button(label,action){const b=el('button',label);b.type='button';b.onclick=action;return b;}
+const resumeDialogs=new WeakMap();
 function openResume({epoch,choices},api,perform){
  const dialog=document.getElementById('resume-dialog'),list=document.getElementById('resume-choices');
  if(dialog.open)return;
- const apply=document.getElementById('resume-apply'),feedback=document.getElementById('resume-feedback');
- const fields=new Map(),selected=new Set();
- list.replaceChildren();
- const update=()=>{
-  apply.disabled=!selected.size;
-  const warn=choices.some(row=>selected.has(row.key)&&row.warning);
-  feedback.textContent=!choices.length?'자동 실행 설정 또는 조회 사이트를 먼저 선택해 주세요.':
-   selected.size+'개 선택'+(warn?' · 재개 전에 사이트의 자동화 제한과 이용 위험을 확인해 주세요.':'');
- };
- for(const row of choices){
-  if(!fields.has(row.site)){
-   const field=el('fieldset');
-   field.append(el('legend',row.name+(row.warning?' · 자동화 제한 공지':''),row.warning?'warning':''));
-   fields.set(row.site,field);list.append(field);
-  }
-  const label=el('label',undefined,'feature'),input=el('input');
-  input.type='checkbox';input.value=row.key;
-  input.onchange=()=>{if(input.checked)selected.add(row.key);else selected.delete(row.key);update();};
-  label.append(input,document.createTextNode(row.label));fields.get(row.site).append(label);
+ const apply=document.getElementById('resume-apply'),cancel=document.getElementById('resume-cancel'),feedback=document.getElementById('resume-feedback');
+ const selected=new Set();
+ let rows,phase='';
+ const current=()=>dialog.open&&resumeDialogs.get(dialog)===sync;
+ function update(note=''){
+  apply.disabled=!!phase||!selected.size;
+  cancel.disabled=phase==='submitting';
+  for(const input of list.querySelectorAll('input'))input.disabled=!!phase;
+  const warn=[...selected].some(key=>rows.get(key).warning);
+  feedback.textContent=phase==='checking'?'재개할 작업을 확인하고 있어요.':phase==='submitting'?'재개 요청을 처리하고 있어요.':
+   note+(!rows.size?'자동 실행 설정 또는 조회 사이트를 먼저 선택해 주세요.':
+    selected.size+'개 선택'+(warn?' · 재개 전에 사이트의 자동화 제한과 이용 위험을 확인해 주세요.':''));
  }
- document.getElementById('resume-cancel').onclick=()=>dialog.close();
+ function sameChoices(next){
+  return rows?.size===next.length&&next.every(row=>{
+   const old=rows.get(row.key);
+   return old&&old.site===row.site&&old.name===row.name&&old.label===row.label&&old.warning===row.warning;
+  });
+ }
+ // Settings can change without a new pause epoch. Never reselect a retired grant.
+ function sync(next){
+  if(sameChoices(next))return;
+  const fields=new Map(),previous=rows;
+  rows=new Map(next.map(row=>[row.key,row]));
+  for(const key of selected)if(!rows.has(key))selected.delete(key);
+  list.replaceChildren();
+  for(const row of next){
+   if(!fields.has(row.site)){
+    const field=el('fieldset');
+    field.append(el('legend',row.name+(row.warning?' · 자동화 제한 공지':''),row.warning?'warning':''));
+    fields.set(row.site,field);list.append(field);
+   }
+   const label=el('label',undefined,'feature'),input=el('input');
+   input.type='checkbox';input.value=row.key;input.checked=selected.has(row.key);
+   input.onchange=()=>{
+    if(phase||!current()||rows.get(row.key)!==row)return;
+    if(input.checked)selected.add(row.key);else selected.delete(row.key);
+    update();
+   };
+   label.append(input,document.createTextNode(row.label));fields.get(row.site).append(label);
+  }
+  update(previous?'설정이 바뀌었어요. 선택을 다시 확인해 주세요. ':'');
+ }
+ cancel.onclick=()=>{if(!cancel.disabled)dialog.close();};
+ dialog.oncancel=event=>{if(cancel.disabled)event.preventDefault();};
  apply.onclick=async()=>{
-  if(!selected.size||apply.disabled)return;
-  apply.disabled=true;
+  if(!current()||!selected.size||phase)return;
+  const before=rows;
+  phase='checking';update();
+  let latest;
+  try{latest=await api.state();}catch{}
+  if(!current())return;
+  phase='';
+  if(!latest?.automation||!Array.isArray(latest.resume?.choices)){update('재개 목록을 확인하지 못했어요. 다시 시도해 주세요. ');return;}
+  if(!latest.paused||latest.resume.epoch!==epoch||latest.automation.storageUnavailable||latest.dataAccess?.reason==='storage_error'){dialog.close();return;}
+  if(rows!==before){update('설정이 바뀌었어요. 선택을 다시 확인해 주세요. ');return;}
+  if(!sameChoices(latest.resume.choices)){sync(latest.resume.choices);return;}
+  phase='submitting';update();
   const result=await perform(()=>api.setPaused(false,[...selected],epoch),reply=>reply?.ok?'선택한 작업만 재개했어요.':
    reply?.reason==='cancelled'?'재개를 취소했어요.':'재개하지 못했어요. 설정과 저장 공간을 확인한 뒤 다시 선택해 주세요.');
-  if(result?.reason==='cancelled'){update();return;}
-  dialog.close();
+  if(!current())return;
+  phase='';
+  if(result?.ok){dialog.close();return;}
+  update(result?.reason==='cancelled'?'':'재개 상태와 설정을 다시 확인해 주세요. ');
  };
  dialog.dataset.epoch=String(epoch);
- update();dialog.showModal();
+ resumeDialogs.set(dialog,sync);
+ sync(choices);dialog.showModal();
 }
 
 function renderResume(state,api,perform){
@@ -50,6 +88,7 @@ function renderResume(state,api,perform){
  const dataError=state.dataAccess?.reason==='storage_error';
  const unavailable=state.automation.storageUnavailable||dataError;
  if(dialog.open&&(unavailable||!state.paused||String(epoch)!==dialog.dataset.epoch))dialog.close();
+ else if(dialog.open)resumeDialogs.get(dialog)?.(choices);
  button.disabled=state.paused&&!!unavailable;
  button.textContent=state.paused?'선택 재개':'자동 실행 중지';
  button.onclick=state.paused?()=>openResume(state.resume,api,perform):()=>perform(()=>api.setPaused(true),'자동 실행을 중지했어요.');

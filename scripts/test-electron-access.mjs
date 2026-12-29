@@ -392,6 +392,7 @@ async function mainIpc(){
   await rejectedCredential(call,remotePreferences);
   await credentialCancellation(call);
   await credentialConsent(call,evaluate);
+  await pendingResumeChoices(call,evaluate);
   await failedDataRestriction(call,evaluate,remotePreferences);
   await failedSurveyOptout(call,evaluate);
   await usageRecovery(call,evaluate);
@@ -600,6 +601,37 @@ async function credentialConsent(call,evaluate){
   release.resolve();vault.available=available;manager.save=save;
   await evaluate('document.getElementById("credential-close").click();void 0');
   await call('setPaused(true)');
+ }
+}
+
+async function pendingResumeChoices(call,evaluate){
+ const before=await call('state()');
+ equal(before.paused,true);
+ const selected=()=>evaluate(`[...document.querySelectorAll('#resume-choices input:checked')].map(input=>input.value)`);
+ const has=key=>evaluate(`!!document.querySelector('#resume-choices input[value="${key}"]')`);
+ try{
+  await call('selectDaily(["hmp:capsule","docple:attendance"])');
+  await call('setFeature("dailyClaim",true)');
+  await until(()=>evaluate(`document.querySelector('#standard-features input').checked&&document.querySelectorAll('#daily-selection input:checked').length===2`));
+  await evaluate(`document.getElementById('tab-automation').click();
+   document.getElementById('resume').click();
+   for(const key of ['hmp:capsule','docple:attendance'])document.querySelector('#resume-choices input[value="'+key+'"]').click();void 0`);
+  equal((await selected()).length,2);
+  // A prior daily edit can reach the control after the dialog was opened.
+  await call('selectDaily(["docple:attendance","doctorville:attendance"])');
+  await until(()=>has('doctorville:attendance'));
+  equal(await has('hmp:capsule'),false);
+  equal(await selected(),['docple:attendance']);
+  await call('selectDaily(["docple:attendance","hmp:capsule"])');
+  await until(()=>has('hmp:capsule'));
+  equal(await selected(),['docple:attendance']);
+  equal(await evaluate('document.getElementById("resume-dialog").open'),true);
+  const after=await call('state()');
+  equal(after.resume.epoch,before.resume.epoch);equal(after.paused,true);equal(after.resume.active,[]);
+ }finally{
+  await evaluate('document.getElementById("resume-cancel").click();void 0');
+  await call('setFeature("dailyClaim",'+JSON.stringify(before.automation.features.dailyClaim)+')');
+  await call('selectDaily('+JSON.stringify(before.options.dailyKeys)+')');
  }
 }
 
