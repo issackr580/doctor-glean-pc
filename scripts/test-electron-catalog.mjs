@@ -163,6 +163,25 @@ try{
  check('settings exposes update and reporting controls and edition-specific diagnostics',await evaluate(`
   ['#report','#update-check'].every(id=>document.querySelector(id).getClientRects().length>0) &&
    (!!document.querySelector('#entry-report-select')===${edition.developer})`));
+ await evaluate(`(()=>{
+  const memo=document.querySelector('#date-memo');
+  memo.closest('details').open=true;memo.focus();memo.value='SYNTHETIC_LOCAL_MEMO_EDIT';
+  memo.dispatchEvent(new Event('input'));
+  return window.doctorGlean.setDate(${JSON.stringify(tomorrow)});
+ })()`);
+ await until(()=>evaluate(`document.querySelector('#query-date').value===${JSON.stringify(tomorrow)}`));
+ check('changing date while editing never offers the old draft as the new day’s memo',await evaluate(`
+  document.querySelector('#memo-date').dateTime===${JSON.stringify(tomorrow)} &&
+  document.querySelector('#date-memo').value==='' && document.querySelector('#save-memo').disabled`));
+ await evaluate(`window.doctorGlean.setDate(${JSON.stringify(today)})`);
+ await until(()=>evaluate(`document.querySelector('#query-date').value===${JSON.stringify(today)}`));
+ check('returning to the original date restores the edit without saving it',
+  await evaluate(`document.querySelector('#date-memo').value==='SYNTHETIC_LOCAL_MEMO_EDIT'`) &&
+  (await state()).options.memos[today]==='SYNTHETIC_LOCAL_MEMO');
+ await evaluate(`document.querySelector('#save-memo').click();void 0`);
+ await until(async()=>(await state()).options.memos[today]==='SYNTHETIC_LOCAL_MEMO_EDIT');
+ check('explicit memo save leaves the other date untouched',!Object.hasOwn((await state()).options.memos,tomorrow));
+ await evaluate(`document.querySelector('#date-memo').closest('details').open=false;void 0`);
  await until(()=>evaluate(`document.getElementById('windows-startup-status').textContent.includes('Windows 실행판')`));
  check('Windows startup setting is disabled and does not write on the Linux control',await evaluate(`(async()=>{
   const input=document.getElementById('windows-startup');

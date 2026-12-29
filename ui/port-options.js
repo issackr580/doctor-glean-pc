@@ -1,15 +1,56 @@
 const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
+function setupMemo(api,perform){
+ const memo=document.getElementById('date-memo'),save=document.getElementById('save-memo');
+ const label=document.getElementById('memo-date'),feedback=document.getElementById('memo-feedback');
+ const expired=document.getElementById('expired-memo'),previous=document.getElementById('expired-memo-text');
+ const drafts=new Map();
+ let date,today,saving;
+ function paint(){
+  const draft=drafts.get(date);
+  save.disabled=!draft||!!saving;
+  const message=!draft?'':draft===saving?'저장 중…':draft.failed?'저장하지 못했어요. 다시 시도해 주세요.':'아직 저장하지 않았어요.';
+  if(feedback.textContent!==message)feedback.textContent=message;
+  // Yesterday is no longer selectable. Keep the latest expired draft for copying only.
+  const past=[...drafts.keys()].filter(day=>day<today).sort(),last=past.pop();
+  for(const day of past)drafts.delete(day);
+  expired.hidden=!last;
+  if(previous.value!==(drafts.get(last)?.text??''))previous.value=drafts.get(last)?.text??'';
+  if(last)document.getElementById('expired-memo-label').textContent=last+'에 저장하지 않은 메모예요. 필요한 내용을 복사해 주세요.';
+ }
+ memo.oninput=()=>{
+  drafts.set(date,{text:memo.value});
+  paint();
+ };
+ save.onclick=async()=>{
+  const day=date,draft=drafts.get(day);
+  if(!draft||saving)return;
+  saving=draft;paint();
+  try{
+   const result=await perform(()=>api.saveMemo(day,draft.text),day+' 메모를 저장했어요.');
+   if(result?.ok&&drafts.get(day)===draft)drafts.delete(day);
+   else if(!result?.ok)draft.failed=true;
+  }finally{saving=null;paint();}
+ };
+ return state=>{
+  if(date!==state.date){
+   if(document.activeElement===memo||document.activeElement===save)document.activeElement.blur();
+   date=state.date;label.dateTime=label.textContent=date;memo.disabled=false;
+  }
+  today=state.today;
+  const text=drafts.get(date)?.text??state.options.memos[date]??'';
+  if(memo.value!==text)memo.value=text;
+  paint();
+ };
+}
 export function setupPortOptions(api,perform){
- let current;
- const memo=document.getElementById('date-memo'),counter=document.getElementById('medigate-counter-page');
+ const renderMemo=setupMemo(api,perform),counter=document.getElementById('medigate-counter-page');
  const mode=document.getElementById('survey-mode'),delay=document.getElementById('survey-delay'),reminder=document.getElementById('survey-reminder');
  for(const input of [mode,delay,reminder])input.onchange=()=>perform(()=>api.surveySettings({mode:mode.value,delay:Number(delay.value),reminder:reminder.checked}),'닥터빌 설문 설정을 저장했어요.');
  document.getElementById('save-medigate-counter-page').onclick=()=>perform(()=>api.setMedigateCounterPage(counter.value.trim()),'이번 달 집계 주소를 저장했어요.');
- document.getElementById('save-memo').onclick=()=>perform(()=>api.saveMemo(current.date,memo.value),'메모를 저장했어요.');
  return state=>{
-  current=state;if(!state.options)return;
+  if(!state.options)return;
   if(document.activeElement!==counter)counter.value=state.medigateCounterPage??'';
-  if(document.activeElement!==memo){memo.value=state.options.memos[state.date]??'';}
+  renderMemo(state);
   const settings=state.automation?.surveySettings;
   if(settings){mode.value=settings.mode;delay.value=String(settings.delay);reminder.checked=settings.reminder;}
   document.getElementById('survey-status').textContent=state.automation?.surveyStorageUnavailable?'설문 상태를 저장할 수 없어 자동 확인을 중단했어요.':'';

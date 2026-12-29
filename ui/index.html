@@ -116,7 +116,16 @@
         <p id="windows-startup-help" class="muted">로그인하면 앱이 알림 영역에서 시작해요. 강의·출석은 기존 자동 실행 설정을 따라요.</p>
         <p id="windows-startup-status" role="status" hidden></p>
       </div>
-      <details class="control"><summary>날짜 메모</summary><textarea id="date-memo" maxlength="2000" rows="3" aria-label="선택 날짜 메모"></textarea><button id="save-memo" type="button">메모 저장</button></details>
+      <details class="control">
+        <summary>날짜 메모 · <time id="memo-date"></time></summary>
+        <textarea id="date-memo" maxlength="2000" rows="3" aria-label="선택 날짜 메모" aria-describedby="memo-date memo-feedback" disabled></textarea>
+        <button id="save-memo" type="button" disabled>메모 저장</button>
+        <span id="memo-feedback" role="status"></span>
+        <div id="expired-memo" hidden>
+          <p id="expired-memo-label"></p>
+          <textarea id="expired-memo-text" rows="3" aria-labelledby="expired-memo-label" readonly></textarea>
+        </div>
+      </details>
       <details class="control"><summary>닥터빌 설문</summary>
         <div class="features">
           <label>설문 개시 확인 <select id="survey-mode"><option value="off">끄기</option><option value="economy">절약 · 강의당 1회</option><option value="balanced">균형 · 강의당 3회</option><option value="active">적극 · 강의당 5회</option><option value="experiment">실험 · 강의당 8회</option></select></label>
