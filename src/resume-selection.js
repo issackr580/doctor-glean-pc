@@ -81,6 +81,9 @@ export class ResumeSelection {
   return true;
  }
  reconcile(stop=()=>this.ledger.setPaused(true)){
+  // A stop can be effective only in memory. Retry both durable records even
+  // when the active epoch was already cleared by the first failed write.
+  if(this.ledger.storageUnavailable)return stop();
   if(this.ledger.activeEpoch!==this.#epoch)return;
   try{
    if(this.#retainEnabled(this.#keys,this.#epoch))return;

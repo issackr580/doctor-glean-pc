@@ -67,6 +67,7 @@ export class LocalState{
     catch{this.#failed=true;throw Error('state_unavailable');}
   }
   get activeEpoch(){return this.#failed||this.#data.paused?null:this.#data.epoch;}
+  get storageUnavailable(){return this.#failed;}
   snapshot(){const out=copy(this.#data);if(this.#failed)out.paused=true;return out;}
   onPause(invalidateSelection){this.#invalidateSelection=invalidateSelection;}
   setPaused(value){

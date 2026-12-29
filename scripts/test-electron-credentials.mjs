@@ -43,10 +43,19 @@ async function run(){
   await controls.loadFile(join(root,'index.html'));
   const result=await controls.webContents.executeJavaScript(`(async()=>{
    const {setupCredentials,renderCredentials,openCredential}=await import('./credential-view.js');
-   const saved={site:'docple',automatic:true},writes=[];
+   const saved={site:'docple',automatic:true},writes=[],settingErrors=[];
+   let available=true;
    const refresh=()=>renderCredentials({sites:[{id:'docple',name:'닥플'}],dataAccess:{allowed:true},
-    credentials:{vault:{available:true,sites:[saved]},results:[],attempts:{}}});
-   setupCredentials({setCredentialAutomatic(site,value){writes.push([site,value]);saved.automatic=value;return {ok:true};}},refresh);
+    credentials:{vault:{available,sites:[saved]},settingErrors,results:[],attempts:{}}});
+   setupCredentials({cancelCredential(){},setCredentialAutomatic(site,value){
+    writes.push([site,value]);
+    if(writes.length===3){
+     available=false;
+     settingErrors.push({site,status:'storage_error',action:'disable',ok:false,reason:'credential_storage_error'});
+     return settingErrors[0];
+    }
+    settingErrors.length=0;saved.automatic=value;return {ok:true};
+   }},refresh);
    refresh();openCredential('docple');
    const toggle=document.getElementById('credential-enable'),values=[];
    for(let i=0;i<2;i++){
@@ -54,10 +63,21 @@ async function run(){
     await new Promise(resolve=>setTimeout(resolve,0));
     values.push(toggle.checked);
    }
-   return {writes,values};
+   toggle.click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   document.getElementById('credential-close').click();openCredential('docple');
+   const notice=document.getElementById('credential-saved');
+   const retry=toggle.checked&&!toggle.disabled&&notice.textContent.includes('이전 설정')&&
+    document.getElementById('credential-save').disabled&&document.getElementById('credential-recover').disabled;
+   toggle.click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   return {writes,values,retry,revoked:!toggle.checked&&toggle.disabled&&!notice.textContent.includes('이전 설정')};
   })()`);
-  check('the saved account toggle sends the newly selected consent both ways',JSON.stringify(result.writes)==='[["docple",false],["docple",true]]');
+  check('the saved account toggle sends the newly selected consent both ways',JSON.stringify(result.writes.slice(0,2))==='[["docple",false],["docple",true]]');
   check('the busy redraw leaves the account toggle on the confirmed choice',JSON.stringify(result.values)==='[false,true]');
+  check('failed opt-out remains visible on reopen while protected account reads stay disabled',result.retry);
+  check('retry only revokes the previous choice and cannot re-enable automatic login',result.revoked&&
+   JSON.stringify(result.writes.slice(2))==='[["docple",false],["docple",false]]');
  }finally{controls.destroy();}
  // A new WebContents can report no URL and no main-frame load before navigation starts.
  const initialPartition='uncommitted-'+randomUUID(),login='https://www.dtalks.kr/login.do';

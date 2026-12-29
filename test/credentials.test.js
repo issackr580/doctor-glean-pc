@@ -13,7 +13,7 @@ import {atomicJson} from '../src/atomic-json.js';
 import {SiteWait,workerWait} from '../src/site-wait.js';
 import {openCredential,renderCredentials,resultLabel,setupCredentials,siteWaitLabel} from '../ui/credential-view.js';
 const account={id:'SYNTHETIC_PRIVATE_ACCOUNT',password:'SYNTHETIC_PRIVATE_PASSWORD'};
-function credentialDialog(t,bridge,saved){
+function credentialDialog(t,bridge,saved,storage={}){
  const fields=new Map();
  const field=id=>{
   if(!fields.has(id))fields.set(id,{addEventListener(){},showModal(){this.open=true;},close(){this.open=false;}});
@@ -22,11 +22,46 @@ function credentialDialog(t,bridge,saved){
  globalThis.document={getElementById:field};
  t.after(()=>{delete globalThis.document;});
  const refresh=()=>renderCredentials({sites:[{id:'docple',name:'닥플'},{id:'hmp',name:'한미'}],today:'2026-12-01',dataAccess:{allowed:true},siteWaitUntrusted:false,
-  credentials:{vault:{available:true,sites:saved},results:[],attempts:{}}});
+  credentials:{vault:{available:storage.available??true,sites:saved},settingErrors:storage.errors,results:[],attempts:{}}});
  setupCredentials({cancelCredential(){},...bridge},refresh);
  refresh();openCredential('docple');
  return field;
 }
+test('a failed opt-out stays visible on reopen, can be retried and never permits enabling without protection',async t=>{
+ const storage={},saved={site:'docple',automatic:true},calls=[];
+ const field=credentialDialog(t,{setCredentialAutomatic(site,value){
+  calls.push([site,value]);
+  if(calls.length===1){
+   storage.available=false;
+   storage.errors=[{site,status:'storage_error',action:'disable',reason:'credential_storage_error',ok:false}];
+   return storage.errors[0];
+  }
+  saved.automatic=value;storage.errors=[];return {ok:true};
+ }},[saved],storage);
+ const toggle=field('credential-enable'),notice=field('credential-saved');
+ toggle.checked=false;await toggle.onchange({target:toggle});
+ assert.match(field('credential-result').textContent,/자동 복구 해제/);
+ field('credential-close').onclick();openCredential('docple');
+ assert.match(notice.textContent,/이전 설정/);
+ assert.equal(toggle.checked,true);
+ assert.equal(toggle.disabled,false);
+ assert.equal(field('credential-save').disabled,true);
+ assert.equal(field('credential-recover').disabled,true);
+ toggle.checked=false;await toggle.onchange({target:toggle});
+ assert.deepEqual(calls,[['docple',false],['docple',false]]);
+ assert.doesNotMatch(notice.textContent,/이전 설정/);
+ assert.equal(toggle.checked,false);
+ assert.equal(toggle.disabled,true);
+});
+test('failed deletion distinguishes unsaved stop from ordinary account storage failure',async t=>{
+ const storage={available:false,errors:[{site:'docple',action:'remove',status:'storage_error',reason:'pause_not_saved'}]};
+ const field=credentialDialog(t,{},[{site:'docple',automatic:true}],storage);
+ const text=field('credential-saved').textContent;
+ assert.match(text,/계정 삭제/);
+ assert.match(text,/다시 시작하면/);
+ assert.match(text,/전체 중지/);
+ assert.equal(field('credential-remove').disabled,false);
+});
 for(const rejected of [false,true])test('a late account removal '+(rejected?'error':'reply')+' leaves the next site dialog alone',async t=>{
  const pending=Promise.withResolvers(),calls=[];
  const field=credentialDialog(t,{removeCredential(site){calls.push(site);return pending.promise;}},[{site:'docple'},{site:'hmp'}]);

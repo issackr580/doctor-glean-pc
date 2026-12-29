@@ -10,14 +10,31 @@ import {join} from 'node:path';
 import {inspectDocpleSession} from './credential-session.js';
 import {allowedNavigation} from './security.js';
 export class CredentialManager{
- constructor({directory,applicationId,protect,createPage,automaticAllowed,isManualOpen,siteAvailable=()=>true,onChange=()=>{},now=Date.now,developer=false}){
+ #settingErrors=new Map();
+ constructor({directory,applicationId,protect,createPage,automaticAllowed,isManualOpen,siteAvailable=()=>true,onChange=()=>{},onSettingsChange=()=>{},now=Date.now,developer=false}){
+  this.onSettingsChange=onSettingsChange;
   Object.assign(this,{createPage,automaticAllowed,isManualOpen,siteAvailable,onChange,now});this.vault=new CredentialVault(join(directory,'credentials-v1.json'),applicationId,protect);this.attempts=new CredentialAttempts(join(directory,'credential-attempts-v1.json'),{developer});this.dailyFuses=new ActionFuses(join(directory,'credential-action-fuses-v1.json'));this.runner=new CredentialRunner({attempts:this.attempts,now});this.active=null;this.last=new Map();
  }
  get busy(){return !!this.active;}
- snapshot(){return {dailyLogin:this.dailyFuses.summary().ckd,vault:this.vault.snapshot(),attempts:this.attempts.snapshot(),active:this.active?{site:this.active.site,kind:this.active.kind}:null,results:[...this.last].map(([site,result])=>({site,...result}))};}
+ snapshot(){return {dailyLogin:this.dailyFuses.summary().ckd,vault:this.vault.snapshot(),settingErrors:[...this.#settingErrors.values()],attempts:this.attempts.snapshot(),active:this.active?{site:this.active.site,kind:this.active.kind}:null,results:[...this.last].map(([site,result])=>({site,...result}))};}
  cancel(site){if(this.active&&(!site||this.active.site===site)){this.active.controller.abort();this.active.page?.close();}}
- remove(site){this.cancel(site);this.vault.remove(site);this.last.set(site,{status:'removed',at:this.now()});this.onChange();}
- setAutomatic(site,value){if(!value)this.cancel(site);this.vault.setAutomatic(site,value);this.onChange();}
+ #changeSetting(site,action,write){
+  if(action!=='enable')this.cancel(site);
+  try{write();}
+  catch(error){
+   if(error.message!=='storage_error')throw error;
+   // The failed vault blocks every login now. Retire those grants before a
+   // healthy restart can read the old account file and restore them.
+   const stopped=this.onSettingsChange(false);
+   const result={ok:false,site,status:'storage_error',action,reason:stopped?.reason??'credential_storage_error'};
+   this.#settingErrors.set(site,result);this.onChange();return result;
+  }
+  this.#settingErrors.delete(site);
+  if(action==='remove')this.last.set(site,{status:'removed',at:this.now()});
+  this.onSettingsChange(true);this.onChange();return {ok:true};
+ }
+ remove(site){return this.#changeSetting(site,'remove',()=>this.vault.remove(site));}
+ setAutomatic(site,value){return this.#changeSetting(site,value?'enable':'disable',()=>this.vault.setAutomatic(site,value));}
  async #operation(site,kind,work,{signal,automatic=false,userInitiated=false,withinScope=()=>true}={}){
   if(!credentialSite(site))return {status:'blocked'};
   if(!withinScope())return {status:'cancelled'};

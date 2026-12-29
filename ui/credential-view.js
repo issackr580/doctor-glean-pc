@@ -11,7 +11,18 @@ export function siteWaitLabel(wait,now=Date.now()){
  const status=wait.manual?'서버 403 · 직접 확인 필요':wait.status===429?'서버 429 · '+request+'요청 제한':'사이트 응답 대기';
  return timed?status+' · '+(wait.until>8640000000000000?'장기 대기':koreaTime.format(wait.until)+'까지 대기'):status;
 }
+function settingErrorLabel(error){
+ const operation={disable:'자동 복구 해제를',enable:'자동 복구 허용을',remove:'계정 삭제를'}[error.action];
+ return operation+' 저장하지 못했어요.';
+}
+function settingRecovery(error){
+ const risk=error.reason==='pause_not_saved'?' 중지를 저장하기 전에 다시 시작하면 이전 작업이 실행될 수 있어요.':
+  error.reason==='state_unavailable'?' 재개 목록을 비웠지만 중지 기록을 저장하지 못했어요.':'';
+ return settingErrorLabel(error)+' 계정 파일에 이전 설정이 남아 있을 수 있어요.'+risk+
+  ' 저장 공간과 폴더 권한을 확인한 뒤 '+(risk?'전체 중지를 누르고 ':'')+(error.action==='enable'?'앱을 다시 열어 주세요.':'다시 시도해 주세요.');
+}
 export function resultLabel(result){
+ if(result?.status==='storage_error'&&result.action)return settingErrorLabel(result);
  if(result?.catalogSessionConfirmed===true)return '후다닥 강의 목록에서 현재 작업 계정의 로그인을 확인했어요.';
  if(result?.detail==='post_login_password_form')return '후다닥 로그인 제출 뒤 다른 화면에 비밀번호 칸이 남아 있어요. 「로그인 화면」에서 사이트 안내를 확인해 주세요.';
  if(result?.detail==='post_login_password_change')return '후다닥이 로그인 뒤 비밀번호 변경을 안내했어요. 「로그인 화면」에서 직접 확인해 주세요.';
@@ -29,9 +40,12 @@ export function resultLabel(result){
  return ['cooldown','daily_limit'].includes(result?.status)&&result.retryAt>Date.now()?text+(result.automatic?' 자동 복구 재개 가능 ':' 직접 재시도 가능 ')+koreaTime.format(result.retryAt):text;
 }
 export function credentialLabel(site,snapshot,wait){
+ const error=snapshot?.settingErrors?.find(row=>row.site===site);
+ if(error)return settingErrorLabel(error)+' 계정 저장·복구에서 확인해 주세요.';
  const saved=snapshot?.vault.sites.find(row=>row.site===site),result=snapshot?.results.find(row=>row.site===site),attempt=snapshot?.attempts.sites.find(row=>row.site===site);
  if(snapshot?.active?.site===site)return snapshot.active.kind==='save'?'계정 로그인 검증 중':'저장 계정으로 로그인 복구 중';
  if(!saved)return result?resultLabel(result):'';
+ if(snapshot.vault.available===false)return '계정 암호화 저장됨 · 저장소 사용 불가로 자동 복구 중단';
  return '계정 암호화 저장됨 · 자동 복구 '+(saved.automatic?'허용':'꺼짐')+(siteWaitLabel(wait)?' · 사이트 접속 대기':attempt?.disabled?' · 비밀번호 오류로 복구 중단':result?.detail?.startsWith('post_login_password_')?' · '+resultLabel(result):attempt&&['unknown','time_limit','network_error','manual','challenge','login_required'].includes(attempt.status)?' · 이전 로그인 실패·미확인으로 자동 재시도 중단 · 저장 계정으로 로그인에서 직접 확인':result&&['challenge','manual','storage_error','storage_unavailable'].includes(result.status)?' · '+(labels[result.status]??'직접 확인 필요'):'');
 }
 function display(){
@@ -63,10 +77,13 @@ function display(){
  document.getElementById('credential-title').textContent=site.name+' 계정 저장·복구';
  document.getElementById('credential-storage').textContent=snapshot?.vault.available?'Windows 계정 보호로 암호화해 이 PC에 저장해요. 로그인 검증을 통과한 계정만 저장해요.':'Windows 계정 보호 저장소를 사용할 수 없어요. 계정·비밀번호를 저장하거나 복구하지 않아요.';
  document.getElementById('credential-saved').textContent=(saved?'검증된 계정이 저장되어 있어요. 아래 입력은 기존 계정을 바꿀 때만 필요해요.':'저장된 계정이 없어요.')+(snapshot?.attempts.policy?' 직접 재시도 간격 '+snapshot.attempts.policy.manualGapMs/1000+'초 · 사이트별 하루 '+snapshot.attempts.policy.dailyLimit+'회. 대기 중에도 현재 로그인 상태는 확인할 수 있어요.':'');
+ const error=snapshot?.settingErrors?.find(row=>row.site===currentSite);
+ if(error)document.getElementById('credential-saved').textContent=settingRecovery(error);
  document.getElementById('credential-save').disabled=busy||!!waitLabel||!snapshot?.vault.available;
  document.getElementById('credential-recover').disabled=busy||!!waitLabel||!saved||!snapshot?.vault.available;
  document.getElementById('credential-remove').disabled=busy||!saved;
- document.getElementById('credential-enable').disabled=busy||!saved||!snapshot?.vault.available;
+ // Revocation needs no decryption. A new opt-in still needs protected storage.
+ document.getElementById('credential-enable').disabled=busy||!saved||(!snapshot?.vault.available&&!saved.automatic);
  document.getElementById('credential-enable').checked=saved?.automatic===true;
 }
 export function renderCredentials(value){state=value;if(dialog().open)display();}
@@ -109,7 +126,8 @@ export function setupCredentials(bridge,refreshState){
   clear();const request=api.saveCredential(site,id,password,automatic);id='';password='';perform(()=>request);
  };
  document.getElementById('credential-recover').onclick=()=>perform(()=>api.recoverCredential(currentSite));
- document.getElementById('credential-remove').onclick=()=>perform(()=>api.removeCredential(currentSite));
+ document.getElementById('credential-remove').onclick=()=>perform(()=>api.removeCredential(currentSite),result=>
+  result?.ok?labels.removed:resultLabel(result));
  document.getElementById('credential-enable').onchange=event=>{
   const site=currentSite,automatic=event.target.checked;
   return perform(()=>api.setCredentialAutomatic(site,automatic));

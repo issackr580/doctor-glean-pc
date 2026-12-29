@@ -7,6 +7,7 @@ import {LocalState} from '../src/local-state.js';
 import {ResumeSelection,resumeChoices} from '../src/resume-selection.js';
 import {EntryRunner} from '../src/entry-runner.js';
 import {AutomationController} from '../src/automation-controller.js';
+import {CredentialManager} from '../src/credential-manager.js';
 import {kstInstant} from '../src/schedule.js';
 
 const yes=()=>true;
@@ -23,8 +24,45 @@ function fixture(t){
  const choices=()=>resumeChoices(config,{selected:()=>['doctorville','hmp']},{enabled:id=>id==='keymedi'});
  const restart=()=>new ResumeSelection(file,new LocalState(state),choices);
  const scope=new ResumeSelection(file,ledger,choices);
- return {file,state,ledger,scope,choices,restart,config};
+ return {dir,file,state,ledger,scope,choices,restart,config};
 }
+
+for(const action of ['remove','disable'])test('failed credential '+action+' retires login grants through restart and keeps independent catalog permission',async t=>{
+ const {config,dir,file,state}=fixture(t),site='hmp';
+ let pages=0,reads=0,dispatches=0;
+ const ready=Promise.withResolvers(),release=Promise.withResolvers();
+ const open=()=>{
+  const ledger=new LocalState(state);
+  const manager=new CredentialManager({directory:dir,applicationId:'synthetic',
+   protect:{available:()=>true,encrypt:()=>Buffer.from('opaque test marker'),decrypt:()=>{reads++;throw Error();}},
+   isManualOpen:()=>false,automaticAllowed:id=>scope.allows(id+':login'),onSettingsChange:()=>scope.reconcile(),
+   createPage:async()=>{pages++;return {
+    version:1,async load(url){this.url=url;},ready(){ready.resolve();return release.promise;},
+    async call(){dispatches++;return {status:'blocked'};},close(){this.closed=true;},
+   };}});
+  const scope=new ResumeSelection(file,ledger,()=>resumeChoices(config,{selected:()=>[site]},manager.vault));
+  return {manager,scope};
+ };
+ const {manager,scope}=open();
+ manager.vault.save(site,{id:'SYNTHETIC',password:'SYNTHETIC'},true);
+ assert.ok((await scope.resume(['hmp:login','hmp:catalog'],0,yes,yes)).ok);
+ const work=manager.recover(site,{automatic:true});
+ await ready.promise;
+ manager.vault.commit=()=>{throw Error('disk_full');};
+ const reply=action==='remove'?manager.remove(site):manager.setAutomatic(site,false);
+ release.resolve();
+ assert.equal((await work).status,'cancelled');
+ assert.deepEqual([pages,reads,dispatches],[1,0,0]);
+ assert.deepEqual(scope.snapshot().active,['hmp:catalog']);
+ assert.equal(reply.status,'storage_error');
+ assert.equal(manager.snapshot().settingErrors[0].action,action);
+ const next=open();
+ assert.ok(next.manager.vault.enabled(site));
+ assert.deepEqual(next.scope.snapshot().active,['hmp:catalog']);
+ assert.equal((await next.manager.recover(site,{automatic:true})).status,'disabled');
+ assert.deepEqual([pages,reads,dispatches],[1,0,0]);
+ assert.deepEqual(next.manager.attempts.snapshot().sites,[]);
+});
 
 test('an HMP entry selection grants only that job, persists on restart and expires on stop',async t=>{
  const {scope,ledger,restart}=fixture(t);
@@ -234,6 +272,18 @@ test('two failed stop writes flag restart risk, stop this session and reject sta
  assert.equal((await pending).reason,'scope_changed');
  assert.equal(readFileSync(state,'utf8'),old);
  assert.equal(active.allows('keymedi:entry'),false);
+});
+
+test('a settings retry persists a previous in-memory stop as soon as either record is writable',async t=>{
+ const {state,file,scope,ledger,restart}=fixture(t);
+ assert.ok((await scope.resume(['keymedi:login'],0,yes,yes)).ok);
+ for(const path of [state,file]){renameSync(path,path+'.old');mkdirSync(path);}
+ assert.throws(()=>ledger.setPaused(true),/pause_not_saved/);
+ assert.deepEqual(scope.snapshot().active,[]);
+ rmSync(file,{recursive:true});renameSync(file+'.old',file);
+ assert.throws(()=>scope.reconcile(),/state_unavailable/);
+ rmSync(state,{recursive:true});renameSync(state+'.old',state);
+ assert.deepEqual(restart().snapshot().active,[]);
 });
 
 test('a retried stop clears the previous selection even when the ledger remains unwritable',async t=>{

@@ -615,16 +615,19 @@ function registerIPC(channel,handler){
 const remoteChannels=new Set('update-check update-install update-page collect collect-site daily quick-run survey-open doctorville-application doctorville-applications-refresh credential-save credential-recover entry-preflight entry-preflight-upcoming registration-request open-site open-login finish-login'.split(' ').map(k=>'pc:'+k));
 let loungeApproval=null;
 function visibleControl(){return !!control&&!control.isDestroyed()&&control.isVisible()&&!control.isMinimized();}
+// A settings change can retire a grant, never create one or renew a pending approval.
+function syncResume(saved=true){
+  controlGeneration++;
+  const result=resumeSelection.reconcile(()=>stopAutomation({selectionEmpty:true}));
+  if(result?.reason==='selection_storage_error'){
+    dialog.showMessageBox({type:'warning',title:'자동 실행 중지',message:saved?
+      '변경 사항은 저장했지만 재개 목록을 갱신하지 못해 자동 실행을 중지했어요.':
+      '계정 설정과 재개 목록을 저장하지 못해 자동 실행을 중지했어요.',
+      detail:'저장 공간과 폴더 권한을 확인한 뒤 필요한 작업을 다시 선택해 주세요.'}).catch(()=>{});
+  }
+  return result;
+}
 function ipc(){
-  // A settings change can retire a grant, never create one or renew a pending approval.
-  const syncResume=()=>{
-    controlGeneration++;
-    const result=resumeSelection.reconcile(()=>stopAutomation({selectionEmpty:true}));
-    if(result?.reason==='selection_storage_error'){
-      dialog.showMessageBox({type:'warning',title:'자동 실행 중지',message:'변경 사항은 저장했지만 재개 목록을 갱신하지 못해 자동 실행을 중지했어요.',
-        detail:'저장 공간과 폴더 권한을 확인한 뒤 필요한 작업을 다시 선택해 주세요.'}).catch(()=>{});
-    }
-  };
   registerIPC('pc:accept-terms',revision=>{
    const pending=!terms.accepted;
    if(!terms.accept(revision))return {ok:false,reason:'terms_not_saved'};
@@ -771,8 +774,8 @@ function ipc(){
    }finally{id='';password='';}
   });
   registerIPC('pc:credential-recover',async site=>{prepareCredential(site);const result=await credentials.recover(site);await refreshCredentialProfile(site,result);return credentialReply(result,'recover');});
-  registerIPC('pc:credential-automatic',(site,value)=>{credentials.setAutomatic(site,value);syncResume();return {ok:true};});
-  registerIPC('pc:credential-remove',site=>{credentials.remove(site);syncResume();return {ok:true};});
+  registerIPC('pc:credential-automatic',(site,value)=>credentials.setAutomatic(site,value));
+  registerIPC('pc:credential-remove',site=>credentials.remove(site));
   registerIPC('pc:credential-cancel',site=>{if(!credentialSite(site))return {ok:false};credentials.cancel(site);return {ok:true};});
   registerIPC('pc:entry-cancel',key=>({ok:automation.entry.cancelJob(key)}));
   registerIPC('pc:entry-retry',key=>({ok:automation.entry.retryJob(key)}));
@@ -843,7 +846,7 @@ else{
       if(developerTools.available!==EDITION.developer)throw Error('edition_mismatch');
       developerTools.event({area:'process',phase:'start',site:''});
       preload=fileURLToPath(new URL('./'+developerTools.preloadName,import.meta.url));
-      credentials=new CredentialManager({directory:dataDirectory,applicationId:EDITION.appId,developer:EDITION.developer,
+      credentials=new CredentialManager({directory:dataDirectory,applicationId:EDITION.appId,developer:EDITION.developer,onSettingsChange:syncResume,
        protect:{available:()=>process.platform==='win32'&&safeStorage.isEncryptionAvailable(),encrypt:text=>safeStorage.encryptString(text),decrypt:bytes=>safeStorage.decryptString(bytes)},
        siteAvailable:id=>siteWait.allowed(id),automaticAllowed:id=>terms.accepted&&dataAccess.allowed()&&resumeSelection.allows(id+':login')&&siteWait.allowed(id)&&!state.snapshot().paused&&!updater.guarded,isManualOpen:id=>[...manualOwners.values()].includes(id),
        createPage:async(id,signal,{validation,partition}={})=>{
