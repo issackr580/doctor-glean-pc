@@ -25,6 +25,7 @@ export class CredentialManager{
    if(error.message!=='storage_error')throw error;
    // The failed vault blocks every login now. Retire those grants before a
    // healthy restart can read the old account file and restore them.
+   if(this.active?.automatic&&!this.active.controller.signal.aborted)this.cancel();
    const stopped=this.onSettingsChange(false);
    const result={ok:false,site,status:'storage_error',action,reason:stopped?.reason??'credential_storage_error'};
    this.#settingErrors.set(site,result);this.onChange();return result;
@@ -55,7 +56,7 @@ export class CredentialManager{
    this.last.set(site,result);this.onChange();return result;
   }
   const controller=new AbortController(),abort=()=>controller.abort();if(signal?.aborted)controller.abort();signal?.addEventListener('abort',abort,{once:true});
-  const run={site,kind,controller,page:null};this.active=run;this.onChange();let result={status:'unknown'};
+  const run={site,kind,automatic,controller,page:null};this.active=run;this.onChange();let result={status:'unknown'};
   try{
    if(controller.signal.aborted||!withinScope())return result={status:'cancelled'};
    run.page=await this.createPage(site,controller.signal,{validation:kind==='save',partition:'credential-validation-'+randomUUID()});

@@ -223,6 +223,75 @@ test('rejected credentials stay locked while candidate validation retains rate h
 test('rate limits and reversed clocks stay in force across explicit updates',t=>{const s=setup(t),a=new CredentialAttempts(join(s.root,'a.json'));for(let i=0;i<3;i++){assert.equal(a.reserve('hmp',s.now(),{automatic:true}),'ready');a.finish('hmp','authenticated',s.now());s.advance(61000);}a.reset('hmp');assert.equal(a.decision('hmp',s.now(),false,true),'cooldown');assert.equal(a.decision('hmp',s.now()-500000,false,true),'cooldown');});
 test('candidate cannot be saved from an existing session without submission proof',async t=>{const s=setup(t),attempts=new CredentialAttempts(join(s.root,'a.json'));const p=fakePage('hmp',async()=>({status:'authenticated'}));const r=await new CredentialRunner({...s,attempts}).run('hmp',p,{candidate:account,validation:true,signal:new AbortController().signal});assert.equal(r.status,'manual');assert.equal(r.submitted,false);assert.equal(Object.keys(attempts.data.sites).length,0);});
 test('manager validates in a unique temporary profile and stores only the same verified candidate',async t=>{const s=setup(t);let options,page;const m=new CredentialManager({directory:s.root,applicationId:'developer',protect:protector(),automaticAllowed:()=>true,isManualOpen:()=>false,now:s.now,createPage:async(site,_signal,o)=>{options=o;page=fakePage(site,async()=>({status:'ready'}));return page;}});m.runner.run=async(_site,_p,{candidate,validation})=>{assert.equal(validation,true);assert.deepEqual(candidate,account);return {status:'authenticated',submitted:true};};const r=await m.save('hmp',account.id,account.password,true);assert.equal(r.status,'saved');assert.equal(options.validation,true);assert.match(options.partition,/^credential-validation-/);assert.equal(options.partition.startsWith('persist:'),false);assert.deepEqual(m.vault.read('hmp'),account);assert.ok(page.closed);assert.doesNotMatch(JSON.stringify(m.snapshot()),/SYNTHETIC_PRIVATE|ciphertext/);});
+test('a pending form cannot move its submit to a replacement login document at the same URL',async t=>{
+ const clock=setup(t),attempts=new CredentialAttempts(join(clock.root,'attempts.json'));
+ let submits=0;
+ const page=fakePage('keymedi',async(_name,[input])=>{
+  if(input.mode==='probe')return {status:'ready'};
+  if(input.mode==='fill')return {status:'pending'};
+  submits++;return {status:'blocked'};
+ });
+ const runner=new CredentialRunner({attempts,now:clock.now,sleep:async ms=>{
+  if(ms===200)page.version++;
+  await clock.sleep(ms);
+ }});
+ const result=await runner.run('keymedi',page,{automatic:true,signal:new AbortController().signal,readCredentials:()=>({...account})});
+ assert.equal(result.status,'stale');
+ assert.equal(result.attempted,true);
+ assert.equal(submits,0);
+ assert.equal(attempts.decision('keymedi',clock.now()+60001,false,true),'disabled');
+});
+test('a cross-site vault failure during pending automatic login prevents submission and keeps the attempt locked across restart',async t=>{
+ const clock=setup(t),protect=protector();
+ clock.advance(Date.UTC(2026,0,1)-clock.now());
+ let pages=0,fills=0,submits=0,failure;
+ const open=()=>new CredentialManager({directory:clock.root,applicationId:'developer',protect,now:clock.now,
+  automaticAllowed:()=>true,isManualOpen:()=>false,createPage:site=>{
+   pages++;
+   return fakePage(site,async(_name,[input])=>{
+    if(input.mode==='fill'){fills++;return {status:'pending',submitted:false};}
+    if(input.mode==='submit'){submits++;return {status:'submitted',submitted:true};}
+    return {status:input.mode==='probe'?'ready':'authenticated'};
+   });
+  }});
+ const manager=open();
+ for(const site of ['hmp','docple'])manager.vault.save(site,account,true,clock.now());
+ manager.vault.commit=()=>{throw Error('disk_full');};
+ manager.runner.sleep=async ms=>{
+  // Let the pending timer resolve even if cancellation races its completion.
+  if(ms===200&&!failure)failure=manager.remove('docple');
+  await clock.sleep(ms);
+ };
+ const result=await manager.recover('hmp',{automatic:true});
+ assert.equal(failure.status,'storage_error');
+ assert.equal(result.status,'cancelled');
+ assert.equal(result.attempted,true);
+ assert.equal(fills,1);
+ assert.equal(submits,0);
+ assert.equal(result.submitted,false);
+ clock.advance(20*60000);
+ const restarted=open();
+ assert.equal(restarted.vault.enabled('hmp'),true);
+ assert.equal((await restarted.recover('hmp',{automatic:true})).status,'disabled');
+ assert.equal(pages,1);
+});
+test('a cross-site vault failure leaves a manual session check running',async t=>{
+ const clock=setup(t);
+ let failure,aborted;
+ const manager=new CredentialManager({directory:clock.root,applicationId:'developer',protect:protector(),now:clock.now,
+  automaticAllowed:()=>true,isManualOpen:()=>false,createPage:(site,signal)=>fakePage(site,async()=>{
+   failure=manager.setAutomatic('docple',false);
+   aborted=signal.aborted;
+   return {status:'authenticated'};
+  })});
+ for(const site of ['hmp','docple'])manager.vault.save(site,account,true,clock.now());
+ manager.vault.commit=()=>{throw Error('disk_full');};
+ const result=await manager.recover('hmp');
+ assert.equal(failure.status,'storage_error');
+ assert.equal(aborted,false);
+ assert.equal(result.status,'authenticated');
+ assert.equal(result.attempted,false);
+});
 test('Docple can get a new 429 before submitting login, and the wait survives restart',async t=>{
  const clock=setup(t),site='docple',waitFile=join(clock.root,'wait.json');
  let gate=new SiteWait(waitFile,clock),opened=0,filled=0;

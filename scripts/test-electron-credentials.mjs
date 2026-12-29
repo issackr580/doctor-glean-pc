@@ -136,6 +136,51 @@ async function run(){
  }
 
 
+ // Remove authorization while the real Chromium call waits for its document.
+ // The submit button stays disabled until the first pending response.
+ for(const revoke of ['fill','submit','after']){
+  const partition='consent-'+randomUUID(),profile=session.fromPartition(partition);
+  const file=join(root,'consent-'+revoke+'.json'),a=new CredentialAttempts(file);
+  let allowed=true,phase='',sent=0,observed=false;
+  const form=inputs.keymedi+`<script>
+   const f=document.querySelector('form');
+   Object.defineProperty(f,'__reactProps$synthetic',{value:{onSubmit(){}}});
+   f.addEventListener('submit',event=>{event.preventDefault();fetch('/synthetic-login',{method:'POST'});});
+  </script>`;
+  await profile.protocol.handle('https',request=>{
+   if(request.method==='POST'){assert.equal(JSON.parse(readFileSync(file)).sites.keymedi.status,'submitted');sent++;}
+   return new Response(shell(form),{headers:{'content-type':'text/html; charset=utf-8'}});
+  });
+  const page=new AutomationPage('keymedi',new AbortController().signal,{...remotePreferences('keymedi'),partition});
+  const ready=page.ready.bind(page),call=page.call.bind(page);
+  page.ready=async(...args)=>{
+   const document=await ready(...args);
+   if(phase===revoke){observed=true;allowed=false;}
+   return document;
+  };
+  page.call=async(name,args,options)=>{
+   phase=args[0].mode;
+   try{return await call(name,args,options);}finally{phase='';}
+  };
+  try{
+   const runner=new CredentialRunner({attempts:a}),sleep=runner.sleep;
+   runner.sleep=async(ms,signal)=>{
+    if(ms===200)await page.root.webContents.executeJavaScript("document.querySelector('button').disabled=false");
+    await sleep(ms,signal);
+    if(ms===400&&revoke==='after'){observed=true;allowed=false;}
+   };
+   const result=await runner.run('keymedi',page,{automatic:true,signal:page.signal,allowed:()=>allowed,
+    readCredentials:()=>({id:'SYNTHETIC_USER',password:'SYNTHETIC_PASSWORD'})});
+   const filled=await page.root.webContents.executeJavaScript("!!document.querySelector('[type=password]').value");
+   const submitted=revoke==='after';
+   check('revocation at '+revoke+' controls credential input and actual POST',
+    observed&&filled===(revoke!=='fill')&&sent===Number(submitted)&&result.status==='cancelled'&&result.submitted===submitted);
+   const restored=new CredentialAttempts(file);
+   check('revocation at '+revoke+' retains a single durable attempt after restart',
+    restored.decision('keymedi',Date.now()+60001,false,true)==='disabled'&&restored.data.sites.keymedi.attempts.length===1);
+  }finally{page.close();}
+ }
+
  // Reproduce an in-page provider route change: network navigation guards
  // observe no blocked navigation, but the old generic credential read refuses it.
  for(const scenario of ['session','flow','persistent','barrier','candidate']){
