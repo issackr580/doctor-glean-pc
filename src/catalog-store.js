@@ -189,7 +189,15 @@ export class CatalogStore{
   const next=clone(this.#data);next.snapshots[date]??={date,results:{}};next.snapshots[date].results[site]=fresh;
   const keep=new Set([date,...Object.keys(next.snapshots).filter(day=>day!==date).sort().reverse().slice(0,7)]);
   for(const day of Object.keys(next.snapshots))if(!keep.has(day))delete next.snapshots[day];
-  this.#save(next);resourceCount('catalogResults');if(fresh.coverage&&!fresh.stale)resourceCount('catalogComplete');return clone(fresh);
+  try{this.#save(next);}
+  catch(error){
+   // Never publish uncommitted rows. Invalidate the old result now and include
+   // that fact in the next successful save, even if it is for a different site.
+   if(old)Object.assign(old,{status:'error',reason:'storage_error',stale:true,coverage:false,scope:'unconfirmed',
+    previousCheckedAt:old.previousCheckedAt??old.checkedAt});
+   throw Object.assign(error,{code:'catalog_unavailable'});
+  }
+  resourceCount('catalogResults');if(fresh.coverage&&!fresh.stale)resourceCount('catalogComplete');return clone(fresh);
  }
  diagnostics(date){return Object.values(this.view(date).results).map(({site,status,reason,coverage,scope,inspection,checkedAt,stale,events,lastFailure})=>({...lastFailure&&{lastFailure},site,status,reason,coverage,scope,inspection,checkedAt,stale,eventCount:events.length}));}
 }

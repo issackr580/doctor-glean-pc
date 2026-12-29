@@ -948,7 +948,9 @@ else{
         isManualOpen:id=>[...manualOwners.values()].includes(id)||credentials.active?.site===id,onChange:snapshot=>{developerTools.observe(snapshot);notify();if(!snapshot.running)queueMicrotask(()=>catalogQueue?.pump());}});
       catalogQueue=new CatalogQueue({accountContext:id=>credentials.vault.epoch(id),context:id=>credentials.vault.epoch(id)+':'+(profileEpochs.get(id)??0),resultValid:(date,id)=>{const row=catalog.view(date).results[id];return row?.coverage===true&&!row.stale&&row.status==='ok';},start:async(date,ids,options)=>{
        await collector.start(date,ids,options);
-       automation?.catalogFinished(date,ids,collector.snapshot(),{siteResultsApplied:true});
+       const result=collector.snapshot();
+       automation?.catalogFinished(date,ids,result,{siteResultsApplied:true});
+       return result;
       },busy:()=>!terms.accepted||!dataAccess.allowed()||updater.guarded||collector.sleeping||collector.snapshot().running||!!automation?.busy||credentials.busy,validDate:validQueryDate,onChange:notify});
       medigateCountPages=new MedigateCountPages(join(dataDirectory,'medigate-counter-pages-v1.json'));
       automation=new AutomationController({permitted:key=>resumeSelection?.allows(key)===true,file:join(dataDirectory,'workflows-v1.json'),dataEnabledAt:()=>dataAccess.enabledAt??0,options:pcOptions,followupAllowed:()=>net.isOnline()&&siteWait.allowed('intermd')&&!credentials.busy&&![...manualOwners.values()].includes('intermd'),ledger:state,executionAllowed:()=>terms.accepted&&dataAccess.allowed()&&!updater.guarded,

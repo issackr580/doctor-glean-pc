@@ -61,10 +61,13 @@ export class CatalogRunner{
  cancel(reason='cancelled'){
   const run=this.active;if(!run)return;
   if(!REASONS.has(reason))reason='cancelled';
-  this.active=null;run.controller.abort();try{run.page?.close();}catch{}
+  this.active=null;run.controller.abort();try{run.page?.close();run.page=null;}catch{}
   try{
    const partial=run.lastRead?.events?.length?run.lastRead:run.partialRead;
    for(const id of run.ids.slice(run.completed))this.store.record(id,run.date,{...(id===run.site?partial:null),status:'cancelled',coverage:false,events:id===run.site?partial?.events??[]:[],reason},this.now());
+  }catch{
+   // A failed cancellation record must not prevent the caller from stopping other workers.
+   reason='storage_error';
   }finally{
    this.last={running:false,date:run.date,site:run.site,reason,completed:run.completed,total:run.ids.length};this.onChange(this.snapshot());
   }
@@ -283,6 +286,8 @@ export class CatalogRunner{
     }catch(error){
      if(!this.#owns(run))return;
      if(id==='doctorville')this.doctorvilleRefresh.invalidate();
+     // Do not retry a failed commit as a network error or dispatch the unsaved rows.
+     if(error?.code==='catalog_unavailable')throw error;
      const timedOutReason=this.sleeping?'suspended':!this.online()?'network_error':'time_limit';
      const reason=timedOut||error.code==='time_limit'?timedOutReason:REASONS.has(error.code)?error.code:'network_error';
      const failure=reason==='network_error'&&!this.online()?'offline':error.failure;

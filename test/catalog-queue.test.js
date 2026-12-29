@@ -34,6 +34,22 @@ test('automatic duplicates share a running or fresh scoped result, manual refres
  ask(false);await settle();scope++;ask();await settle();result=false;ask();await settle();
  result=true;now+=60000;ask();await settle();assert.equal(calls.length,5);q.close();
 });
+test('an interrupted batch can reuse only the sites completed before the storage failure',async()=>{
+ const date='2026-12-29',ids=['doctorville','keymedi','docple'],calls=[];
+ // Even an untouched site can have a valid saved list from an older query.
+ const queue=new CatalogQueue({busy:()=>false,validDate:()=>true,now:()=>1000,resultValid:()=>true,
+  start:async(day,sites)=>{
+   calls.push(sites);
+   return calls.length===1?{date:day,running:false,completed:1,total:sites.length,site:'keymedi',reason:'storage_error'}:
+    {date:day,running:false,completed:sites.length,total:sites.length,site:'',reason:'finished'};
+  }});
+ const quick=()=>queue.request(date,ids,{automatic:true,userInitiated:true});
+ quick();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls,[ids]);
+ assert.equal(quick(),true);await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls,[ids,['keymedi','docple']]);
+ assert.equal(quick(),false);queue.close();
+});
 
 test('same-date manual refresh shares the running site but an interrupted site can resume',async()=>{
  let release;const calls=[];

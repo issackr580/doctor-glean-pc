@@ -541,6 +541,24 @@ try{
  check('registration state is scoped to this edition',existsSync(join(dataDirectory,'registration-attempts-v1.json')));
  modes.hmp='registration';await evaluate('window.doctorGlean.setDate('+JSON.stringify(today)+')');await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');await evaluate('window.doctorGlean.collectSite("hmp")');
  const hmpCatalog=await until(async()=>{const s=await state();return !s.collection.running&&s.results.hmp?.events.some(e=>e.registrationStatus==='not_registered')?s:null;},40000);
+ const originalKey=hmpCatalog.registration.lectureKeys[hmpCatalog.results.hmp.events.find(e=>e.registrationStatus==='not_registered').id];
+ const catalogFile=join(dataDirectory,'catalog-v1.json');
+ const applicationButton='[...document.querySelectorAll("#lectures article")].find(row=>row.textContent.includes("합성 한미 신청 강의"))?.querySelector("button")';
+ renameSync(catalogFile,catalogFile+'.old');mkdirSync(catalogFile);
+ try{
+  await evaluate('window.doctorGlean.collectSite("hmp")');
+  const failed=await until(async()=>{const s=await state();return !s.collection.running&&s.collection.reason==='storage_error'?s:null;},40000);
+  await until(()=>evaluate(applicationButton+'?.disabled'));
+  check('failed storage keeps previous HMP lectures visible without enabling an application',
+   failed.results.hmp.stale&&failed.results.hmp.reason==='storage_error'&&failed.results.hmp.events.length===hmpCatalog.results.hmp.events.length);
+  const before=requests.length,denied=await evaluate('window.doctorGlean.requestRegistration("catalog",'+JSON.stringify(originalKey)+')');
+  check('an earlier HMP application key cannot open a page or send a request after a failed save',
+   denied.reason==='registration_unavailable'&&requests.length===before&&hmpRegistrationPosts===0&&BrowserWindow.getAllWindows().length===1);
+  await evaluate('window.doctorGlean.copySchedule()');
+  check('copied schedule marks the previous HMP list as unconfirmed after a failed save',(await clipboard.readText()).includes('저장된 목록: 한미'));
+ }finally{rmdirSync(catalogFile);renameSync(catalogFile+'.old',catalogFile);}
+ await evaluate('window.doctorGlean.collectSite("hmp")');
+ await until(async()=>{const s=await state();return !s.collection.running&&!s.results.hmp.stale&&await evaluate(applicationButton+'?.disabled===false');},40000);
  check('unregistered HMP catalog offers application before creating an entry reservation',!hmpCatalog.automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59')&&await evaluate('[...document.querySelectorAll("#lectures article")].some(row=>row.textContent.includes("합성 한미 신청 강의")&&[...row.querySelectorAll("button")].some(b=>b.textContent==="신청하기"))'));
  await evaluate('window.doctorGlean.setFeature("entry",true)');
  await evaluate('[...document.querySelectorAll("#lectures article")].find(row=>row.textContent.includes("합성 한미 신청 강의")).querySelector("button").click()');

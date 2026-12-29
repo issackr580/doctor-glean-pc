@@ -54,7 +54,9 @@ export class CatalogQueue {
       quickRecoveryCurrent:id=>!this.disposed&&generation===this.generation&&automaticGeneration===this.automaticGeneration&&
        this.running.get(id)?.account===this.accountContext(id)});
     if(result===false)throw Error('collection_busy');
-    if(generation===this.generation)for(const [id,item] of batch)if(item.scope===this.context(id)&&this.resultValid(date,id))this.recent.set(id,{date,scope:item.scope,quick:item.quick,at:this.now()});
+    // An interrupted batch can leave valid old snapshots at sites it never reached.
+    const completed=batch.slice(0,result?.completed??batch.length);
+    if(generation===this.generation)for(const [id,item] of completed)if(item.scope===this.context(id)&&this.resultValid(date,id))this.recent.set(id,{date,scope:item.scope,quick:item.quick,at:this.now()});
    }catch(error){
     if(error.message==='collection_busy'&&generation===this.generation&&!this.disposed&&this.validDate(date)){
      for(const [id,item] of batch)if(!item.retried&&!this.pending.has(id)&&(!item.automatic||automaticGeneration===this.automaticGeneration))this.pending.set(id,{...item,retried:true});
