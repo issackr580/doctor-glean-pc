@@ -28,7 +28,7 @@ export class AutomationController{
    catalog:date=>this.catalog(date).doctorville,jobs:date=>this.store.entries(date),createPage:createInspectionPage,notify:notifySurvey});
   this.daily.taskSelected=key=>permitted(key)&&dailyTaskEnabled(taskByKey(key),this.store.features())&&this.options.snapshot().dailyKeys.includes(key);
   this.entry=new EntryRunner({...common,entryAllowed:id=>permitted(id+':entry'),catalog,traceEntry,observeEntry,medigateCounter,contextEpoch:entryContextEpoch});this.entry.recover();this.lounge=new LoungeRunner(common);
-  this.rearm();this.timer=setInterval(()=>this.tick(),250);this.timer.unref();
+  this.#alignDailyQueue(this.now());this.rearm();this.timer=setInterval(()=>this.tick(),250);this.timer.unref();
  }
  allowed(){return !this.closed&&this.executionAllowed()&&!this.ledger.snapshot().paused&&!this.store.failed&&!this.options.failed;}
  get busy(){return !!this.active||this.daily.busy||this.entry.busy||this.lounge.busy;}
@@ -145,10 +145,14 @@ export class AutomationController{
   finally{this.active=null;this.onChange();if(!this.closed){queueMicrotask(()=>this.tick());}}
  }
  tick(){
-  if(this.closed||this.sleeping||!this.executionAllowed())return;
+  if(this.closed||this.sleeping)return;
   try{
-   const now=this.now(),features=this.store.features();
+   const now=this.now(),previous=this.#dailyDate;
    this.#alignDailyQueue(now);
+   // Refresh the open window's local dates even when all network activity is disabled.
+   if(previous!==this.#dailyDate)this.onChange();
+   if(!this.executionAllowed())return;
+   const features=this.store.features();
    if(this.surveySeedDate!==kstDate(now)){this.surveySeedDate=kstDate(now);this.survey.seed(kstDate(now),this.catalog(kstDate(now)).doctorville);}
    const entry=this.allowed()&&features.entry?this.entry.due(now,this.active==='schedule'?this.entry.active?.job.key:undefined):null;
    const loungeDue=this.allowed()&&features.lounge&&this.permitted('keymedi:lounge')&&now>=this.loungeAt&&now<this.loungeAt+60000+20000&&!this.store.day(kstDate(now)).lounge;

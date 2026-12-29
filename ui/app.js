@@ -13,6 +13,11 @@ const api=window.doctorGlean,message=document.getElementById('message');let refr
 const renderUpdate=setupUpdates(api);
 const lounge=setupLounge(api,refresh);
 const renderPortOptions=setupPortOptions(api,perform);
+const progressMessages={
+ collect:'강의를 조회하고 있어요.',
+ quick:'오늘 확인을 시작했어요. 재개한 작업만 실행해요.',
+ daily:'출석·퀴즈 상태를 확인해요. 버튼 제출은 하지 않아요.',
+};
 function say(text){message.textContent=text;}
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
 async function perform(action,success){try{const r=await action();say(typeof success==='function'?success(r):r?.ok?success:r?.reason==='pause_not_saved'?'현재는 중지했지만 다시 시작하면 이전 작업이 실행될 수 있어요. 저장 문제를 해결한 뒤 전체 중지를 다시 눌러 주세요.':r?.reason==='state_unavailable'?'재개 선택을 해제했어요. 실행 기록 저장을 확인해 주세요.':r?.reason==='data_blocked'?'앱 데이터 사용 설정으로 접속을 보류했어요.':r?.reason==='site_wait'?'사이트의 대기 기한 뒤 다시 열어 주세요.':r?.reason==='busy'?'진행 중인 작업이나 직접 사용하는 사이트 창을 마친 뒤 다시 확인해 주세요.':r?.reason==='paused'?'자동 실행 탭에서 재개할 작업을 선택해 주세요.':r?.reason==='no_selection'?'재개한 작업 중 오늘 실행할 조회·일일 작업이 없어요.':r?.reason==='invalid_selection'?'조회할 사이트를 하나 이상 선택해 주세요.':r?.reason==='window_unavailable'?'사이트 창을 만들지 못했어요. 오류보고를 저장해 주세요.':r?.reason==='session_storage_error'?'세션 저장 요청을 마치지 못했어요. 사이트 창을 유지하고 다시 시도해 주세요.':'작업을 완료하지 못했어요.');await refresh();return r;}catch{say('프로그램 상태를 확인하지 못했어요.');}}
@@ -236,16 +241,21 @@ async function refresh(){
   renderCredentials(state);
   if(!updateReadySent){updateReadySent=true;api.updateReady().catch(()=>{updateReadySent=false;});}
   lounge.render(state);
-  if(!state.collection.running&&state.collection.reason==='finished'&&message.textContent==='강의를 조회하고 있어요.')say('강의 조회를 마쳤어요.');
+  const collecting=state.collection.running||state.pendingQueries?.length;
+  const checking=state.automation.daily.running||state.automation.queuedDaily.length;
+  // Retire only the original progress message. Preserve later errors and stop warnings.
+  if(message.textContent===progressMessages.quick&&(state.paused||!collecting&&!checking))say('');
+  if(message.textContent===progressMessages.daily&&!checking)say('');
+  if(message.textContent===progressMessages.collect&&!collecting)say(state.collection.reason==='finished'?'강의 조회를 마쳤어요.':'');
  }finally{refreshing=false;if(repeat){repeat=false;refresh().catch(()=>say('프로그램 상태를 확인하지 못했어요.'));}}
 }
 document.getElementById('query-date').addEventListener('change',event=>perform(()=>api.setDate(event.target.value),'조회 날짜를 바꿨어요.'));
-document.getElementById('collect').addEventListener('click',()=>perform(()=>api.collect(),'강의를 조회하고 있어요.'));
+document.getElementById('collect').addEventListener('click',()=>perform(()=>api.collect(),progressMessages.collect));
 document.getElementById('cancel').addEventListener('click',()=>perform(()=>api.cancelCollection(),'조회를 중지했어요.'));
 document.getElementById('copy').addEventListener('click',()=>perform(()=>api.copySchedule(),'간략 목록을 복사했어요.'));
 document.getElementById('stop').addEventListener('click',()=>perform(()=>api.setPaused(true),'전체 작업을 중지했어요.'));
-document.getElementById('quick').addEventListener('click',()=>perform(()=>api.quickRun(),'오늘 확인을 시작했어요. 재개한 작업만 실행해요.'));
-document.getElementById('daily-check').addEventListener('click',()=>perform(()=>api.checkDaily(true),'출석·퀴즈 상태를 확인해요. 버튼 제출은 하지 않아요.'));
+document.getElementById('quick').addEventListener('click',()=>perform(()=>api.quickRun(),progressMessages.quick));
+document.getElementById('daily-check').addEventListener('click',()=>perform(()=>api.checkDaily(true),progressMessages.daily));
 document.getElementById('quit').addEventListener('click',()=>api.quit());
 setupNavigation();
 api?.onAutomationSettings(()=>{

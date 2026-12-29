@@ -36,6 +36,23 @@ function setup(t){
  return {controller,ledger,visits,actions,started:started.promise,release:release.resolve,nextDay:()=>{time+=86400000;}};
 }
 
+for(const data of [true,false]){
+ test('the idle control gets a single date change notification with data '+(data?'enabled':'disabled'),async t=>{
+  const s=setup(t);
+  s.ledger.setPaused(true);
+  s.controller.executionAllowed=()=>data;
+  s.controller.tick();
+  let changes=0;
+  s.controller.onChange=()=>{changes++;};
+  s.nextDay();
+  s.controller.tick();s.controller.tick();await flush();
+  assert.equal(changes,1);
+  assert.deepEqual(s.visits,[]);
+  assert.deepEqual(s.ledger.snapshot().jobs,{});
+  assert.equal(s.ledger.snapshot().paused,true);
+ });
+}
+
 test('disabling an unrelated automation does not drop a manual status check in progress',async t=>{
  const s=setup(t);
  s.controller.store.setFeature('brand',true);

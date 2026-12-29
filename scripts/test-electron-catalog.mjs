@@ -95,6 +95,10 @@ const report=join(temporary,'report-'+edition.id+'.txt'),developerReport=join(te
 dialog.showSaveDialog=async(_window,options)=>({canceled:false,filePath:options?.defaultPath?.includes('entry-report')?entryReport:options?.defaultPath?.includes('developer-diagnostics')?developerReport:report});
 desktopShell.openExternal=async url=>{openedPages.push(url);};
 const exitTimer=setTimeout(()=>{console.error('ELECTRON_CATALOG_TIMEOUT');app.exit(2);},270_000);
+// Only this synthetic main process moves forward, after all real-time cases finish.
+const wallClock=Date.now;
+let offset=0;
+Date.now=()=>wallClock()+offset;
 try{
  await import(pathToFileURL(join(application,'src/main.js')));
  const control=await until(()=>BrowserWindow.getAllWindows().find(window=>window.webContents.getURL().endsWith('/ui/index.html')));
@@ -356,6 +360,9 @@ try{
  }
  check('Keymedi requires P/M reward',done.results.keymedi.events[0].title==='합성 키메디 강의 1');
  await until(()=>evaluate(`document.querySelectorAll('#lectures article').length===2`));
+ await until(()=>evaluate(`document.getElementById('run-state').textContent==='자동 실행 중지'`));
+ check('the paused agenda no longer announces a running quick check after completion',
+  await evaluate(`!document.getElementById('message').textContent.includes('오늘 확인을 시작')`));
  control.setContentSize(780,760);
  await pause(150);
  const layout=await evaluate(`({
@@ -644,11 +651,29 @@ try{
  await until(()=>BrowserWindow.getAllWindows().length===1);
  await weekendCases({application,temporary,check});
  check('weekend acceptance releases all synthetic provider windows',BrowserWindow.getAllWindows().length===1);
+ await evaluate(`window.doctorGlean.setDate(${JSON.stringify(today)})`);
+ await until(()=>evaluate(`document.getElementById('memo-date').dateTime===${JSON.stringify(today)}`));
+ await evaluate(`(()=>{
+  const input=document.getElementById('date-memo');
+  input.value='SYNTHETIC_OVERNIGHT';input.dispatchEvent(new Event('input'));
+ })()`);
+ const beforeMidnight=requests.length;
+ offset=kstInstant(tomorrow,'00:01')-wallClock();
+ await until(()=>evaluate(`document.getElementById('query-date').min===${JSON.stringify(tomorrow)}`),5000);
+ check('an idle control follows KST midnight without a focus change or site request',
+  requests.length===beforeMidnight&&await evaluate(`document.getElementById('query-date').value===${JSON.stringify(tomorrow)} &&
+   document.getElementById('memo-date').dateTime===${JSON.stringify(tomorrow)} &&
+   document.getElementById('medigate-month').dateTime===${JSON.stringify(tomorrow.slice(0,7))}`));
+ check('midnight keeps the expired memo available for copying without saving it',
+  await evaluate(`document.getElementById('date-memo').value==='' && document.getElementById('save-memo').disabled &&
+   !document.getElementById('expired-memo').hidden && document.getElementById('expired-memo-text').value==='SYNTHETIC_OVERNIGHT'`) &&
+  (await state()).options.memos[today]!=='SYNTHETIC_OVERNIGHT');
  mkdirSync(new URL('../verification/',import.meta.url),{recursive:true});
  writeFileSync(resultFile,JSON.stringify({schemaVersion:1,edition:edition.id,version:appMetadata.version,runtime:{platform:process.platform,electron:process.versions.electron,chromium:process.versions.chrome},environment:'Linux Electron 45 with virtual X display and synthetic HTTPS',osSandboxVerified:false,windowsVerified:false,authenticatedProviderVerified:false,checks:checks.length,passed:checks,requests:requests.length},null,2)+'\n');
  console.log('ELECTRON_CATALOG_PASS:'+checks.length);
  clearTimeout(exitTimer);app.quit();
 }catch(error){console.error('ELECTRON_CATALOG_FAIL:'+error.stack);clearTimeout(exitTimer);for(const window of BrowserWindow.getAllWindows())window.destroy();app.exit(1);}
+finally{offset=0;Date.now=wallClock;}
 app.on('quit',()=>{if(!process.env.DOCTOR_GLEAN_PC_TEST_APP_DATA)try{rmSync(temporary,{recursive:true,force:true});}catch{}});
 }
 run().catch(error=>{console.error('ELECTRON_CATALOG_FAIL:'+error.stack);app.exit(1);});
