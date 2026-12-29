@@ -1,5 +1,6 @@
 import {syntheticEntryClock} from './electron-entry-clock.mjs';
 import {session} from 'electron';
+import {once} from 'node:events';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -119,7 +120,17 @@ export async function portingCases(check){
    const page=new AutomationPage('medigate',controller.signal,prefs,{externalEntryAllowed:(site,url)=>allowed&&site==='medigate'&&new URL(url).origin==='https://entry.example.com'});pages.push(page);await page.load('https://new.medigate.net/symposium');
    await page.current.webContents.executeJavaScript('document.querySelector("button").click()');await new Promise(r=>setTimeout(r,150));check('external entry before dispatch/settings is blocked without forwarding POST',posts===0);
    allowed=true;await new Promise(r=>setTimeout(r,100));check('changing settings never replays a blocked original POST',posts===0);
-   page.armEntryDispatch();await page.current.webContents.executeJavaScript('document.querySelector("button").click()');await new Promise(r=>setTimeout(r,250));check('owned original external entry preserves POST method/body once',posts===1&&bodyPreserved&&page.url.startsWith('https://entry.example.com/'));
+   // The POST may arrive well before Chromium commits the external document.
+   // Observe one actual navigation, then retain the duplicate-request window.
+   page.armEntryDispatch();
+   const contents=page.current.webContents;
+   const [[,destination]]=await Promise.all([
+    once(contents,'did-navigate',{signal:AbortSignal.timeout(5000)}),
+    contents.executeJavaScript('document.querySelector("button").click()'),
+   ]);
+   await new Promise(r=>setTimeout(r,250));
+   check('owned original external entry preserves POST method/body once',
+    posts===1&&bodyPreserved&&destination==='https://entry.example.com/original'&&page.url===destination);
    page.close();
   }
   for(const [site,url] of [['whodadoc','https://hcp.whodadoc.com/hcp/main'],['dtalks','https://www.dtalks.kr/websim/vodList.do']]){
