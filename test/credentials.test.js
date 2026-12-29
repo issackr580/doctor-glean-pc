@@ -16,17 +16,76 @@ const account={id:'SYNTHETIC_PRIVATE_ACCOUNT',password:'SYNTHETIC_PRIVATE_PASSWO
 function credentialDialog(t,bridge,saved,storage={}){
  const fields=new Map();
  const field=id=>{
-  if(!fields.has(id))fields.set(id,{addEventListener(){},showModal(){this.open=true;},close(){this.open=false;}});
+  if(!fields.has(id))fields.set(id,{addEventListener(type,fn){this['on'+type]=fn;},showModal(){this.open=true;},close(){this.open=false;}});
   return fields.get(id);
  };
  globalThis.document={getElementById:field};
  t.after(()=>{delete globalThis.document;});
  const refresh=()=>renderCredentials({sites:[{id:'docple',name:'닥플'},{id:'hmp',name:'한미'}],today:'2026-12-01',dataAccess:{allowed:true},siteWaitUntrusted:false,
-  credentials:{vault:{available:storage.available??true,sites:saved},settingErrors:storage.errors,results:[],attempts:{}}});
+  credentials:{vault:{available:storage.available??true,sites:saved},settingErrors:storage.errors,active:storage.active,results:[],attempts:{}}});
  setupCredentials({cancelCredential(){},...bridge},refresh);
  refresh();openCredential('docple');
  return field;
 }
+for(const automatic of [true,false])test('inspecting and closing account settings leaves an independent '+(automatic?'automatic':'manual')+' recovery running',async t=>{
+ const clock=setup(t),started=Promise.withResolvers(),release=Promise.withResolvers(),cancels=[];
+ const manager=new CredentialManager({directory:clock.root,applicationId:'developer',protect:protector(),now:clock.now,
+  automaticAllowed:()=>true,isManualOpen:()=>false,createPage:site=>fakePage(site,async()=>{
+   started.resolve();await release.promise;
+   return {status:'authenticated',evidence:{authEvidenceSource:'docple_server_calendar'}};
+  })});
+ manager.vault.save('docple',account,true,clock.now());
+ const work=manager.recover('docple',{automatic});await started.promise;
+ const snapshot=manager.snapshot();
+ const field=credentialDialog(t,{cancelCredential(site){cancels.push(site);manager.cancel(site);}},snapshot.vault.sites,snapshot);
+ field('credential-id').value=account.id;field('credential-password').value=account.password;
+ if(automatic)field('credential-close').onclick();
+ else field('credential-dialog').oncancel({preventDefault(){}});
+ const aborted=manager.active.controller.signal.aborted;
+ release.resolve();const result=await work;
+ assert.equal(aborted,false);
+ assert.equal(result.status,'authenticated');
+ assert.equal(result.attempted,false);
+ assert.deepEqual(cancels,[]);
+ assert.ok(field('credential-save').disabled&&field('credential-recover').disabled);
+ assert.equal(field('credential-dialog').open,false);
+ assert.ok(!field('credential-id').value&&!field('credential-password').value);
+});
+for(const kind of ['save','recover'])test('closing cancels only the '+kind+' started by this dialog, once',async t=>{
+ const work=Promise.withResolvers(),cancels=[];
+ let request;
+ const start=(...args)=>{request=args.at(-1);return work.promise;};
+ const field=credentialDialog(t,{saveCredential:start,recoverCredential:start,
+  cancelCredential:(site,id)=>cancels.push([site,id])},[{site:'docple'}]);
+ field('credential-id').value=account.id;field('credential-password').value=account.password;
+ const done=kind==='save'?field('credential-form').onsubmit({preventDefault(){}}):field('credential-recover').onclick();
+ assert.equal(field('credential-save').disabled,true);
+ field('credential-dialog').oncancel({preventDefault(){}});
+ openCredential('docple');field('credential-close').onclick();
+ work.resolve({status:'cancelled'});await done;
+ assert.match(request,/^[0-9a-f-]{36}$/);
+ assert.deepEqual(cancels,[['docple',request]]);
+});
+test('a pending account setting change does not own a login cancellation',async t=>{
+ const work=Promise.withResolvers(),cancels=[];
+ const field=credentialDialog(t,{setCredentialAutomatic:()=>work.promise,cancelCredential:site=>cancels.push(site)},[{site:'docple'}]);
+ const toggle=field('credential-enable');toggle.checked=true;
+ const saving=toggle.onchange({target:toggle});
+ field('credential-close').onclick();
+ work.resolve({ok:true});await saving;
+ assert.deepEqual(cancels,[]);
+});
+test('a completed validation cannot cancel the next recovery while its save reply is still pending',async t=>{
+ const work=Promise.withResolvers(),cancels=[];
+ const field=credentialDialog(t,{saveCredential:()=>work.promise,cancelCredential:site=>cancels.push(site)},[]);
+ field('credential-id').value=account.id;field('credential-password').value=account.password;
+ const done=field('credential-form').onsubmit({preventDefault(){}});
+ for(const kind of ['save','recover'])renderCredentials({today:'2026-12-01',sites:[{id:'docple',name:'닥플'}],dataAccess:{allowed:true},
+  credentials:{vault:{available:true,sites:[]},active:{site:'docple',kind},results:[],attempts:{}}});
+ field('credential-close').onclick();
+ work.resolve({status:'saved'});await done;
+ assert.deepEqual(cancels,[]);
+});
 test('an unavailable vault clears the replacement form without blocking deletion or opt-out',t=>{
  const site='docple',saved={site,automatic:true};
  let requests=0;

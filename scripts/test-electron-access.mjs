@@ -369,9 +369,61 @@ async function mainIpc(){
   }finally{vault.enabled=enabled;dialog.showMessageBox=prompt;proto.save=save;proto.recover=recover;await call('setPaused(true)');}
   equal((await evaluate("window.doctorGleanDeveloper.setEnabled(true)")).ok,true);
   await validationLimitReport(call);
+  await rejectedCredential(call,remotePreferences);
+  await credentialCancellation(call);
   await failedDataRestriction(call,evaluate,remotePreferences);
   await failedSurveyOptout(call,evaluate);
  }
+}
+
+async function rejectedCredential(call,remotePreferences){
+ const profile=session.fromPartition(remotePreferences('intermd',metadata.doctorGleanEdition).partition);
+ const release=Promise.withResolvers(),requests=[];
+ await profile.protocol.handle('https',async request=>{
+  requests.push(request.method);await release.promise;
+  return html('<main>합성 강의 목록</main>');
+ });
+ try{
+  equal((await call("collectSite('intermd')")).ok,true);
+  await until(()=>requests.length);
+  equal((await call("recoverCredential('intermd')")).status,'not_saved');
+  equal((await call('state()')).collection.running,true,'a missing account cannot cancel the active catalog');
+  equal((await call("saveCredential('intermd','','',false)")).ok,false);
+  equal((await call('state()')).collection.running,true);
+  equal(requests,['GET']);
+ }finally{
+  await call('cancelCollection()');release.resolve();await profile.protocol.unhandle('https');
+ }
+}
+
+async function credentialCancellation(call){
+ const vault=(await load('credential-vault')).CredentialVault.prototype;
+ const runner=(await load('credential-runner')).CredentialRunner.prototype;
+ const available=vault.available,run=runner.run;
+ const release=Promise.withResolvers();
+ const old='be6ba259-0dc3-446b-9c89-10830240ee99',current='a12e0f4b-884e-4aae-afd2-fde4a015469e';
+ let signal;
+ vault.available=()=>true;
+ runner.run=async(_site,_page,options)=>{
+  signal=options.signal;
+  await release.promise;
+  return {status:signal.aborted?'cancelled':'unknown'};
+ };
+ const saving=call("saveCredential('intermd','synthetic','synthetic',false,'"+current+"')");
+ try{
+  await until(()=>signal);
+  await call("cancelCredential('intermd','"+old+"')");
+  equal(signal.aborted,false,'a previous dialog cannot stop the current request');
+  await call("cancelCredential('intermd')");
+  equal(signal.aborted,false);
+  equal(JSON.stringify(await call('state()')).includes(current),false);
+  equal((await call("cancelCredential('intermd','"+current+"')")).ok,true);
+  equal(signal.aborted,true);
+ }finally{
+  release.resolve();await saving;
+  vault.available=available;runner.run=run;
+ }
+ equal((await saving).status,'cancelled');
 }
 
 async function failedDataRestriction(call,evaluate,remotePreferences){

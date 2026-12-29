@@ -2,7 +2,7 @@ const labels={saved:'로그인 검증 후 계정을 암호화 저장했어요.',
 labels.stale='로그인 화면이 바뀌어 입력·제출을 중단했어요. 계정은 저장하지 않았어요.';
 labels.login_required='로그인 화면이 남아 성공을 확인하지 못했어요. 사이트 화면과 추가 안내를 직접 확인해 주세요.';
 const koreaTime=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
-let currentSite='',state=null,api,refresh,busy=false,waitTimer,dialogGeneration=0;
+let currentSite='',state=null,api,refresh,busy=false,waitTimer,dialogGeneration=0,verification;
 const dialog=()=>document.getElementById('credential-dialog');
 function clearCandidate(){
  document.getElementById('credential-id').value='';
@@ -94,7 +94,7 @@ function display(){
  if(!available)clearCandidate();
  document.getElementById('credential-form').hidden=!available;
  for(const id of ['credential-id','credential-password','credential-new-automatic'])document.getElementById(id).disabled=!available;
- const blocked=busy||!!waitLabel||!!accessNotice||!available;
+ const blocked=busy||!!snapshot?.active||!!waitLabel||!!accessNotice||!available;
  document.getElementById('credential-save').disabled=blocked;
  document.getElementById('credential-recover').disabled=blocked||!saved;
  document.getElementById('credential-remove').disabled=busy||!saved;
@@ -102,26 +102,40 @@ function display(){
  document.getElementById('credential-enable').disabled=busy||!saved||(!snapshot?.vault.available&&!saved.automatic);
  document.getElementById('credential-enable').checked=saved?.automatic===true;
 }
-export function renderCredentials(value){state=value;if(dialog().open)display();}
+export function renderCredentials(value){
+ state=value;
+ // A save reply can wait for profile refresh after validation has already ended.
+ const active=value.credentials?.active;
+ if(verification){
+  if(active?.site===verification.site&&active.kind===verification.kind)verification.started=true;
+  else if(active||verification.started)verification=null;
+ }
+ if(dialog().open)display();
+}
 export function openCredential(site){dialogGeneration++;currentSite=site;document.getElementById('credential-result').textContent='';clearCandidate();display();dialog().showModal();}
 export function setupCredentials(bridge,refreshState){
  api=bridge;refresh=refreshState;
  const clear=()=>{document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';};
  const hide=()=>{clearTimeout(waitTimer);clear();dialog().close();};
- const close=()=>{if(currentSite)api.cancelCredential(currentSite);hide();};
+ const close=()=>{
+  const task=verification;
+  verification=null;hide();
+  if(task?.generation===dialogGeneration)api.cancelCredential(task.site,task.requestId);
+ };
  document.getElementById('credential-close').onclick=close;dialog().addEventListener('cancel',event=>{event.preventDefault();close();});
- const perform=async(action,label=resultLabel)=>{
+ const perform=async(action,label=resultLabel,kind)=>{
   if(busy||!dialog().open)return;
   const generation=dialogGeneration,result=document.getElementById('credential-result');
   const current=()=>dialog().open&&generation===dialogGeneration;
+  if(kind)verification={site:currentSite,generation,kind,requestId:crypto.randomUUID()};
   busy=true;display();result.textContent='로그인 확인 중…';
   try{
-   const reply=await action();
+   const reply=await action(verification?.requestId);
    if(current())result.textContent=label(reply);
   }catch{
    if(current())result.textContent='계정 작업을 완료하지 못했어요.';
   }finally{
-   busy=false;await refresh();if(dialog().open)display();
+   verification=null;busy=false;await refresh();if(dialog().open)display();
   }
  };
  const manual=document.getElementById('credential-manual-login');
@@ -139,9 +153,14 @@ export function setupCredentials(bridge,refreshState){
  document.getElementById('credential-form').onsubmit=event=>{
   event.preventDefault();if(busy||!dialog().open||document.getElementById('credential-save').disabled)return;
   let id=document.getElementById('credential-id').value,password=document.getElementById('credential-password').value;const automatic=document.getElementById('credential-new-automatic').checked,site=currentSite;
-  clear();const request=api.saveCredential(site,id,password,automatic);id='';password='';perform(()=>request);
+  clear();
+  return perform(requestId=>{
+   try{return api.saveCredential(site,id,password,automatic,requestId);}
+   finally{id='';password='';}
+  },resultLabel,'save');
  };
- document.getElementById('credential-recover').onclick=()=>perform(()=>api.recoverCredential(currentSite));
+ const recover=document.getElementById('credential-recover');
+ recover.onclick=()=>{if(!recover.disabled)return perform(requestId=>api.recoverCredential(currentSite,requestId),resultLabel,'recover');};
  document.getElementById('credential-remove').onclick=()=>perform(()=>api.removeCredential(currentSite),result=>
   result?.ok?labels.removed:resultLabel(result));
  document.getElementById('credential-enable').onchange=event=>{

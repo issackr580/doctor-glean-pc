@@ -787,11 +787,12 @@ function ipc(){
     (daily[task.key]?.status==='login'||task.key==='docple:attendance'&&daily[task.key]?.status!=='complete')).map(task=>task.key);
    if(keys.length)automation.requestDaily({readOnly:true,automatic,keys});
   };
-  const prepareCredential=id=>{if(!credentialSite(id))throw Error('invalid_site');if(collector.snapshot().running&&collector.snapshot().site===id)collector.cancel();automation.manualOpened(id);registration?.cancel(id);};
-  registerIPC('pc:credential-save',async(site,id,password,automatic)=>{
+  // A rejected or busy account request must not interrupt a running site task.
+  const prepareCredential=id=>{if(collector.snapshot().running&&collector.snapshot().site===id)collector.cancel();automation.manualOpened(id);registration?.cancel(id);};
+  registerIPC('pc:credential-save',async(site,id,password,automatic,requestId)=>{
    const network=dataAccess.controller.signal;
-   prepareCredential(site);try{
-    const saved=await credentials.save(site,id,password,automatic);id='';password='';if(saved.status!=='saved')return credentialReply(saved,'save');
+   try{
+    const saved=await credentials.save(site,id,password,automatic,{requestId,onStart:prepareCredential});id='';password='';if(saved.status!=='saved')return credentialReply(saved,'save');
     syncResume();
     let profileStatus='not_checked';
     if(!network.aborted&&automatic&&!state.snapshot().paused&&resumeSelection.allows(site+':login')){
@@ -801,14 +802,14 @@ function ipc(){
     return {...credentialReply(saved,'save'),profileStatus};
    }finally{id='';password='';}
   });
-  registerIPC('pc:credential-recover',async site=>{
+  registerIPC('pc:credential-recover',async(site,requestId)=>{
    const network=dataAccess.controller.signal;
-   prepareCredential(site);const result=await credentials.recover(site);
+   const result=await credentials.recover(site,{requestId,onStart:prepareCredential});
    await refreshCredentialProfile(site,result,network);return credentialReply(result,'recover');
   });
   registerIPC('pc:credential-automatic',(site,value)=>credentials.setAutomatic(site,value));
   registerIPC('pc:credential-remove',site=>credentials.remove(site));
-  registerIPC('pc:credential-cancel',site=>{if(!credentialSite(site))return {ok:false};credentials.cancel(site);return {ok:true};});
+  registerIPC('pc:credential-cancel',(site,requestId)=>({ok:credentials.cancelRequest(site,requestId)}));
   registerIPC('pc:entry-cancel',key=>({ok:automation.entry.cancelJob(key)}));
   registerIPC('pc:entry-retry',key=>({ok:automation.entry.retryJob(key)}));
   registerIPC('pc:entry-manual',key=>({ok:automation.entry.cancelJob(key,true)}));

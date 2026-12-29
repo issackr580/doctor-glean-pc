@@ -18,6 +18,11 @@ export class CredentialManager{
  get busy(){return !!this.active;}
  snapshot(){return {dailyLogin:this.dailyFuses.summary().ckd,vault:this.vault.snapshot(),settingErrors:[...this.#settingErrors.values()],attempts:this.attempts.snapshot(),active:this.active?{site:this.active.site,kind:this.active.kind}:null,results:[...this.last].map(([site,result])=>({site,...result}))};}
  cancel(site){if(this.active&&(!site||this.active.site===site)){this.active.controller.abort();this.active.page?.close();}}
+ cancelRequest(site,requestId){
+  const run=this.active;
+  if(!run||run.automatic||run.site!==site||!requestId||run.requestId!==requestId||run.controller.signal.aborted)return false;
+  this.cancel(site);return true;
+ }
  #changeSetting(site,action,write){
   if(action!=='enable')this.cancel(site);
   try{write();}
@@ -36,8 +41,9 @@ export class CredentialManager{
  }
  remove(site){return this.#changeSetting(site,'remove',()=>this.vault.remove(site));}
  setAutomatic(site,value){return this.#changeSetting(site,value?'enable':'disable',()=>this.vault.setAutomatic(site,value));}
- async #operation(site,kind,work,{signal,automatic=false,userInitiated=false,withinScope=()=>true}={}){
+ async #operation(site,kind,work,{signal,automatic=false,userInitiated=false,withinScope=()=>true,requestId,onStart}={}){
   if(!credentialSite(site))return {status:'blocked'};
+  if(requestId!==undefined&&(typeof requestId!=='string'||!/^[a-f0-9-]{36}$/.test(requestId)))return {status:'blocked'};
   if(!withinScope())return {status:'cancelled'};
   if(this.active||this.isManualOpen(site))return {status:'busy'};
   if(!this.vault.available())return {status:'storage_unavailable'};
@@ -56,9 +62,10 @@ export class CredentialManager{
    this.last.set(site,result);this.onChange();return result;
   }
   const controller=new AbortController(),abort=()=>controller.abort();if(signal?.aborted)controller.abort();signal?.addEventListener('abort',abort,{once:true});
-  const run={site,kind,automatic,controller,page:null};this.active=run;this.onChange();let result={status:'unknown'};
+  const run={site,kind,automatic,controller,page:null,requestId};this.active=run;this.onChange();let result={status:'unknown'};
   try{
    if(controller.signal.aborted||!withinScope())return result={status:'cancelled'};
+   onStart?.(site);
    run.page=await this.createPage(site,controller.signal,{validation:kind==='save',partition:'credential-validation-'+randomUUID()});
    const current=()=>!controller.signal.aborted&&withinScope()&&(!automatic||this.siteAvailable(site)&&this.automaticAllowed(site)&&this.vault.enabled(site)&&
     this.vault.epoch(site)===epoch&&kstDate(this.now())===date&&!this.isManualOpen(site));
@@ -73,7 +80,7 @@ export class CredentialManager{
   finally{run.page?.close();signal?.removeEventListener('abort',abort);if(this.active===run)this.active=null;this.last.set(site,{status:result.status,at:this.now(),kind,automatic,attempted:result.attempted===true,submitted:result.submitted===true,retryAt:this.attempts.retryAt(site,this.now(),{automatic}),...credentialDetail(result.detail),...(Array.isArray(result.trace)?{trace:result.trace}:{}),...(Number.isSafeInteger(result.reads)?{reads:result.reads,elapsedMs:result.elapsedMs}:{})});this.onChange();}
   return {...result,retryAt:this.attempts.retryAt(site,this.now(),{automatic})};
  }
- async save(site,id,password,automatic){
+ async save(site,id,password,automatic,{requestId,onStart}={}){
   let candidate={id,password};id='';password='';
   try{
    if(!credentialInput(candidate)||typeof automatic!=='boolean')return {status:'blocked'};
@@ -82,7 +89,7 @@ export class CredentialManager{
     if(result.status!=='authenticated'||!result.submitted||!allowed())return result;
     if(!this.siteAvailable(site))return {...result,status:'site_wait'};
     this.vault.save(site,candidate,automatic,this.now());this.attempts.reset(site);return {...result,status:'saved'};
-   });
+   },{requestId,onStart});
   }finally{candidate.id='';candidate.password='';candidate=null;}
  }
  async prepareCollection(site,signal,{userInitiated=false}={}){
