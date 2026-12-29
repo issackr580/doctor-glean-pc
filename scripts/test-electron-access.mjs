@@ -393,6 +393,7 @@ async function mainIpc(){
   await credentialConsent(call,evaluate);
   await failedDataRestriction(call,evaluate,remotePreferences);
   await failedSurveyOptout(call,evaluate);
+  await usageRecovery(call,evaluate);
   await reportPreviewCases(call,evaluate);
  }
 }
@@ -429,6 +430,33 @@ async function revokedDiagnosticReports(call,evaluate){
   equal(fresh.firstSite429,traffic.firstSite429);
   equal(fresh.lastResponses,traffic.lastResponses);
  }finally{choice.resolve();dialog.showSaveDialog=show;clipboard.writeText=write;}
+}
+
+async function usageRecovery(call,evaluate){
+ const {UsageMeter,resourceCount,flushUsage}=await load('resource-use');
+ const file=join(data,'usage-v1.json');
+ const click=id=>evaluate(`document.getElementById('usage-${id}').click();void 0`);
+ const label=(id,word)=>until(()=>evaluate(`document.getElementById('usage-${id}').textContent.includes('${word}')`));
+ for(const action of ['stop','delete']){
+  const button=action==='stop'?'toggle':'delete';
+  await click('toggle');await label('status','KST');
+  resourceCount('apiBodyBytes',4751);flushUsage();
+  equal((await call('state()')).usage.apiBodyBytes,4751);
+  renameSync(file,file+'.old');mkdirSync(file);
+  try{
+   await click(button);await label(button,'다시');
+   equal((await call('state()')).usage.storageError,action);
+   equal(await evaluate('document.getElementById("usage-toggle").disabled'),action==='delete');
+   equal((await call('usage("start")')).ok,false);
+  }finally{rmdirSync(file);renameSync(file+'.old',file);}
+  const restored=new UsageMeter(file).view();
+  equal(restored.enabled,false);
+  equal(restored.storageError,action);
+  await click(button);await label('status','기록 꺼짐');
+  const current=new UsageMeter(file).view();
+  equal(current.storageError,'');equal(current.enabled,false);
+  equal(current.apiBodyBytes,action==='delete'?0:4751);
+ }
 }
 
 async function reportPreviewCases(call,evaluate){

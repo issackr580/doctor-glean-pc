@@ -39,6 +39,60 @@ async function agenda(t){
  return {state,api,refresh,field,toggle,focused,progress:()=>field('progress').textContent,message:()=>field('message').textContent};
 }
 
+test('usage shows the reset notice and Korean end time, and retries failed settings with recording off',async t=>{
+ const {state,api,refresh,field}=await agenda(t);
+ const toggle=field('usage-toggle'),remove=field('usage-delete'),status=field('usage-status'),actions=[];
+ const until=Date.parse('2026-12-29T15:30:00Z');
+ state.usage={enabled:false,storageError:'',apiRequests:3,apiBodyBytes:42,browserEncodedBytes:65,domReads:2,catalogComplete:1,catalogResults:2};
+ let fail=true;
+ api.usage=action=>{
+  actions.push(action);
+  Object.assign(state.usage,{storageError:fail?action:'',enabled:!fail&&action==='start',until});
+  return {ok:!fail};
+ };
+ await refresh();
+ assert.match(status.textContent,/7일.*이전.*초기화/);
+ assert.match(status.textContent,/API 요청 3회/);
+ await toggle.onclick();
+ assert.match(status.textContent,/시작.*저장하지 못/);
+ assert.match(status.textContent,/집계를 중지/);
+ assert.match(toggle.textContent,/중지.*다시 저장/);
+ assert.equal(toggle.disabled,false);
+ fail=false;await toggle.onclick();await toggle.onclick();
+ assert.match(status.textContent,/기록 중.*12\.\s*30\..*0:30.*KST/);
+ fail=true;await toggle.onclick();
+ assert.match(status.textContent,/중지.*저장하지 못/);
+ assert.match(status.textContent,/다시 시작.*기록.*권한/);
+ assert.match(status.textContent,/저장 공간.*쓰기 권한/);
+ assert.match(toggle.textContent,/중지.*다시 저장/);
+ fail=false;await remove.onclick();
+ assert.deepEqual(actions,['start','stop','start','stop','delete']);
+});
+
+test('unreadable usage and a failed deletion only allow explicit deletion until it succeeds',async t=>{
+ const {state,api,refresh,field}=await agenda(t);
+ const toggle=field('usage-toggle'),remove=field('usage-delete'),status=field('usage-status'),actions=[];
+ state.usage={enabled:false,storageError:'read',apiRequests:0,apiBodyBytes:0,browserEncodedBytes:0,domReads:0,catalogComplete:0,catalogResults:0};
+ api.usage=action=>{
+  actions.push(action);
+  state.usage.storageError=actions.length===1?'delete':'';
+  return {ok:!state.usage.storageError};
+ };
+ await refresh();
+ assert.match(status.textContent,/읽지 못/);
+ assert.doesNotMatch(status.textContent,/API 요청|기록 꺼짐/);
+ assert.equal(toggle.disabled,true);await toggle.onclick?.();
+ await remove.onclick();
+ assert.match(status.textContent,/삭제하지 못/);
+ assert.match(remove.textContent,/다시/);
+ assert.equal(toggle.disabled,true);await toggle.onclick?.();
+ await remove.onclick();
+ assert.deepEqual(actions,['delete','delete']);
+ assert.equal(toggle.disabled,false);
+ assert.match(toggle.textContent,/7일/);
+ assert.doesNotMatch(status.textContent,/삭제하지 못/);
+});
+
 test('refresh restores only the same site control after checkbox changes, row moves and new login actions',async t=>{
  const {state,refresh,field,toggle,focused}=await agenda(t);
  const control=text=>children(field('sites').children[state.sites.findIndex(s=>s.id==='hmp')])

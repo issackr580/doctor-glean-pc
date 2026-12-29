@@ -204,6 +204,29 @@ function renderQuizAnswer(state){
  node.hidden=false;
  clearAnswer=setTimeout(hide,Math.max(0,end-Date.now()));
 }
+const usageEnd=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'});
+function renderUsage(usage){
+ const toggle=document.getElementById('usage-toggle'),remove=document.getElementById('usage-delete'),status=document.getElementById('usage-status');
+ const error=usage.storageError,retryStop=error==='start'||error==='stop';
+ toggle.disabled=!!error&&!retryStop;
+ toggle.textContent=retryStop?'기록 중지 다시 저장':usage.enabled?'기록 중지':'7일간 기록';
+ toggle.onclick=toggle.disabled?null:()=>perform(()=>api.usage(retryStop||usage.enabled?'stop':'start'),'기록 설정을 저장했어요.');
+ remove.textContent=error==='delete'?'기록 삭제 다시 시도':'기록 삭제';
+ remove.onclick=()=>perform(()=>api.usage('delete'),'사용량 기록을 삭제했어요.');
+ if(error){
+  const reason={
+   read:'기존 사용량 기록을 읽지 못했어요.',
+   start:'기록 시작을 저장하지 못했어요.',
+   stop:'기록 중지를 저장하지 못했어요.',
+   delete:'사용량 기록을 삭제하지 못했어요.',
+  }[error];
+  const next=retryStop?'「기록 중지 다시 저장」을 눌러 주세요.':error==='delete'?'「기록 삭제 다시 시도」를 눌러 주세요.':'기존 기록을 지우려면 「기록 삭제」를 눌러 주세요.';
+  status.textContent=reason+' 지금은 집계를 중지했지만 앱을 다시 시작하면 이전 기록과 기록 권한이 남아 있을 수 있어요. 저장 공간과 폴더 쓰기 권한을 확인해 주세요. '+next;
+  return;
+ }
+ const mode=usage.enabled?'기록 중 · '+usageEnd.format(usage.until)+' (KST) 종료':'기록 꺼짐 · 7일간 새로 기록하면 이전 수치가 초기화돼요.';
+ status.textContent=mode+' · API 요청 '+usage.apiRequests+'회 / 본문 '+usage.apiBodyBytes+'바이트 · 브라우저 관측 '+usage.browserEncodedBytes+'바이트 · 목록 DOM 판독 '+usage.domReads+'회 · 전체 범위 확인 '+usage.catalogComplete+'/'+usage.catalogResults+'건 · Windows 전체 사용량 미측정';
+}
 async function refresh(){
  if(refreshing){repeat=true;return;}refreshing=true;
  try{
@@ -226,11 +249,7 @@ async function refresh(){
    storage_error:'지금은 통신을 차단했지만 다시 시작하면 이전 설정으로 연결될 수 있어요. 저장 공간과 폴더 권한을 확인한 뒤 앱을 닫기 전에 「모두 끄기 다시 저장」을 눌러 주세요.',
    data_off:'예약·사이트 열기·업데이트 통신이 꺼져 있어요.',
   })[state.dataAccess.reason]??'';
- const usage=state.usage,toggle=document.getElementById('usage-toggle');
-  document.getElementById('usage-status').textContent=(usage.enabled?'기록 중 · '+new Date(usage.until).toLocaleString('ko-KR')+' 종료':'기록 꺼짐')+' · API 요청 '+usage.apiRequests+'회 / 본문 '+usage.apiBodyBytes+'바이트 · 브라우저 관측 '+usage.browserEncodedBytes+'바이트 · 목록 DOM 판독 '+usage.domReads+'회 · 전체 범위 확인 '+usage.catalogComplete+'/'+usage.catalogResults+'건 · Windows 전체 사용량 미측정';
-  toggle.textContent=usage.enabled?'기록 중지':'7일간 기록';
-  toggle.onclick=()=>perform(()=>api.usage(usage.enabled?'stop':'start'),'기록 설정을 저장했어요.');
-  document.getElementById('usage-delete').onclick=()=>perform(()=>api.usage('delete'),'사용량 기록을 삭제했어요.');
+  renderUsage(state.usage);
   document.title=state.appName;document.getElementById('app-name').textContent=state.appName;
   document.getElementById('edition').textContent=state.edition==='developer'?'PC 개발자용 · 검증판':'PC 배포용 · 검증판';
   document.getElementById('version').textContent='PC '+state.version;
