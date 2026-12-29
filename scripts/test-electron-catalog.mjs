@@ -490,6 +490,13 @@ try{
   await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="회차 목록 새로고침").click()');await until(()=>evaluate('document.querySelector("#entry-report-select").options.length>0'));
   await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="선택 회차 미리보기").click()');await until(()=>evaluate('document.querySelector("#entry-report-preview").value.length>0'));
   check('developer UI presents sanitized text before enabling focus export',await evaluate('document.querySelector("#entry-report-preview").readOnly&&[...document.querySelectorAll("button")].find(b=>b.textContent==="미리본 보고서 저장").disabled===false'));
+  check('a developer selection change immediately clears the preview and disables exports',await evaluate(`(()=>{
+   const select=document.getElementById('entry-report-select');
+   select.selectedIndex=-1;select.dispatchEvent(new Event('change'));
+   const locked=label=>[...document.querySelectorAll('button')].find(button=>button.textContent===label).disabled;
+   return !document.getElementById('entry-report-preview').value&&!document.getElementById('entry-report-summary').textContent&&
+    locked('미리본 보고서 저장')&&locked('미리본 보고서 복사');
+  })()`));
  }else check('distribution report has no developer recorder state',!Object.hasOwn(JSON.parse(diagnostic),'developerDiagnostics'));
  check('single-site catalog action rejects arbitrary destinations',!(await evaluate('window.doctorGlean.collectSite("https://outside.example.invalid")')).ok);
  const beforeDtalks=await state();modes.dtalks='calendar';
