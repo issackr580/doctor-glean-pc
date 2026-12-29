@@ -47,9 +47,15 @@ function openResume({epoch,choices},api,perform){
 function renderResume(state,api,perform){
  const dialog=document.getElementById('resume-dialog'),button=document.getElementById('resume');
  const {epoch,choices,active}=state.resume;
- if(dialog.open&&(!state.paused||String(epoch)!==dialog.dataset.epoch))dialog.close();
+ const unavailable=state.automation.storageUnavailable;
+ if(dialog.open&&(unavailable||!state.paused||String(epoch)!==dialog.dataset.epoch))dialog.close();
+ button.disabled=state.paused&&!!unavailable;
  button.textContent=state.paused?'선택 재개':'자동 실행 중지';
  button.onclick=state.paused?()=>openResume(state.resume,api,perform):()=>perform(()=>api.setPaused(true),'자동 실행을 중지했어요.');
+ if(unavailable){
+  document.getElementById('resume-summary').textContent='설정을 저장하지 못해 재개할 수 없어요. 저장 공간과 폴더 권한을 확인한 뒤 전체 중지를 눌러 주세요. 중지 상태를 저장한 후 앱을 완전히 종료하고 다시 열어 설정을 확인해 주세요.';
+  return;
+ }
  const enabled=choices.filter(row=>active.includes(row.key)).map(row=>row.name+' '+row.label);
  document.getElementById('resume-summary').textContent=state.paused?
   '자동 실행 중지 중 · 설정을 확인하고 재개할 작업을 선택하세요.':
@@ -71,7 +77,7 @@ export function renderAutomation(state,api,perform){
   if(!check.disabled)check.onchange=()=>perform(()=>sites.change(site.id,check.checked),'자동 입장 사이트를 저장했어요.');
   label.append(check,document.createTextNode(site.name+(check.disabled?' · 자동 입장 중단 · 직접 이용 가능':'')+(site.id==='hmp'?' · 시작·25분, 실패 확인 시 35분':'')+(check.checked&&!site.selected?' · 강의 조회 선택·갱신 필요':'')));return label;
  }));
- document.getElementById('automation-state').textContent=state.dataAccess?.allowed===false?'앱 데이터 사용이 제한되어 예약·수동 조회·업데이트를 보류하고 있어요.':state.paused?'자동 실행 중지됨 · 상태 확인과 수동 조회는 사용할 수 있어요.':a.active?'작업 중 · '+({daily:'출석·퀴즈·브랜드관',entry:'자동 입장',prepare:'한미 입장 준비',lounge:'닥터라운지',preflight:'예약 사전 검사 · 클릭 없음',survey:'설문 개시 확인',survey_reminder:'설문 마감 알림 확인',schedule:'예약 일정 확인 · 클릭 없음'})[a.active]:'자동 실행 허용됨 · 체크한 기능만 실행해요.';
+ document.getElementById('automation-state').textContent=a.storageUnavailable?'설정을 저장하지 못했어요. 위의 복구 안내를 확인해 주세요.':state.dataAccess?.allowed===false?'앱 데이터 사용이 제한되어 예약·수동 조회·업데이트를 보류하고 있어요.':state.paused?'자동 실행 중지됨 · 상태 확인과 수동 조회는 사용할 수 있어요.':a.active?'작업 중 · '+({daily:'출석·퀴즈·브랜드관',entry:'자동 입장',prepare:'한미 입장 준비',lounge:'닥터라운지',preflight:'예약 사전 검사 · 클릭 없음',survey:'설문 개시 확인',survey_reminder:'설문 마감 알림 확인',schedule:'예약 일정 확인 · 클릭 없음'})[a.active]:'자동 실행 허용됨 · 체크한 기능만 실행해요.';
  document.getElementById('daily-progress').textContent=a.daily.running?(a.daily.readOnly?'상태만 확인 · 제출 없음 · ':'자동 기능 확인 · ')+a.daily.progress:a.queuedDaily.length?'현재 작업을 마치면 출석·퀴즈를 확인해요.':a.daily.readOnly===true?'최근 상태 확인 종료 · 로그인·출석·퀴즈 제출은 하지 않았어요.':'';
  document.getElementById('daily-results').replaceChildren(...state.dailyTasks.map(task=>{
   const r=a.today.daily[task.key],row=el('div',undefined,'task-row');row.append(el('strong',task.label),el('span',r?(LABELS[r.status]??'확인 필요'):'미확인'));

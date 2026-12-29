@@ -603,7 +603,13 @@ function registerIPC(channel,handler){
     if(remoteChannels.has(channel)&&!dataAccess.allowed())return {ok:false,reason:'data_blocked'};
     if(updater?.guarded&&!['pc:state','pc:windows-startup','pc:quit','pc:update-check','pc:update-install','pc:update-ready','pc:accept-terms'].includes(channel))return {ok:false,reason:'busy'};
     try{return await handler(...args);}
-    catch(error){if(pcOptions?.failed){try{state.setPaused(true);automation?.cancel();notify();}catch{}}return {ok:false,reason:['invalid_selection','invalid_date','collection_busy','window_unavailable','data_blocked','site_wait'].includes(error.message)?error.message:'operation_unavailable'};}
+    catch(error){
+      if(error.message==='storage_error'&&automation?.storageUnavailable){
+        const stopped=stopAutomation();
+        return stopped.ok?{ok:false,reason:'automation_storage_error'}:stopped;
+      }
+      return {ok:false,reason:['invalid_selection','invalid_date','collection_busy','window_unavailable','data_blocked','site_wait'].includes(error.message)?error.message:'operation_unavailable'};
+    }
   });
 }
 const remoteChannels=new Set('update-check update-install update-page collect collect-site daily quick-run survey-open doctorville-application doctorville-applications-refresh credential-save credential-recover entry-preflight entry-preflight-upcoming registration-request open-site open-login finish-login'.split(' ').map(k=>'pc:'+k));
@@ -697,8 +703,9 @@ function ipc(){
   registerIPC('pc:pause',async(value,keys,epoch)=>{
     if(value===true)return {...stopAutomation(),state:buildState()};
     if(value!==false)return {ok:false,reason:'invalid_setting'};
+    if(automation.storageUnavailable)return {ok:false,reason:'automation_storage_error'};
     const generation=controlGeneration;
-    const current=()=>visibleControl()&&generation===controlGeneration&&!quitting&&terms.accepted&&!updater.guarded;
+    const current=()=>visibleControl()&&generation===controlGeneration&&!quitting&&terms.accepted&&!updater.guarded&&!automation.storageUnavailable;
     const result=await resumeSelection.resume(keys,epoch,current,async detail=>{
       const {response}=await dialog.showMessageBox(control,{
         type:'warning',title:'자동 실행 재개 전 확인',message:'자동화 제한 공지가 있는 사이트가 포함되어 있습니다.',

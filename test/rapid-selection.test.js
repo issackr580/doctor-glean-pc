@@ -23,17 +23,31 @@ function controls(t){
  };
  const api={selectDaily:save,setEntrySites:save},perform=action=>action();
  const renderOptions=setupPortOptions(api,perform);
- const render=(dailyKeys,entrySites=[])=>{
-  const state={today:'2026-12-29',date:'2026-12-29',paused:true,resume:{choices:[],active:[]},
+ const render=(dailyKeys,entrySites=[],storageUnavailable=false)=>{
+  const state={today:'2026-12-29',date:'2026-12-29',paused:true,resume:{epoch:5,choices:[],active:[]},
    sites:['doctorville','keymedi','hmp','dtalks','docple','whodadoc'].map(id=>({id,name:id})),
    options:{memos:{},dailyKeys},dailyTasks:['doctorville:attendance','keymedi:attendance','hmp:capsule'].map(key=>({key,label:key})),
-   automation:{entrySites,automaticEntrySites:entrySites.filter(automaticEntrySite),features:{},entries:[],daily:{},queuedDaily:[],today:{daily:{}}}};
+   automation:{entrySites,storageUnavailable,automaticEntrySites:entrySites.filter(automaticEntrySite),features:{},entries:[],daily:{},queuedDaily:[],today:{daily:{}}}};
   renderOptions(state);renderAutomation(state,api,perform);
  };
  const inputs=id=>field(id).children.map(label=>label.children[0]);
  const toggle=input=>{input.checked=!input.checked;return input.onchange();};
- return {render,inputs,toggle,writes};
+ return {render,inputs,toggle,writes,field};
 }
+
+test('a storage fault closes a pending resume choice and explains the recovery order',t=>{
+ const {field,render}=controls(t);
+ render([]);
+ const dialog=field('resume-dialog');
+ Object.assign(dialog,{open:true,dataset:{epoch:'5'},close(){this.open=false;}});
+ render([],[],true);
+ assert.equal(dialog.open,false);
+ assert.equal(field('resume').disabled,true);
+ assert.match(field('resume-summary').textContent,/전체 중지.*저장.*다시 열어/);
+ render([]);
+ assert.equal(field('resume').disabled,false);
+ assert.doesNotMatch(field('resume-summary').textContent,/저장하지 못해/);
+});
 
 test('rapid daily changes keep both edits through a refresh and a late first reply',async t=>{
  const {render,inputs,toggle,writes}=controls(t);

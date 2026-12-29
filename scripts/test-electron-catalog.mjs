@@ -668,6 +668,33 @@ try{
   await evaluate(`document.getElementById('date-memo').value==='' && document.getElementById('save-memo').disabled &&
    !document.getElementById('expired-memo').hidden && document.getElementById('expired-memo-text').value==='SYNTHETIC_OVERNIGHT'`) &&
   (await state()).options.memos[today]!=='SYNTHETIC_OVERNIGHT');
+ {
+  // These failures intentionally make the automation store unusable until a restart.
+  // Exercise each store independently in the two packaged control windows.
+  await evaluate('window.doctorGlean.selectSites(["hmp"])');
+  assert.equal((await resumeHmp()).ok,true);
+  const broken=join(dataDirectory,edition.developer?'workflows-v1.json':'pc-options-v1.json');
+  const previous=readFileSync(broken);
+  let rejected;
+  renameSync(broken,broken+'.saved');mkdirSync(broken);
+  try{
+   rejected=await evaluate(edition.developer?'window.doctorGlean.setFeature("dailyClaim",false)':
+    `window.doctorGlean.saveMemo(${JSON.stringify(tomorrow)},"SYNTHETIC_REJECTED")`);
+  }finally{rmdirSync(broken);renameSync(broken+'.saved',broken);}
+  const stopped=await state();
+  check('a failed settings write durably retires the current grant and preserves the previous data',
+   rejected.reason==='automation_storage_error'&&stopped.paused&&stopped.automation.storageUnavailable&&
+   !stopped.resume.active.length&&readFileSync(broken).equals(previous)&&
+   JSON.parse(readFileSync(join(dataDirectory,'state-v1.json'),'utf8')).paused&&
+   JSON.parse(readFileSync(join(dataDirectory,'resume-selection-v1.json'),'utf8')).keys.length===0);
+  check('restoring file access cannot resume the failed process or silently grant the previous choice',
+   (await resumeHmp()).reason==='automation_storage_error'&&(await state()).paused&&requests.length===beforeMidnight);
+  await until(()=>evaluate(`document.getElementById('resume').disabled`),5000);
+  check('storage failure guidance leaves the full stop action available',await evaluate(`
+   !document.getElementById('stop').disabled&&document.getElementById('run-state').textContent.includes('저장 오류')&&
+   document.getElementById('resume-summary').textContent.includes('전체 중지')`)&&
+   (await evaluate('window.doctorGlean.setPaused(true)')).ok);
+ }
  mkdirSync(new URL('../verification/',import.meta.url),{recursive:true});
  writeFileSync(resultFile,JSON.stringify({schemaVersion:1,edition:edition.id,version:appMetadata.version,runtime:{platform:process.platform,electron:process.versions.electron,chromium:process.versions.chrome},environment:'Linux Electron 45 with virtual X display and synthetic HTTPS',osSandboxVerified:false,windowsVerified:false,authenticatedProviderVerified:false,checks:checks.length,passed:checks,requests:requests.length},null,2)+'\n');
  console.log('ELECTRON_CATALOG_PASS:'+checks.length);
