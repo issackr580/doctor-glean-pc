@@ -27,6 +27,45 @@ function credentialDialog(t,bridge,saved,storage={}){
  refresh();openCredential('docple');
  return field;
 }
+test('an unavailable vault clears the replacement form without blocking deletion or opt-out',t=>{
+ const site='docple',saved={site,automatic:true};
+ let requests=0;
+ const field=credentialDialog(t,{saveCredential(){requests++;}},[saved]);
+ const id=field('credential-id'),password=field('credential-password'),optIn=field('credential-new-automatic');
+ const refresh=available=>renderCredentials({
+  today:'2026-12-01',sites:[{id:site,name:'닥플'}],dataAccess:{allowed:true},
+  credentials:{vault:{available,sites:[saved]},results:[],attempts:{}},
+ });
+ id.value=account.id;password.value=account.password;optIn.checked=true;
+ refresh(true);
+ assert.ok(id.value&&password.value&&optIn.checked);
+ refresh(false);
+ assert.ok(!id.value&&!password.value&&!optIn.checked);
+ assert.ok(id.disabled&&password.disabled&&optIn.disabled&&field('credential-form').hidden);
+ field('credential-form').onsubmit({preventDefault(){}});
+ assert.equal(requests,0);
+ assert.ok(field('credential-save').disabled&&field('credential-recover').disabled);
+ assert.equal(field('credential-remove').disabled,false);
+ assert.equal(field('credential-enable').disabled,false);
+ assert.equal(field('credential-manual-login').hidden,false);
+ refresh(true);
+ assert.ok(!id.disabled&&!password.disabled&&!optIn.disabled&&!field('credential-form').hidden);
+ assert.ok(!id.value&&!password.value&&!optIn.checked);
+});
+test('network restrictions block account verification but keep local consent controls usable',t=>{
+ const saved={site:'docple',automatic:true};
+ const field=credentialDialog(t,{},[saved]);
+ for(const [allowed,siteWaitUntrusted] of [[false,false],[true,true],[true,false]]){
+  renderCredentials({today:'2026-12-01',sites:[{id:'docple',name:'닥플'}],dataAccess:{allowed},siteWaitUntrusted,
+   credentials:{vault:{available:true,sites:[saved]},results:[],attempts:{}}});
+  const blocked=!allowed||siteWaitUntrusted;
+  assert.equal(field('credential-save').disabled,blocked);
+  assert.equal(field('credential-recover').disabled,blocked);
+  assert.equal(field('credential-site-wait').hidden,!blocked);
+  assert.equal(field('credential-remove').disabled,false);
+  assert.equal(field('credential-enable').disabled,false);
+ }
+});
 test('a failed opt-out stays visible on reopen, can be retried and never permits enabling without protection',async t=>{
  const storage={},saved={site:'docple',automatic:true},calls=[];
  const field=credentialDialog(t,{setCredentialAutomatic(site,value){

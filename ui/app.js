@@ -2,7 +2,7 @@
 import {reasonLabels,siteLabel,collectionSummary,resultGroup} from '../src/catalog-presentation.js';
 import {renderAutomation} from './automation-view.js';
 import {registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
-import {setupCredentials,renderCredentials,openCredential,credentialLabel,resultLabel,siteWaitLabel} from './credential-view.js';
+import {setupCredentials,renderCredentials,openCredential,credentialLabel,credentialAccessNotice,resultLabel,siteWaitLabel} from './credential-view.js';
 import {setupReports} from './report-view.js';
 import {checkboxSelection,setupPortOptions} from './port-options.js';
 import {setupUpdates} from './update-view.js';
@@ -225,7 +225,8 @@ async function refresh(){
     const retry=node('button','이 사이트만 조회');retry.type='button';retry.disabled=occupied;
     retry.addEventListener('click',()=>perform(()=>api.collectSite(site.id),'이 사이트의 목록을 다시 확인해요.'));actions.append(retry);
     if(state.results[site.id]?.status==='login'&&state.credentials?.vault.sites.some(row=>row.site===site.id)){
-     const recover=node('button','저장 계정으로 로그인');recover.type='button';recover.disabled=occupied;
+     const recover=node('button','저장 계정으로 로그인');recover.type='button';
+     recover.disabled=occupied||!!waitLabel||!state.credentials.vault.available||!!credentialAccessNotice(state);
      recover.addEventListener('click',async()=>{try{const r=await api.recoverCredential(site.id);say(resultLabel(r)+(r.ok?' 강의 목록을 다시 확인해요.':''));await refresh();}catch{say('저장 계정의 로그인 상태를 확인하지 못했어요.');}});actions.append(recover);
     }
    }

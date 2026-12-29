@@ -63,18 +63,26 @@ async function run(){
     await new Promise(resolve=>setTimeout(resolve,0));
     values.push(toggle.checked);
    }
+   const id=document.getElementById('credential-id'),password=document.getElementById('credential-password');
+   const consent=document.getElementById('credential-new-automatic');
+   id.value='SYNTHETIC_ACCOUNT';password.value='SYNTHETIC_PASSWORD';consent.checked=true;
+   refresh();
+   const preserved=!!id.value&&!!password.value&&consent.checked;
    toggle.click();
    await new Promise(resolve=>setTimeout(resolve,0));
+   const cleared=!id.value&&!password.value&&!consent.checked&&id.disabled&&password.disabled&&consent.disabled&&
+    document.getElementById('credential-form').hidden;
    document.getElementById('credential-close').click();openCredential('docple');
    const notice=document.getElementById('credential-saved');
    const retry=toggle.checked&&!toggle.disabled&&notice.textContent.includes('이전 설정')&&
     document.getElementById('credential-save').disabled&&document.getElementById('credential-recover').disabled;
    toggle.click();
    await new Promise(resolve=>setTimeout(resolve,0));
-   return {writes,values,retry,revoked:!toggle.checked&&toggle.disabled&&!notice.textContent.includes('이전 설정')};
+   return {writes,values,retry,preserved,cleared,revoked:!toggle.checked&&toggle.disabled&&!notice.textContent.includes('이전 설정')};
   })()`);
   check('the saved account toggle sends the newly selected consent both ways',JSON.stringify(result.writes.slice(0,2))==='[["docple",false],["docple",true]]');
   check('the busy redraw leaves the account toggle on the confirmed choice',JSON.stringify(result.values)==='[false,true]');
+  check('replacement credentials survive an ordinary redraw but are cleared immediately if protection fails',result.preserved&&result.cleared);
   check('failed opt-out remains visible on reopen while protected account reads stay disabled',result.retry);
   check('retry only revokes the previous choice and cannot re-enable automatic login',result.revoked&&
    JSON.stringify(result.writes.slice(2))==='[["docple",false],["docple",false]]');

@@ -4,6 +4,16 @@ labels.login_required='로그인 화면이 남아 성공을 확인하지 못했�
 const koreaTime=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 let currentSite='',state=null,api,refresh,busy=false,waitTimer,dialogGeneration=0;
 const dialog=()=>document.getElementById('credential-dialog');
+function clearCandidate(){
+ document.getElementById('credential-id').value='';
+ document.getElementById('credential-password').value='';
+ document.getElementById('credential-new-automatic').checked=false;
+}
+export function credentialAccessNotice(state){
+ if(!state.dataAccess.allowed)return '앱 데이터 접속이 차단돼 있어요. 설정·도움말에서 앱 데이터 사용을 확인해 주세요.';
+ if(state.siteWaitUntrusted)return 'PC 시계나 사이트 대기 기록을 확인할 수 없어 로그인 검증을 보류했어요.';
+ return '';
+}
 export function siteWaitLabel(wait,now=Date.now()){
  const timed=wait?.until>now;
  if(!wait?.manual&&!timed)return '';
@@ -57,7 +67,8 @@ function display(){
  const manual=document.getElementById('credential-manual-login');
  const todayStart=Date.parse(state.today+'T00:00:00+09:00');
  const recentLimit=wait?.status===429&&wait.at>=todayStart&&wait.at<=now;
- const offerDirectLogin=site.id==='docple'&&(!saved||site.open||waitLabel||lastResult?.status==='site_wait'||recentLimit);
+ const available=snapshot?.vault.available===true,accessNotice=credentialAccessNotice(state);
+ const offerDirectLogin=site.id==='docple'&&(!available||!saved||site.open||waitLabel||lastResult?.status==='site_wait'||recentLimit);
  info.textContent=waitLabel||(lastResult?.status==='site_wait'?'이전 계정 작업이 사이트 요청 제한으로 보류됐어요.':'');
  const limit=site.id==='docple'&&state.docpleValidationLimit;
  if(limit&&lastResult?.kind==='save'&&lastResult.status==='site_wait'&&limit.at>=todayStart){
@@ -70,24 +81,29 @@ function display(){
   manual.textContent=site.open?'열린 닥플 창 이어서 사용':'PC 앱에서 직접 로그인';
   info.textContent+= (info.textContent?' ':'')+'직접 로그인한 뒤 사이트 창의 「로그인 마침」을 누르면 PC판에서 세션을 이어서 사용할 수 있어요.';
  }
+ if(accessNotice)info.textContent=[accessNotice,waitLabel].filter(Boolean).join(' ');
  info.hidden=!info.textContent;
  manual.hidden=!offerDirectLogin;
- manual.disabled=busy||wait?.until>now||!state.dataAccess.allowed||state.siteWaitUntrusted;
+ manual.disabled=busy||wait?.until>now||!!accessNotice;
  if(wait?.until>now)waitTimer=setTimeout(()=>{if(dialog().open)display();},Math.min(wait.until-now,2147483647));
  document.getElementById('credential-title').textContent=site.name+' 계정 저장·복구';
  document.getElementById('credential-storage').textContent=snapshot?.vault.available?'Windows 계정 보호로 암호화해 이 PC에 저장해요. 로그인 검증을 통과한 계정만 저장해요.':'Windows 계정 보호 저장소를 사용할 수 없어요. 계정·비밀번호를 저장하거나 복구하지 않아요.';
- document.getElementById('credential-saved').textContent=(saved?'검증된 계정이 저장되어 있어요. 아래 입력은 기존 계정을 바꿀 때만 필요해요.':'저장된 계정이 없어요.')+(snapshot?.attempts.policy?' 직접 재시도 간격 '+snapshot.attempts.policy.manualGapMs/1000+'초 · 사이트별 하루 '+snapshot.attempts.policy.dailyLimit+'회. 대기 중에도 현재 로그인 상태는 확인할 수 있어요.':'');
+ document.getElementById('credential-saved').textContent=(saved?'검증된 계정이 저장되어 있어요.'+(available?' 아래 입력은 기존 계정을 바꿀 때만 필요해요.':''):'저장된 계정이 없어요.')+(available&&snapshot.attempts.policy?' 직접 재시도 간격 '+snapshot.attempts.policy.manualGapMs/1000+'초 · 사이트별 하루 '+snapshot.attempts.policy.dailyLimit+'회. 대기 중에도 현재 로그인 상태는 확인할 수 있어요.':'');
  const error=snapshot?.settingErrors?.find(row=>row.site===currentSite);
  if(error)document.getElementById('credential-saved').textContent=settingRecovery(error);
- document.getElementById('credential-save').disabled=busy||!!waitLabel||!snapshot?.vault.available;
- document.getElementById('credential-recover').disabled=busy||!!waitLabel||!saved||!snapshot?.vault.available;
+ if(!available)clearCandidate();
+ document.getElementById('credential-form').hidden=!available;
+ for(const id of ['credential-id','credential-password','credential-new-automatic'])document.getElementById(id).disabled=!available;
+ const blocked=busy||!!waitLabel||!!accessNotice||!available;
+ document.getElementById('credential-save').disabled=blocked;
+ document.getElementById('credential-recover').disabled=blocked||!saved;
  document.getElementById('credential-remove').disabled=busy||!saved;
  // Revocation needs no decryption. A new opt-in still needs protected storage.
  document.getElementById('credential-enable').disabled=busy||!saved||(!snapshot?.vault.available&&!saved.automatic);
  document.getElementById('credential-enable').checked=saved?.automatic===true;
 }
 export function renderCredentials(value){state=value;if(dialog().open)display();}
-export function openCredential(site){dialogGeneration++;currentSite=site;document.getElementById('credential-result').textContent='';document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';document.getElementById('credential-new-automatic').checked=false;display();dialog().showModal();}
+export function openCredential(site){dialogGeneration++;currentSite=site;document.getElementById('credential-result').textContent='';clearCandidate();display();dialog().showModal();}
 export function setupCredentials(bridge,refreshState){
  api=bridge;refresh=refreshState;
  const clear=()=>{document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';};
