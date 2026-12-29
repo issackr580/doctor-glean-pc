@@ -3,7 +3,7 @@ import {DeveloperJournal} from './developer-journal.js';
 import {focusReport,entryEvidence} from './entry-report.js';
 import {randomUUID} from 'node:crypto';
 
-export function createDeveloperTools({directory,register,save,copy,notify,policy,edition,version,snapshot,build={}}){
+export function createDeveloperTools({directory,register,save,copy,notify,policy,edition,version,snapshot,usageGuard,build={}}){
  const journal=new DeveloperJournal(join(directory,'developer-diagnostics-v1.json'));let previous='',epoch=0,frozen;
  let validation;
  const revoke=()=>{epoch++;frozen=undefined;validation=undefined;};
@@ -57,8 +57,8 @@ export function createDeveloperTools({directory,register,save,copy,notify,policy
    register('pc-dev:enabled',value=>{if(typeof value!=='boolean')return {ok:false};revoke();const ok=journal.setEnabled(value);if(ok)event({area:'control',phase:value?'enable':'disable',site:''});notify();return {ok};});
    register('pc-dev:clear',()=>{revoke();const ok=journal.clear();notify();return {ok};});
    register('pc-dev:export',()=>{
-    const retained=reportGuard();
-    return save('doctor-glean-pc-developer-diagnostics.json',{appVersion:version,applicationId:edition.appId,edition:edition.id,...journal.export(),currentState:snapshot()},retained);
+    const retained=reportGuard(),sameUsage=usageGuard?.();
+    return save('doctor-glean-pc-developer-diagnostics.json',{appVersion:version,applicationId:edition.appId,edition:edition.id,...journal.export(),currentState:snapshot()},()=>retained()&&(!sameUsage||sameUsage()));
    });
    register('pc-dev:entry-list',()=>({ok:true,enabled:journal.status().enabled,records:journal.export().entryJournal.records.map(row=>({executionId:row.executionId,site:row.site,date:row.date,time:row.time,slot:row.slot,kind:row.kind,updatedAt:row.updatedAt,...entryEvidence(row)}))}));
    register('pc-dev:entry-preview',executionId=>{

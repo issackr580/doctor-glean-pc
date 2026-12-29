@@ -387,6 +387,7 @@ async function mainIpc(){
   }finally{vault.enabled=enabled;dialog.showMessageBox=prompt;proto.save=save;proto.recover=recover;await call('setPaused(true)');}
   equal((await evaluate("window.doctorGleanDeveloper.setEnabled(true)")).ok,true);
   await validationLimitReport(call);
+  await revokedDiagnosticReports(call,evaluate,'usage');
   await revokedDiagnosticReports(call,evaluate);
   await rejectedCredential(call,remotePreferences);
   await credentialCancellation(call);
@@ -398,12 +399,16 @@ async function mainIpc(){
  }
 }
 
-async function revokedDiagnosticReports(call,evaluate){
- const show=dialog.showSaveDialog,write=clipboard.writeText,files=[join(temp,'revoked.txt'),join(temp,'revoked.json')];
+async function revokedDiagnosticReports(call,evaluate,scope='diagnostics'){
+ const show=dialog.showSaveDialog,write=clipboard.writeText,files=[join(temp,scope+'.txt'),join(temp,scope+'.json')];
  const dev=action=>evaluate('window.doctorGleanDeveloper.'+action);
  const opened=Promise.withResolvers(),choice=Promise.withResolvers();
  let dialogs=0,copies=0;
  try{
+  if(scope==='usage'){
+   equal((await call('usage("start")')).ok,true);
+   (await load('resource-use')).resourceCount('apiBodyBytes',123);
+  }
   const preview=await call('previewReport()'),token=JSON.stringify(preview.token);
   const traffic=JSON.parse(preview.text).docpleValidationTraffic;
   equal(traffic.initiatorCandidates.length>0,true);
@@ -416,17 +421,27 @@ async function revokedDiagnosticReports(call,evaluate){
   };
   const saving=call('exportReport('+token+')'),exporting=dev('export()');
   await opened.promise;
-  equal((await dev('clear()')).ok,true);
-  equal((await dev('setEnabled(true)')).ok,true);
+  if(scope==='usage'){
+   equal(JSON.parse(preview.text).resourceUse.apiBodyBytes,123);
+   equal((await call('usage("delete")')).ok,true);
+  }else{
+   equal((await dev('clear()')).ok,true);
+   equal((await dev('setEnabled(true)')).ok,true);
+  }
   choice.resolve();
   equal((await saving).reason,'preview_expired');
   equal((await exporting).ok,false);
   equal((await call('copyReport('+token+')')).reason,'preview_expired');
   equal(copies,0);
   equal(files.some(file=>existsSync(file)),false);
-  const fresh=JSON.parse((await call('previewReport()')).text).docpleValidationTraffic;
-  equal(fresh.initiatorCandidates,undefined);
-  equal(fresh.firstConfirmedInitiator,undefined);
+  const snapshot=JSON.parse((await call('previewReport()')).text),fresh=snapshot.docpleValidationTraffic;
+  if(scope==='usage'){
+   equal(snapshot.resourceUse.apiBodyBytes,0);
+   equal(fresh.initiatorCandidates,traffic.initiatorCandidates);
+  }else{
+   equal(fresh.initiatorCandidates,undefined);
+   equal(fresh.firstConfirmedInitiator,undefined);
+  }
   equal(fresh.firstSite429,traffic.firstSite429);
   equal(fresh.lastResponses,traffic.lastResponses);
  }finally{choice.resolve();dialog.showSaveDialog=show;clipboard.writeText=write;}

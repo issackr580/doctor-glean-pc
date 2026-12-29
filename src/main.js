@@ -130,6 +130,11 @@ const controlUrl=new URL('../ui/index.html',import.meta.url).href;
 let medigateCountPages;
 let control,tray,state,catalog,collector,catalogQueue,automation,credentials,registration,developerTools,preload,updater,pcOptions,quitting=false,viewDate=kstDate();
 const reportPreview=new ReportPreview();
+let usageRevision=0;
+function usageGuard(){
+ const revision=usageRevision;
+ return ()=>revision===usageRevision;
+}
 const loginVisits=new WeakMap();
 const manualSurveyKeys=new WeakMap();
 const registrationWindows=new Map(),registrationConfirmed=new Map();
@@ -729,7 +734,13 @@ function ipc(){
     catalogQueue.request(viewDate,catalog.selected());
     return {ok:true};
   });
-  registerIPC('pc:usage',action=>({ok:changeUsage(action)}));
+  registerIPC('pc:usage',action=>{
+   const ok=changeUsage(action);
+   // Stop retains the same counters. Delete discards them even on a failed
+   // write and a successful new recording replaces them with a fresh set.
+   if(action==='delete'||action==='start'&&ok)usageRevision++;
+   return {ok};
+  });
   registerIPC('pc:confirm-site-wait',(id,at,revision)=>{const ok=siteWait.acknowledge(id,at,revision);notify();return {ok};});
   registerIPC('pc:collect-site',id=>{
     if(!SITES.some(site=>site.id===id))return {ok:false,reason:'invalid_site'};
@@ -870,8 +881,8 @@ function ipc(){
   });
   registerIPC('pc:finish-login',id=>finishSiteLogin(id));
   registerIPC('pc:report-preview',()=>{
-    const retained=developerTools?.reportGuard?.();
-    return reportPreview.freeze(JSON.stringify({...diagnosticSnapshot(),...developerTools?.reportDetails?.()},null,2)+'\n',retained);
+    const retained=developerTools?.reportGuard?.(),sameUsage=usageGuard();
+    return reportPreview.freeze(JSON.stringify({...diagnosticSnapshot(),...developerTools?.reportDetails?.()},null,2)+'\n',()=>sameUsage()&&(!retained||retained()));
   });
   registerIPC('pc:report-dismiss',token=>({ok:reportPreview.dismiss(token)}));
   registerIPC('pc:report-copy',async token=>{
@@ -915,7 +926,7 @@ else{
       pcOptions=new PcOptions(join(dataDirectory,'pc-options-v1.json'));
       catalog=new CatalogStore(join(app.getPath('userData'),'catalog-v1.json'));
       developerTools=createDeveloperTools({directory:dataDirectory,register:registerIPC,notify,edition:EDITION,version:VERSION,build:{sourceCommit:BUILD_INFO.sourceCommit,electronVersion:process.versions.electron,chromiumVersion:process.versions.chrome},copy:text=>clipboard.writeText(text),
-        policy:{allowedNavigation,remotePreferences},snapshot:diagnosticSnapshot,save:async(defaultPath,content,valid=()=>true)=>{
+        policy:{allowedNavigation,remotePreferences},snapshot:diagnosticSnapshot,usageGuard,save:async(defaultPath,content,valid=()=>true)=>{
           const selected=await dialog.showSaveDialog(control,{title:'개발자 진단 저장',defaultPath,filters:[{name:'진단 파일',extensions:[defaultPath.endsWith('.txt')?'txt':'json']}]});
           if(selected.canceled||!selected.filePath)return {ok:true,cancelled:true};
           if(!valid())return {ok:false};
