@@ -13,24 +13,57 @@ import {atomicJson} from '../src/atomic-json.js';
 import {SiteWait,workerWait} from '../src/site-wait.js';
 import {openCredential,renderCredentials,resultLabel,setupCredentials,siteWaitLabel} from '../ui/credential-view.js';
 const account={id:'SYNTHETIC_PRIVATE_ACCOUNT',password:'SYNTHETIC_PRIVATE_PASSWORD'};
-for(const requested of [false,true])test('saved account recovery toggle sends '+requested+' before the busy redraw and restores the saved choice on failure',async t=>{
- const fields=new Map(),writes=[];
+function credentialDialog(t,bridge,saved){
+ const fields=new Map();
  const field=id=>{
-  if(!fields.has(id))fields.set(id,{addEventListener(){},showModal(){this.open=true;}});
+  if(!fields.has(id))fields.set(id,{addEventListener(){},showModal(){this.open=true;},close(){this.open=false;}});
   return fields.get(id);
  };
  globalThis.document={getElementById:field};
  t.after(()=>{delete globalThis.document;});
- const site='docple',saved={site,automatic:!requested};
- const refresh=()=>renderCredentials({sites:[{id:site,name:'닥플'}],today:'2026-12-01',dataAccess:{allowed:true},
-  credentials:{vault:{available:true,sites:[saved]},results:[],attempts:{}}});
- setupCredentials({setCredentialAutomatic(...args){
+ const refresh=()=>renderCredentials({sites:[{id:'docple',name:'닥플'},{id:'hmp',name:'한미'}],today:'2026-12-01',dataAccess:{allowed:true},siteWaitUntrusted:false,
+  credentials:{vault:{available:true,sites:saved},results:[],attempts:{}}});
+ setupCredentials({cancelCredential(){},...bridge},refresh);
+ refresh();openCredential('docple');
+ return field;
+}
+for(const rejected of [false,true])test('a late account removal '+(rejected?'error':'reply')+' leaves the next site dialog alone',async t=>{
+ const pending=Promise.withResolvers(),calls=[];
+ const field=credentialDialog(t,{removeCredential(site){calls.push(site);return pending.promise;}},[{site:'docple'},{site:'hmp'}]);
+ const remove=field('credential-remove'),removing=remove.onclick(),duplicate=remove.onclick();
+ field('credential-close').onclick();openCredential('hmp');
+ assert.equal(remove.disabled,true);
+ if(rejected)pending.reject(Error('unavailable'));
+ else pending.resolve({ok:false,status:'storage_error'});
+ await Promise.all([removing,duplicate]);
+ assert.equal(field('credential-result').textContent,'');
+ assert.equal(remove.disabled,false);
+ assert.deepEqual(calls,['docple']);
+});
+test('a late manual login success cannot close a reopened dialog for the same site or clear new input',async t=>{
+ const pending=Promise.withResolvers(),calls=[];
+ const field=credentialDialog(t,{openLogin(site){calls.push(site);return pending.promise;}},[]);
+ const manual=field('credential-manual-login'),opening=manual.onclick();
+ field('credential-close').onclick();openCredential('docple');
+ field('credential-id').value=account.id;
+ pending.resolve({ok:true});await opening;
+ assert.equal(field('credential-dialog').open,true);
+ assert.equal(field('credential-id').value,account.id);
+ assert.equal(manual.disabled,false);
+ assert.deepEqual(calls,['docple']);
+ await manual.onclick();
+ assert.equal(field('credential-dialog').open,false);
+ assert.equal(field('credential-id').value,'');
+ assert.deepEqual(calls,['docple','docple']);
+});
+for(const requested of [false,true])test('saved account recovery toggle sends '+requested+' before the busy redraw and restores the saved choice on failure',async t=>{
+ const site='docple',saved={site,automatic:!requested},writes=[];
+ const field=credentialDialog(t,{setCredentialAutomatic(...args){
   writes.push(args);
   if(writes.length===1)return {ok:false};
   saved.automatic=args[1];
   return {ok:true};
- }},refresh);
- refresh();openCredential(site);
+ }},[saved]);
  const toggle=field('credential-enable'),candidate=field('credential-new-automatic');
  candidate.checked=!requested;
  for(const success of [false,true]){

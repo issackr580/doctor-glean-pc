@@ -2,7 +2,7 @@ const labels={saved:'로그인 검증 후 계정을 암호화 저장했어요.',
 labels.stale='로그인 화면이 바뀌어 입력·제출을 중단했어요. 계정은 저장하지 않았어요.';
 labels.login_required='로그인 화면이 남아 성공을 확인하지 못했어요. 사이트 화면과 추가 안내를 직접 확인해 주세요.';
 const koreaTime=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
-let currentSite='',state=null,api,refresh,busy=false,waitTimer;
+let currentSite='',state=null,api,refresh,busy=false,waitTimer,dialogGeneration=0;
 const dialog=()=>document.getElementById('credential-dialog');
 export function siteWaitLabel(wait,now=Date.now()){
  const timed=wait?.until>now;
@@ -70,28 +70,41 @@ function display(){
  document.getElementById('credential-enable').checked=saved?.automatic===true;
 }
 export function renderCredentials(value){state=value;if(dialog().open)display();}
-export function openCredential(site){currentSite=site;document.getElementById('credential-result').textContent='';document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';document.getElementById('credential-new-automatic').checked=false;display();dialog().showModal();}
+export function openCredential(site){dialogGeneration++;currentSite=site;document.getElementById('credential-result').textContent='';document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';document.getElementById('credential-new-automatic').checked=false;display();dialog().showModal();}
 export function setupCredentials(bridge,refreshState){
  api=bridge;refresh=refreshState;
  const clear=()=>{document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';};
  const hide=()=>{clearTimeout(waitTimer);clear();dialog().close();};
  const close=()=>{if(currentSite)api.cancelCredential(currentSite);hide();};
  document.getElementById('credential-close').onclick=close;dialog().addEventListener('cancel',event=>{event.preventDefault();close();});
- const perform=async(action,label=resultLabel)=>{busy=true;display();document.getElementById('credential-result').textContent='로그인 확인 중…';try{const r=await action();document.getElementById('credential-result').textContent=label(r);}catch{document.getElementById('credential-result').textContent='계정 작업을 완료하지 못했어요.';}finally{busy=false;await refresh();if(dialog().open)display();}};
+ const perform=async(action,label=resultLabel)=>{
+  if(busy||!dialog().open)return;
+  const generation=dialogGeneration,result=document.getElementById('credential-result');
+  const current=()=>dialog().open&&generation===dialogGeneration;
+  busy=true;display();result.textContent='로그인 확인 중…';
+  try{
+   const reply=await action();
+   if(current())result.textContent=label(reply);
+  }catch{
+   if(current())result.textContent='계정 작업을 완료하지 못했어요.';
+  }finally{
+   busy=false;await refresh();if(dialog().open)display();
+  }
+ };
  const manual=document.getElementById('credential-manual-login');
  manual.onclick=()=>{
   if(manual.hidden||manual.disabled)return;
   const site=currentSite;clear();
   const alreadyOpen=state.sites.find(row=>row.id===site)?.open===true;
   return perform(()=>alreadyOpen?api.openSite(site):api.openLogin(site),result=>{
-   if(result?.ok){if(currentSite===site&&dialog().open)hide();return '';}
+   if(result?.ok){hide();return '';}
    if(result?.reason==='site_wait')return '사이트 대기 기한이 끝나면 로그인 화면을 열 수 있어요.';
    if(result?.reason==='data_blocked')return '앱 데이터 사용 설정으로 로그인 화면을 보류했어요.';
    return '로그인 화면을 열지 못했어요.';
   });
  };
  document.getElementById('credential-form').onsubmit=event=>{
-  event.preventDefault();if(document.getElementById('credential-save').disabled)return;
+  event.preventDefault();if(busy||!dialog().open||document.getElementById('credential-save').disabled)return;
   let id=document.getElementById('credential-id').value,password=document.getElementById('credential-password').value;const automatic=document.getElementById('credential-new-automatic').checked,site=currentSite;
   clear();const request=api.saveCredential(site,id,password,automatic);id='';password='';perform(()=>request);
  };
