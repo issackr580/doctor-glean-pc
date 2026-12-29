@@ -159,6 +159,15 @@ async function sharedWait(){
 }
 async function mainIpc(){
  writeFileSync(join(data,'data-access-v1.json'),JSON.stringify({mode:'off'}));
+ if(!baseline){
+  const {CatalogStore}=await load('catalog-store'),{WorkflowStore}=await load('workflow-store'),{kstDate}=await load('schedule');
+  const tasks=new WorkflowStore(join(data,'workflows-v1.json')),catalog=new CatalogStore(join(data,'catalog-v1.json'));
+  const now=Date.now(),today=kstDate(now),tomorrow=kstDate(now+86400000);
+  for(const key of ['keymedi:attendance','hmp:capsule'])tasks.record(today,key,{status:'complete',reason:'confirmed'},now-1000);
+  // The most recent login challenge counts only for the day it was read.
+  catalog.record('hmp',today,{status:'login',events:[]},now);
+  catalog.record('keymedi',tomorrow,{status:'login',events:[]},now);
+ }
  const {remotePreferences}=await load('security'),pref=remotePreferences('doctorville',metadata.doctorGleanEdition);
  let requests=0,external=0;
  const profile=session.fromPartition(pref.partition);
@@ -198,6 +207,15 @@ async function mainIpc(){
   equal((await call("checkUpdate()")).reason,'terms_required');
   equal((await call('acceptTerms('+JSON.stringify(start.terms.revision)+')')).ok,true);
   equal((await call('state()')).dataAccess.mode,'off');
+  const future=(await call('setDate('+JSON.stringify((await load('schedule')).kstDate(Date.now()+86400000))+')')).state;
+  equal(future.results.keymedi.status,'login');
+  equal(future.results.hmp,undefined);
+  equal(future.sites.find(site=>site.id==='keymedi').session.authSource,'daily_receipt');
+  equal(future.sites.find(site=>site.id==='hmp').session.authSource==='daily_receipt',false);
+  const current=(await call('setDate('+JSON.stringify(start.today)+')')).state;
+  equal(current.results.hmp.status,'login');
+  equal(current.results.keymedi,undefined);
+  equal(current.sites.find(site=>site.id==='keymedi').session.authSource,'daily_receipt');
   equal(requests,0);
  }
  const open=await call("openSite('doctorville')");

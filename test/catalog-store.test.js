@@ -31,6 +31,17 @@ test('failed refresh retains only same-day cached rows and marks them stale',t=>
  assert.equal(after.events.length,1);assert.equal(after.stale,true);assert.equal(after.status,'login');
  assert.deepEqual(store.view('2026-10-27').results,{});
 });
+test('login evidence for a different agenda date omits lecture data and reflects the latest challenge',t=>{
+ const {store}=setup(t);
+ store.record('doctorville',date,{status:'ok',coverage:true,events:[event]},now);
+ const prior=store.siteStatuses(date);
+ assert.deepEqual(prior,{doctorville:{status:'ok',checkedAt:now}});
+ prior.doctorville.status='login';
+ assert.equal(store.view(date).results.doctorville.status,'ok');
+ store.record('doctorville',date,{status:'login',events:[]},now+1);
+ assert.deepEqual(store.siteStatuses(date),{doctorville:{status:'login',checkedAt:now+1}});
+ assert.deepEqual(store.siteStatuses('2026-10-27'),{});
+});
 for(const failure of ['action_rejected','invalid_response','date_mismatch']){
  test('interrupted pagination keeps unseen lectures for display only after '+failure,async t=>{
   const {store,file}=setup(t);

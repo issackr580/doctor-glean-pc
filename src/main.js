@@ -173,7 +173,7 @@ const runtimeFaults=new RuntimeFaults({onFault:fault=>{
  try{if(tray&&!tray.isDestroyed())updateTray();notify();}catch{}
 }});
 runtimeFaults.install();
-const effectiveSession=id=>sessionWithDailyEvidence(id,sessionState(id),catalog?.view(kstDate()).results[id],automation?.store.day().daily);
+const effectiveSession=(id,todayResults,daily)=>sessionWithDailyEvidence(id,sessionState(id),todayResults[id],daily);
 function sessionChange(id,change){siteSessions.set(id,{...sessionState(id),...change,...(change.login&&change.login!=='authenticated'?{authSource:''}:{})});notify();}
 const browserEvents=[];
 function browserEvent(site,kind){
@@ -185,22 +185,28 @@ function notify(){if(control&&!control.isDestroyed())control.webContents.send('p
 function buildState(){
  const today=kstDate();
  if(!validQueryDate(viewDate,today))viewDate=today;
+ // Clone each date at most once per refresh. Even when browsing a future
+ // schedule, login evidence still comes from today's catalog and receipts.
+ const results=catalog.view(viewDate).results,selected=new Set(catalog.selected());
+ const todayResults=viewDate===today?results:catalog.siteStatuses(today);
+ const tasks=automation?.snapshot();
  return {
   terms:terms.snapshot(),resume:resumeSelection.snapshot(),
   version:VERSION,processStartedAt:PROCESS_STARTED_AT,appName:EDITION.name,applicationId:EDITION.appId,edition:EDITION.id,date:viewDate,today,
   maxDate:kstDate(kstInstant(today,'00:00')+7*86_400_000),paused:state.snapshot().paused,
-  sites:SITES.map(({id,name,loginUrl})=>({id,name,serverWait:siteWait?.status(id),open:[...manualOwners.values()].includes(id),loginEntry:!!loginUrl,session:effectiveSession(id),catalog:true,selected:catalog.selected().includes(id)})),
-  collection:collector.snapshot(),results:catalog.view(viewDate).results,
+  sites:SITES.map(({id,name,loginUrl})=>({id,name,serverWait:siteWait?.status(id),open:[...manualOwners.values()].includes(id),loginEntry:!!loginUrl,session:effectiveSession(id,todayResults,tasks?.today.daily),catalog:true,selected:selected.has(id)})),
+  collection:collector.snapshot(),results,
   doctorvilleApplications:doctorvilleApplicationOffers().map(({id,date,time,title})=>({id,date,time,title})),
   doctorvilleApplicationsCheckedAt:doctorvilleOffersOwner===doctorvilleCatalogOwner()?doctorvilleApplicationsCheckedAt:0,
   pendingQueries:catalogQueue?.snapshot()??[],docpleValidationLimit:docpleValidationTraffic?.firstSite429??null,
   siteWaitUntrusted:!!siteWait&&!siteWait.clockTrusted(Date.now()),dataAccess:dataAccess.snapshot(),usage:resourceUse(),options:pcOptions?.snapshot(),credentials:credentials?.snapshot(),update:updater?.snapshot(),
-  medigateCounterPage:medigateCountPages?.get(today.slice(0,7)),automationAvailable:true,automation:automation?.snapshot(),registration:registrationState(),dailyTasks:DAILY_TASKS.map(({key,label,site})=>({key,label,site})),
+  medigateCounterPage:medigateCountPages?.get(today.slice(0,7)),automationAvailable:true,automation:tasks,registration:registrationState(results),dailyTasks:DAILY_TASKS.map(({key,label,site})=>({key,label,site})),
  };
 }
 
 function diagnosticSnapshot(){
  const snapshot=state.snapshot(),now=Date.now(),date=kstDate(now),dayStart=kstInstant(date,'00:00');
+ const todayResults=catalog.siteStatuses(date),daily=automation?.store.day(date).daily;
  const {status,reason,version}=updater?.snapshot()??{};
  return {appName:EDITION.name,applicationId:EDITION.appId,edition:EDITION.id,appVersion:VERSION,build:BUILD_INFO,exportedAt:now,processStartedAt:PROCESS_STARTED_AT,date,automationPaused:snapshot.paused,
   runtime:{platform:process.platform,arch:process.arch,electron:process.versions.electron,chromium:process.versions.chrome,osRelease:release()},runtimeFaults:runtimeFaults.snapshot(),dataAccess:dataAccess.snapshot(),siteWaitUntrusted:!!siteWait&&!siteWait.clockTrusted(Date.now()),resourceUse:resourceUse(),
@@ -215,13 +221,13 @@ function diagnosticSnapshot(){
   docpleManualAuthResponses:[...docpleManualAuthResponses.values()],
   docpleValidationPageViewsOmitted,docpleValidationTraffic,
   recentActivity:recentDiagnostics(now,{catalog,workflows:automation.store,survey:automation.survey}),
-  siteSessions:SITES.map(({id})=>({site:id,open:[...manualOwners.values()].includes(id),...effectiveSession(id)})),credentials:credentials?.snapshot(),registration:registration?.store.snapshot(),browserEvents:[...browserEvents],developerDiagnostics:developerTools?.status(),
+  siteSessions:SITES.map(({id})=>({site:id,open:[...manualOwners.values()].includes(id),...effectiveSession(id,todayResults,daily)})),credentials:credentials?.snapshot(),registration:registration?.store.snapshot(),browserEvents:[...browserEvents],developerDiagnostics:developerTools?.status(),
   attempts:Object.values(snapshot.jobs).map(({site,kind,date,slot,state,updatedAt})=>({site,kind,date,slot,state,updatedAt}))};
 }
-function registrationState(){
+function registrationState(results){
  if(!registration)return undefined;
  const entries={},lectures={},lectureKeys={};for(const job of automation?.store.entries()??[])entries[job.key]=registration.store.status(job);
- for(const row of Object.values(catalog.view(viewDate).results))for(const event of row.events){lectures[event.id]=registration.store.status(event);if(event.site==='hmp')lectureKeys[event.id]=registrationKey(event);}
+ for(const row of Object.values(results))for(const event of row.events){lectures[event.id]=registration.store.status(event);if(event.site==='hmp')lectureKeys[event.id]=registrationKey(event);}
  return {active:registration.active?.job.site??'',storageUnavailable:registration.store.failed,entries,lectures,lectureKeys};
 }
 function registrationFinished(target){

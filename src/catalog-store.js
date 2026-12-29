@@ -141,6 +141,11 @@ export class CatalogStore{
   const next=clone(this.#data);next.selected=[...ids];this.#save(next);
  }
  view(date){if(!validDate(date))throw Error('invalid_date');return clone(this.#data.snapshots[date]??{date,results:{}});}
+ siteStatuses(date){
+  if(!validDate(date))throw Error('invalid_date');
+  const results=this.#data.snapshots[date]?.results??{};
+  return Object.fromEntries(Object.entries(results).map(([id,{status,checkedAt}])=>[id,{status,checkedAt}]));
+ }
  record(site,date,raw,now=Date.now()){
   const fresh=sanitiseResult(site,date,raw,now),old=this.#data.snapshots[date]?.results[site];
   // A normal partial list can replace older rows. A failed read can also
