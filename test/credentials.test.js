@@ -11,8 +11,40 @@ import {CredentialManager} from '../src/credential-manager.js';
 import {credentialSite,allowedCredentialPage} from '../src/credential-policy.js';
 import {atomicJson} from '../src/atomic-json.js';
 import {SiteWait,workerWait} from '../src/site-wait.js';
-import {resultLabel,siteWaitLabel} from '../ui/credential-view.js';
+import {openCredential,renderCredentials,resultLabel,setupCredentials,siteWaitLabel} from '../ui/credential-view.js';
 const account={id:'SYNTHETIC_PRIVATE_ACCOUNT',password:'SYNTHETIC_PRIVATE_PASSWORD'};
+for(const requested of [false,true])test('saved account recovery toggle sends '+requested+' before the busy redraw and restores the saved choice on failure',async t=>{
+ const fields=new Map(),writes=[];
+ const field=id=>{
+  if(!fields.has(id))fields.set(id,{addEventListener(){},showModal(){this.open=true;}});
+  return fields.get(id);
+ };
+ globalThis.document={getElementById:field};
+ t.after(()=>{delete globalThis.document;});
+ const site='docple',saved={site,automatic:!requested};
+ const refresh=()=>renderCredentials({sites:[{id:site,name:'닥플'}],today:'2026-12-01',dataAccess:{allowed:true},
+  credentials:{vault:{available:true,sites:[saved]},results:[],attempts:{}}});
+ setupCredentials({setCredentialAutomatic(...args){
+  writes.push(args);
+  if(writes.length===1)return {ok:false};
+  saved.automatic=args[1];
+  return {ok:true};
+ }},refresh);
+ refresh();openCredential(site);
+ const toggle=field('credential-enable'),candidate=field('credential-new-automatic');
+ candidate.checked=!requested;
+ for(const success of [false,true]){
+  toggle.checked=requested;
+  const saving=toggle.onchange({target:toggle});
+  assert.equal(toggle.disabled,true);
+  await saving;
+  assert.deepEqual(writes.at(-1),[site,requested]);
+  assert.equal(toggle.checked,success?requested:!requested);
+  assert.equal(toggle.disabled,false);
+  assert.equal(candidate.checked,!requested);
+ }
+ assert.equal(writes.length,2);
+});
 test('HMP conflicting result markup needs one actual auth response and a fresh protected-page proof',async t=>{
  for(const validation of [false,true]){
   const s=setup(t),attempts=new CredentialAttempts(join(s.root,'hmp.json'));let posts=0,reads=0;

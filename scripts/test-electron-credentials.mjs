@@ -34,6 +34,31 @@ const inputs={
 const shell=body=>'<!doctype html><html><meta charset="utf-8"><body>'+body+'</body></html>';
 async function run(){
  await app.whenReady();
+ // Use the real dialog and renderer without a privileged bridge or a saved credential.
+ const controls=new BrowserWindow({show:false,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
+ try{
+  const html=readFileSync(new URL('../ui/index.html',import.meta.url),'utf8').replace(/<script [^>]*><\/script>/g,'');
+  writeFileSync(join(root,'index.html'),html);
+  for(const asset of ['credential-view.js','style.css'])writeFileSync(join(root,asset),readFileSync(new URL('../ui/'+asset,import.meta.url)));
+  await controls.loadFile(join(root,'index.html'));
+  const result=await controls.webContents.executeJavaScript(`(async()=>{
+   const {setupCredentials,renderCredentials,openCredential}=await import('./credential-view.js');
+   const saved={site:'docple',automatic:true},writes=[];
+   const refresh=()=>renderCredentials({sites:[{id:'docple',name:'닥플'}],dataAccess:{allowed:true},
+    credentials:{vault:{available:true,sites:[saved]},results:[],attempts:{}}});
+   setupCredentials({setCredentialAutomatic(site,value){writes.push([site,value]);saved.automatic=value;return {ok:true};}},refresh);
+   refresh();openCredential('docple');
+   const toggle=document.getElementById('credential-enable'),values=[];
+   for(let i=0;i<2;i++){
+    toggle.click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    values.push(toggle.checked);
+   }
+   return {writes,values};
+  })()`);
+  check('the saved account toggle sends the newly selected consent both ways',JSON.stringify(result.writes)==='[["docple",false],["docple",true]]');
+  check('the busy redraw leaves the account toggle on the confirmed choice',JSON.stringify(result.values)==='[false,true]');
+ }finally{controls.destroy();}
  // A new WebContents can report no URL and no main-frame load before navigation starts.
  const initialPartition='uncommitted-'+randomUUID(),login='https://www.dtalks.kr/login.do';
  await session.fromPartition(initialPartition).protocol.handle('https',()=>new Response(shell(inputs.dtalks),{headers:{'content-type':'text/html; charset=utf-8'}}));

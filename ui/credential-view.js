@@ -97,5 +97,8 @@ export function setupCredentials(bridge,refreshState){
  };
  document.getElementById('credential-recover').onclick=()=>perform(()=>api.recoverCredential(currentSite));
  document.getElementById('credential-remove').onclick=()=>perform(()=>api.removeCredential(currentSite));
- document.getElementById('credential-enable').onchange=event=>perform(()=>api.setCredentialAutomatic(currentSite,event.target.checked));
+ document.getElementById('credential-enable').onchange=event=>{
+  const site=currentSite,automatic=event.target.checked;
+  return perform(()=>api.setCredentialAutomatic(site,automatic));
+ };
 }
