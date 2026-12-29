@@ -15,8 +15,9 @@ export class DailyRunner{
  async run(keys=DAILY_TASKS.map(task=>task.key),{readOnly=false}={}){
   if(this.active)throw Error('operation_unavailable');
   const date=kstDate(this.now()),controller=new AbortController(),run={date,controller,page:null,site:'',key:'',claimSent:false,remaining:[...new Set(keys)].filter(key=>taskByKey(key)),reason:'finished'};
-  this.active=run;const began=this.now();let completed=0;
-  const allowed=()=>this.active===run&&!controller.signal.aborted&&date===kstDate(this.now())&&!this.store.failed;
+  this.active=run;const began=this.now(),epoch=this.ledger.activeEpoch;let completed=0;
+  const allowed=()=>this.active===run&&!controller.signal.aborted&&date===kstDate(this.now())&&!this.store.failed&&
+   (readOnly||epoch!==null&&epoch===this.ledger.activeEpoch);
   const publish=progress=>{this.last={running:true,date,key:run.key,site:run.site,completed,total:keys.length,reason:'running',progress,readOnly};this.onChange(this.snapshot());};
   try{
    while(run.remaining.length&&allowed()){
@@ -74,7 +75,8 @@ export class DailyRunner{
      const quizAllowed=()=>!readOnly&&this.taskSelected(key)&&!this.ledger.snapshot().paused&&this.store.features().quizAuto&&allowed();
      const quizTask=task.key==='doctorville:quiz';
      const canRecover=()=>!run.claimSent&&(quizTask?quizAllowed():mayAct())&&this.now()-taskBegan<(quizTask?95000:45000);
-     run.page=await create(task.site,controller.signal,{canRecover,onDialog:message=>dailyDialog(task,message,run.claimSent)});
+     let authorizeClaim=()=>false;
+     run.page=await create(task.site,controller.signal,{canRecover,onDialog:message=>dailyDialog(task,message,run.claimSent&&authorizeClaim())});
      const page=run.page;
      if(task.key==='doctorville:quiz'&&quizAllowed()){
       receipt=await this.quiz.run(page,date,{signal:controller.signal,allowed:quizAllowed,onProgress:publish});
@@ -87,7 +89,7 @@ export class DailyRunner{
        const brandSlot=task.kind==='brand2'?1:0,primary=dailyTicket(task,date,brandSlot,this.now()),confirmation=dailyTicket(task,date,1,this.now());
        const request={site:task.site,kind:task.kind,date,autoClaim:!quizTask&&mayAct(),attempted:this.ledger.consumed(primary),confirmationAttempted:task.key==='keymedi:attendance'&&this.ledger.consumed(confirmation),checkId:date+':'+taskBegan};
        const context=this.receiptContext?.(task.site);
-       const brandDocument=brand?{url:page.url,version:page.version}:null;
+       const inspected={url:page.url,version:page.version};
        reads++;const reply=await page.call('daily.js',[request]);
        if(brand&&!run.claimSent&&(!mayAct()||context!==this.receiptContext?.(task.site))){staleReceipt=true;receipt={status:'unknown',reason:'scope_changed'};break;}
        if(reply.reason==='docple_visible_receipt'&&(!allowed()||!this.taskSelected(key)||this.ledger.snapshot().paused||context!==this.receiptContext?.(task.site))){staleReceipt=true;receipt={status:'unknown',reason:'scope_changed'};break;}
@@ -101,8 +103,10 @@ export class DailyRunner{
        if(reply.status==='action'){
         if(!actionAllowed(task,page.url,reply.action)){receipt={status:'unknown',reason:'policy_rejected'};break;}
         const claim=reply.action.type!=='navigate';let ticket=null;
+        const current=()=>mayAct()&&context===this.receiptContext?.(task.site);
         if(claim){
-         if(!mayAct()){receipt={status:'pending',reason:'read_only'};break;}
+         if(!current()){receipt={status:'pending',reason:readOnly?'read_only':'scope_changed'};break;}
+         if(inspected.url!==page.url||inspected.version!==page.version)throw Error('page_changed');
          const input=reply.action.type==='claim_confirm'?confirmation:primary;
          ticket=this.ledger.reserve(input,this.now());if(!ticket||!this.ledger.beginDispatch(ticket,this.now())){receipt={status:'unknown',reason:'duplicate_prevented'};break;}
          tickets.push(ticket);run.claimSent=true;claimAt=this.now();
@@ -112,8 +116,11 @@ export class DailyRunner{
         }else{
          const marker=JSON.stringify([page.url,reply.action.selector,reply.action.label]);if(menuMarkers.has(marker)||++navigations>3){receipt={status:'unknown',reason:'task_limit'};break;}menuMarkers.add(marker);
         }
-        if(!allowed()||(claim||brand)&&!mayAct())throw Error('scope_changed');
-        const options=brand?{navigation:true,expectedDocument:brandDocument,authorize:()=>mayAct()&&context===this.receiptContext?.(task.site)}:{navigation:true};
+        // Page readiness and a native confirmation can both outlive the original grant.
+        if(claim)authorizeClaim=()=>ticket.epoch===this.ledger.activeEpoch&&current();
+        const authorize=claim?authorizeClaim:brand?current:allowed;
+        if(!authorize())throw Error('scope_changed');
+        const options={navigation:true,expectedDocument:inspected,authorize};
         const execution=await page.call('daily.js',[{...request,phase:'execute',action:reply.action,allowClaim:claim,...(claim?reply.action.type==='claim_confirm'?{confirmationAttempted:false}:{attempted:false}:{})}],options);
         if(claim&&execution.executed===false){this.ledger.releaseUnexecuted(ticket,false);tickets=tickets.filter(t=>t!==ticket);run.claimSent=tickets.length>0;receipt={status:'unknown',reason:execution.reason};break;}
         await this.sleep(600,controller.signal);continue;

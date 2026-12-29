@@ -58,7 +58,26 @@ async function run(){
  store.setFeature('dailyClaim',true);
  await daily.run(['doctorville:attendance'],{readOnly:true});
  check('original attendance engine finds an available claim without clicking in read-only mode',attendance===0&&Object.keys(ledger.snapshot().jobs).length===0&&store.day().daily['doctorville:attendance'].status==='pending');
- ledger.setPaused(false);await daily.run(['doctorville:attendance']);
+ ledger.setPaused(false);
+ // Change the grant after the runner hands off the click but before Chromium executes it.
+ const gatedLedger=new LocalState(join(root,'gated-state.json')),gatedStore=new WorkflowStore(join(root,'gated-workflows.json'));
+ gatedLedger.setPaused(false);gatedStore.setFeature('dailyClaim',true);
+ let retired=0;
+ const gated=new DailyRunner({ledger:gatedLedger,store:gatedStore,createPage:async(...args)=>{
+  const p=await createPage(...args),ready=p.ready.bind(p);
+  p.ready=async()=>{
+   const document=await ready();
+   if(!retired&&Object.values(gatedLedger.snapshot().jobs).some(row=>row.state==='attempting')){
+    retired++;gatedLedger.setPaused(true);gatedLedger.setPaused(false);
+   }
+   return document;
+  };
+  return p;
+ }});
+ await gated.run(['doctorville:attendance']);
+ assert.equal(retired,1);assert.equal(attendance,0,'attendance POSTs after a stop and resume');
+ check('a changed resume grant at document readiness blocks the original attendance POST',gatedStore.day().daily['doctorville:attendance'].reason==='scope_changed');
+ await daily.run(['doctorville:attendance']);
  check('native worker handles only the scoped original confirmation and dispatches once',attendance===1&&sentAfterReservation);
  check('attendance completion requires the original visible provider receipt',store.day().daily['doctorville:attendance'].status==='complete');
  await daily.run(['doctorville:attendance']);check('completed attendance is not resubmitted',attendance===1);
