@@ -404,8 +404,14 @@ try{
  await evaluate(`window.doctorGlean.setDate(${JSON.stringify(tomorrow)})`);
  check('date switch never shows another day cache',Object.keys((await state()).results).length===0);
  modes.doctorville='normal';modes.keymedi='normal';
+ await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
+ check('resume one daily task before a separate manual query',
+  (await evaluate("window.doctorGlean.setPaused(false,['hmp:capsule'],"+(await state()).resume.epoch+")")).ok);
  await evaluate('window.doctorGlean.collect()');
  await until(async()=>{const s=await state();return s.collection.running;});
+ await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');
+ const manualQuery=await state();
+ check('retiring the last grant preserves the manual catalog request',manualQuery.paused&&manualQuery.collection.running);
  await evaluate('window.doctorGlean.cancelCollection()');
  await pause(1200);
  check('cancelled collection cannot become finished later',(await state()).collection.reason==='cancelled');
@@ -499,7 +505,36 @@ try{
    check('retry persists full stop and retires the old approval '+fromTray,
     JSON.parse(readFileSync(ledgerPath,'utf8')).paused&&JSON.parse(readFileSync(decision,'utf8')).keys.length===0);
   }
-  for(const change of ['hide','settings','stop']){
+  await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
+  check('an enabled daily task can be selected alongside a catalog query',
+   (await evaluate("window.doctorGlean.setPaused(false,['hmp:catalog','hmp:capsule'],"+(await state()).resume.epoch+")")).ok);
+  await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');
+  await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
+  const reduced=await state();
+  check('restoring a feature does not restore its former approval in memory or on disk',
+   !reduced.paused&&reduced.resume.active.join(',')==='hmp:catalog'&&JSON.parse(readFileSync(decision,'utf8')).keys.join(',')==='hmp:catalog');
+  await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');
+  await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi"])');
+  check('removing the last active selection pauses automation and clears the saved decision',
+   (await state()).paused&&JSON.parse(readFileSync(decision,'utf8')).keys.length===0);
+  await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');
+  for(const both of [false,true]){
+   await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
+   check('resume before a failed scope reduction '+both,
+    (await evaluate("window.doctorGlean.setPaused(false,['hmp:catalog','hmp:capsule'],"+(await state()).resume.epoch+")")).ok);
+   const files=both?[decision,ledgerPath]:[decision];
+   for(const path of files){renameSync(path,path+'.saved');mkdirSync(path);}
+   try{
+    const saved=await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');
+    check('saved settings and a separate stop warning survive a failed decision write '+both,
+     saved.ok&&!saved.state.automation.features.dailyClaim&&saved.state.paused&&!saved.state.resume.active.length&&warnings.length===1&&
+     (both?warnings.pop().detail.includes('다시 시작하면'):warnings.pop().message.includes('재개 목록')));
+   }finally{
+    for(const path of files){rmdirSync(path);renameSync(path+'.saved',path);}
+   }
+   trayStop();
+  }
+  for(const change of ['hide','settings','restore','stop']){
    let answer;
    dialog.showMessageBox=()=>new Promise(resolve=>{answer=resolve;});
    const pending=evaluate("window.doctorGlean.setPaused(false,['doctorville:catalog','hmp:catalog'],"+(await state()).resume.epoch+")");
@@ -507,6 +542,10 @@ try{
    check('no concurrent resume during warning '+change,!(await resumeHmp()).ok);
    if(change==='hide'){control.hide();control.show();}
    if(change==='settings')await evaluate('window.doctorGlean.selectSites(["hmp","keymedi"])');
+   if(change==='restore'){
+    await evaluate('window.doctorGlean.selectSites(["hmp","keymedi"])');
+    await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');
+   }
    if(change==='stop')trayStop();
    answer({response:1});
    check('stale approval cannot resume mixed selection after '+change,!(await pending).ok&&(await state()).paused);

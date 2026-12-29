@@ -348,7 +348,7 @@ async function finishSiteLogin(id){
  return {ok:true,queryStarted:catalog.selected().includes(id)};
 }
 
-function stopAutomation(){
+function stopAutomation({selectionEmpty=false}={}){
   try{state.setPaused(true);return {ok:true};}
   catch(error){
     const unsafe=error.message==='pause_not_saved';
@@ -360,7 +360,12 @@ function stopAutomation(){
     return {ok:false,reason:unsafe?'pause_not_saved':'state_unavailable'};
   }
   finally{
-    catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();
+    if(selectionEmpty){
+      // Retiring a permission must not interrupt a separate manual request.
+      catalogQueue.invalidateAutomatic();
+    }else{
+      catalogQueue.clear();collector.cancel();automation?.cancel();credentials?.cancel();registration?.cancel();
+    }
     updateTray();notify();
   }
 }
@@ -601,6 +606,15 @@ const remoteChannels=new Set('update-check update-install update-page collect co
 let loungeApproval=null;
 function visibleControl(){return !!control&&!control.isDestroyed()&&control.isVisible()&&!control.isMinimized();}
 function ipc(){
+  // A settings change can retire a grant, never create one or renew a pending approval.
+  const syncResume=()=>{
+    controlGeneration++;
+    const result=resumeSelection.reconcile(()=>stopAutomation({selectionEmpty:true}));
+    if(result?.reason==='selection_storage_error'){
+      dialog.showMessageBox({type:'warning',title:'자동 실행 중지',message:'변경 사항은 저장했지만 재개 목록을 갱신하지 못해 자동 실행을 중지했어요.',
+        detail:'저장 공간과 폴더 권한을 확인한 뒤 필요한 작업을 다시 선택해 주세요.'}).catch(()=>{});
+    }
+  };
   registerIPC('pc:accept-terms',revision=>{
    const pending=!terms.accepted;
    if(!terms.accept(revision))return {ok:false,reason:'terms_not_saved'};
@@ -648,7 +662,7 @@ function ipc(){
     catalogSelectionEpoch++;catalogQueue.clear();collector.cancel();viewDate=date;notify();return {ok:true,state:buildState()};
   });
   registerIPC('pc:select-sites',ids=>{
-    catalogSelectionEpoch++;catalogQueue.clear();collector.cancel();catalog.select(ids);notify();return {ok:true,state:buildState()};
+    catalogSelectionEpoch++;catalogQueue.clear();collector.cancel();catalog.select(ids);syncResume();notify();return {ok:true,state:buildState()};
   });
   registerIPC('pc:collect',()=>{
     if(!validQueryDate(viewDate))return {ok:false,reason:'invalid_date'};
@@ -664,7 +678,7 @@ function ipc(){
     catalogQueue.request(viewDate,[id],{joinRunning:true});return {ok:true};
   });
   registerIPC('pc:cancel-collection',()=>{catalogQueue.clear();collector.cancel();return {ok:true};});
-  registerIPC('pc:daily-selection',keys=>{attendanceSelectionEpoch++;catalogQueue.invalidateAutomatic();automation.daily.cancel();pcOptions.selectDaily(keys);notify();return {ok:true};});
+  registerIPC('pc:daily-selection',keys=>{attendanceSelectionEpoch++;catalogQueue.invalidateAutomatic();automation.daily.cancel();pcOptions.selectDaily(keys);syncResume();notify();return {ok:true};});
   registerIPC('pc:memo',(date,text)=>{if(!validQueryDate(date))return {ok:false};pcOptions.memo(date,text);notify();return {ok:true};});
   registerIPC('pc:medigate-counter-page',url=>{
     medigateCountPages.set(kstDate().slice(0,7),url);automation.manualOpened('medigate');notify();return {ok:true};
@@ -672,7 +686,7 @@ function ipc(){
   registerIPC('pc:entry-hosts',rows=>{if(automation.busy||remoteWindows.size||credentials.busy||collector.snapshot().running)return {ok:false,reason:'busy'};pcOptions.hosts(rows);notify();return {ok:true};});
   registerIPC('pc:survey-skip',(key,value)=>({ok:automation.survey.skip(key,value)}));
   registerIPC('pc:survey-open',openSurvey);
-  registerIPC('pc:survey-settings',settings=>{automation.setSurveySettings(settings);return {ok:true};});
+  registerIPC('pc:survey-settings',settings=>{automation.setSurveySettings(settings);syncResume();return {ok:true};});
   registerIPC('pc:copy-schedule',async()=>{await clipboard.writeText(formatPcSchedule(viewDate,catalog.selected(),catalog.view(viewDate).results,automation.store.day(viewDate).quizAuto)+(pcOptions.snapshot().memos[viewDate]?'\n\n메모: '+pcOptions.snapshot().memos[viewDate]:''));return {ok:true};});
   registerIPC('pc:pause',async(value,keys,epoch)=>{
     if(value===true)return {...stopAutomation(),state:buildState()};
@@ -708,15 +722,15 @@ function ipc(){
   registerIPC('pc:lounge-save',token=>{
     const expected=loungeApproval;loungeApproval=null;
     if(!expected||expected!==token||!visibleControl())return {ok:false};
-    try{automation.enableLounge();return {ok:true};}finally{notify();}
+    try{automation.enableLounge();syncResume();return {ok:true};}finally{notify();}
   });
   registerIPC('pc:set-feature',(key,value)=>{
     if(key==='lounge'){
       if(value!==false)return {ok:false,reason:'invalid_setting'};
       loungeApproval=null;
     }
-    automation.setFeature(key,value);if(!value&&key==='dailyClaim')catalogQueue.invalidateAutomatic();return {ok:true,state:buildState()};});
-  registerIPC('pc:set-entry-sites',ids=>{automation.setEntrySites(ids);return {ok:true,state:buildState()};});
+    automation.setFeature(key,value);syncResume();if(!value&&key==='dailyClaim')catalogQueue.invalidateAutomatic();return {ok:true,state:buildState()};});
+  registerIPC('pc:set-entry-sites',ids=>{automation.setEntrySites(ids);syncResume();return {ok:true,state:buildState()};});
   registerIPC('pc:daily',readOnly=>{if(typeof readOnly!=='boolean')return {ok:false,reason:'invalid_setting'};return automation.requestDaily({readOnly});});
   registerIPC('pc:quick-run',()=>automation.quick());
   const credentialReply=(result,kind)=>({ok:['saved','authenticated'].includes(result.status),status:safeCredentialStatus(result.status),kind,submitted:result.submitted===true,attempted:result.attempted===true,...credentialDetail(result.detail),...(Number.isSafeInteger(result.retryAt)?{retryAt:result.retryAt}:{})});
@@ -734,6 +748,7 @@ function ipc(){
   registerIPC('pc:credential-save',async(site,id,password,automatic)=>{
    prepareCredential(site);try{
     const saved=await credentials.save(site,id,password,automatic);id='';password='';if(saved.status!=='saved')return credentialReply(saved,'save');
+    syncResume();
     let profileStatus='not_checked';
     if(automatic&&!state.snapshot().paused&&resumeSelection.allows(site+':login')){
      if(site==='docple')profileStatus='deferred';
@@ -743,8 +758,8 @@ function ipc(){
    }finally{id='';password='';}
   });
   registerIPC('pc:credential-recover',async site=>{prepareCredential(site);const result=await credentials.recover(site);await refreshCredentialProfile(site,result);return credentialReply(result,'recover');});
-  registerIPC('pc:credential-automatic',(site,value)=>{credentials.setAutomatic(site,value);return {ok:true};});
-  registerIPC('pc:credential-remove',site=>{credentials.remove(site);return {ok:true};});
+  registerIPC('pc:credential-automatic',(site,value)=>{credentials.setAutomatic(site,value);syncResume();return {ok:true};});
+  registerIPC('pc:credential-remove',site=>{credentials.remove(site);syncResume();return {ok:true};});
   registerIPC('pc:credential-cancel',site=>{if(!credentialSite(site))return {ok:false};credentials.cancel(site);return {ok:true};});
   registerIPC('pc:entry-cancel',key=>({ok:automation.entry.cancelJob(key)}));
   registerIPC('pc:entry-retry',key=>({ok:automation.entry.retryJob(key)}));

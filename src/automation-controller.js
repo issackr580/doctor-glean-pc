@@ -9,7 +9,7 @@ import {DailyRunner} from './daily-runner.js';
 import {DoctorvilleQuizRunner} from './doctorville-quiz-runner.js';
 import {EntryRunner} from './entry-runner.js';
 import {LoungeRunner} from './lounge-runner.js';
-import {DAILY_TASKS} from './automation-policy.js';
+import {DAILY_TASKS,dailyTaskEnabled,taskByKey} from './automation-policy.js';
 import {kstDate,kstInstant,nextLoungePreparation} from './schedule.js';
 import {IntermdFollowupSchedule} from './morning-schedule.js';
 export class AutomationController{
@@ -22,7 +22,7 @@ export class AutomationController{
   this.survey=new SurveyRunner({file:join(dirname(file),'surveys-v1.json'),options,allowed:()=>true,onChange,now,
    canRead:()=>!this.sleeping&&this.allowed()&&permitted('doctorville:survey')&&!isManualOpen?.('doctorville')&&surveyAllowed(),context:surveyContext,
    catalog:date=>this.catalog(date).doctorville,jobs:date=>this.store.entries(date),createPage:createInspectionPage,notify:notifySurvey});
-  this.daily.taskSelected=key=>permitted(key)&&this.options.snapshot().dailyKeys.includes(key);
+  this.daily.taskSelected=key=>permitted(key)&&dailyTaskEnabled(taskByKey(key),this.store.features())&&this.options.snapshot().dailyKeys.includes(key);
   this.entry=new EntryRunner({...common,entryAllowed:id=>permitted(id+':entry'),catalog,traceEntry,observeEntry,medigateCounter,contextEpoch:entryContextEpoch});this.entry.recover();this.lounge=new LoungeRunner(common);
   this.rearm();this.timer=setInterval(()=>this.tick(),250);this.timer.unref();
  }

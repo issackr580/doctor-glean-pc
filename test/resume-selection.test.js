@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {LocalState} from '../src/local-state.js';
 import {ResumeSelection,resumeChoices} from '../src/resume-selection.js';
 import {EntryRunner} from '../src/entry-runner.js';
+import {AutomationController} from '../src/automation-controller.js';
 import {kstInstant} from '../src/schedule.js';
 
 const yes=()=>true;
@@ -22,7 +23,7 @@ function fixture(t){
  const choices=()=>resumeChoices(config,{selected:()=>['doctorville','hmp']},{enabled:id=>id==='keymedi'});
  const restart=()=>new ResumeSelection(file,new LocalState(state),choices);
  const scope=new ResumeSelection(file,ledger,choices);
- return {file,state,ledger,scope,choices,restart};
+ return {file,state,ledger,scope,choices,restart,config};
 }
 
 test('an HMP entry selection grants only that job, persists on restart and expires on stop',async t=>{
@@ -41,11 +42,63 @@ test('an HMP entry selection grants only that job, persists on restart and expir
 });
 
 test('turning off one feature leaves the other explicit choices intact on restart',async t=>{
- const {scope,ledger,file,choices}=fixture(t);
+ const {scope,state,file,choices,restart}=fixture(t);
  assert.ok((await scope.resume(['hmp:entry','keymedi:entry'],0,yes,yes)).ok);
- const next=new ResumeSelection(file,ledger,()=>choices().filter(r=>r.site!=='keymedi'));
+ const next=new ResumeSelection(file,new LocalState(state),()=>choices().filter(r=>r.site!=='keymedi'));
  assert.deepEqual(next.snapshot().active,['hmp:entry']);
  assert.equal(next.allows('keymedi:entry'),false);
+ // Restoring a setting and restarting again must not resurrect its old grant.
+ const restored=restart(),date='2026-12-28',now=kstInstant(date,'13:10');
+ const job={site:'keymedi',key:'k',date,status:'reserved',start:now,time:'13:10',due:now,deadline:now+5000,entryAttempted:false,slot:0};
+ const store={entries:()=>[job],entrySites:()=>['hmp','keymedi']};
+ const entry=new EntryRunner({ledger:restored.ledger,store,entryAllowed:site=>restored.allows(site+':entry')});
+ assert.equal(entry.due(now),null);
+ assert.deepEqual(restored.snapshot().active,['hmp:entry']);
+ assert.equal(JSON.parse(readFileSync(file,'utf8')).warned,false);
+});
+
+test('quick run cannot visit a disabled daily task even with an older selection',async t=>{
+ const {scope,ledger,file}=fixture(t);
+ assert.ok((await scope.resume(['hmp:capsule'],0,yes,yes)).ok);
+ let opened=0;
+ const controller=new AutomationController({file:file+'.workflows',ledger,permitted:key=>scope.allows(key),
+  catalog:()=>({}),catalogBusy:()=>false,queueCatalog:()=>false,createPage:()=>{opened++;throw Error('unexpected page');}});
+ t.after(()=>controller.close());
+ controller.setFeature('dailyClaim',true);
+ controller.setFeature('dailyClaim',false);
+ assert.deepEqual(controller.quick(),{ok:false,reason:'no_selection'});
+ assert.equal(opened,0);
+ assert.deepEqual(ledger.snapshot().jobs,{});
+ controller.catalogBusy=()=>true;
+ assert.equal(controller.requestDaily({keys:['hmp:capsule'],readOnly:true}).ok,true);
+ assert.deepEqual(controller.snapshot().queuedDaily,['hmp:capsule']);
+});
+
+test('narrowing the active selection does not grant it back on re-enable or restart',async t=>{
+ const {scope,ledger,restart,config}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry','keymedi:entry'],0,yes,yes)).ok);
+ const epoch=ledger.activeEpoch;
+ config.store.entrySites=()=>['hmp'];scope.reconcile();
+ config.store.entrySites=()=>['hmp','keymedi'];scope.reconcile();
+ assert.equal(ledger.activeEpoch,epoch);
+ assert.deepEqual(scope.snapshot().active,['hmp:entry']);
+ assert.deepEqual(restart().snapshot().active,['hmp:entry']);
+ config.store.entrySites=()=>['keymedi'];scope.reconcile();
+ assert.ok(ledger.snapshot().paused);
+ assert.deepEqual(restart().snapshot().active,[]);
+});
+
+test('a failed scope reduction invalidates old grants even if the original file returns',async t=>{
+ const {scope,ledger,file,config,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry','keymedi:entry'],0,yes,yes)).ok);
+ renameSync(file,file+'.old');mkdirSync(file);
+ config.store.entrySites=()=>['hmp'];
+ assert.equal(scope.reconcile().reason,'selection_storage_error');
+ assert.ok(ledger.snapshot().paused);
+ assert.equal(scope.allows('keymedi:entry'),false);
+ rmSync(file,{recursive:true});renameSync(file+'.old',file);
+ config.store.entrySites=()=>['hmp','keymedi'];
+ assert.deepEqual(restart().snapshot().active,[]);
 });
 
 test('unconfigured, duplicate, empty and stale requests cannot unpause',async t=>{

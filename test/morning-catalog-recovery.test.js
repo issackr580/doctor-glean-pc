@@ -125,6 +125,7 @@ test('an abandoned native quick read is recovered once and tracked separately fr
    nativeCalls++;
    return nativeCalls===1||!finishes?{abandoned:true}:done();
   });
+  app.automation.store.setFeature('dailyClaim',true);
   app.automation.quick();await flush();
   assert.equal(nativeCalls,2);assert.deepEqual(app.report.opened,['doctorville']);assert.equal(app.report.daily,1);
   const restarted=s.launch();restarted.automation.tick();await flush();

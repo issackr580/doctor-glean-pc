@@ -1,7 +1,7 @@
 import {atomicJson,readJson} from './atomic-json.js';
 import {SITES} from './sites.js';
 import {automaticEntrySite} from './entry-support.js';
-import {DAILY_TASKS} from './automation-policy.js';
+import {DAILY_TASKS,dailyTaskEnabled} from './automation-policy.js';
 
 const policy='pc-resume-2026-12-23-v1';
 const knownKeys=new Set([
@@ -24,8 +24,7 @@ export function resumeChoices({store,options,survey},catalog,vault){
   if(vault.enabled(id))add('login','저장 계정 자동 로그인');
   for(const task of DAILY_TASKS){
    if(task.site!==id||!daily.includes(task.key))continue;
-   const enabled=task.kind.startsWith('brand')?features.brand:task.key==='doctorville:quiz'?features.quizAuto:features.dailyClaim;
-   if(enabled)add(task.kind,task.key==='doctorville:quiz'?'퀴즈 정답 확인 · 직접 제출':task.label);
+   if(dailyTaskEnabled(task,features))add(task.kind,task.key==='doctorville:quiz'?'퀴즈 정답 확인 · 직접 제출':task.label);
   }
   if(id==='doctorville'&&(settings.mode!=='off'||settings.reminder))add('survey','설문 확인·알림');
   if(id==='keymedi'&&features.lounge)add('lounge','자정 포인트');
@@ -66,14 +65,31 @@ export class ResumeSelection {
    const keys=row?.keys;
    if(Array.isArray(keys)&&keys.length<=knownKeys.size&&new Set(keys).size===keys.length&&
       keys.every(key=>knownKeys.has(key))&&row.warned===keys.some(key=>notices.has(key.split(':')[0]))){
-    // A setting turned off since the last run cannot invalidate other sites.
-    const enabled=choices().filter(choice=>keys.includes(choice.key));
-    if(enabled.length){
-     this.#keys=new Set(enabled.map(choice=>choice.key));this.#epoch=epoch;return;
-    }
+    if(this.#retainEnabled(new Set(keys),epoch))return;
    }
   }catch{}
   ledger.setPaused(true);
+ }
+ #retainEnabled(keys,epoch){
+  const rows=this.choices().filter(row=>keys.has(row.key));
+  if(!rows.length)return false;
+  // Retire disabled grants on disk too. Re-enabling a setting cannot renew consent.
+  if(rows.length<keys.size){
+   atomicJson(this.file,{policy,epoch,keys:rows.map(row=>row.key),warned:rows.some(row=>notices.has(row.site))},8192);
+  }
+  this.#keys=new Set(rows.map(row=>row.key));this.#epoch=epoch;
+  return true;
+ }
+ reconcile(stop=()=>this.ledger.setPaused(true)){
+  if(this.ledger.activeEpoch!==this.#epoch)return;
+  try{
+   if(this.#retainEnabled(this.#keys,this.#epoch))return;
+  }catch{
+   // A failed write must not leave the old scope usable, even after restart.
+   const result=stop();
+   return result?.ok===false?result:{ok:false,reason:'selection_storage_error'};
+  }
+  return stop();
  }
  allows(key){return this.ledger.activeEpoch===this.#epoch&&this.#keys.has(key);}
  snapshot(){

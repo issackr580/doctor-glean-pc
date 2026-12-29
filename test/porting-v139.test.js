@@ -114,6 +114,7 @@ test('workflow write failure after the ledger dispatch reservation still sends z
 });
 test('read-only refresh never joins a queued write batch',t=>{
  const s=setup(t),ledger=new LocalState(join(s.root,'state.json')),c=new AutomationController({file:join(s.root,'workflow.json'),ledger,now:s.now,catalog:()=>({}),catalogBusy:()=>false,queueCatalog(){},yieldCatalog(){}});clearInterval(c.timer);t.after(()=>c.close());ledger.setPaused(false);c.active='prepare';
+ c.store.setFeature('dailyClaim',true);
  c.requestDaily({keys:['doctorville:attendance'],readOnly:false});c.requestDaily({keys:['keymedi:attendance'],readOnly:true});assert.deepEqual(c.pendingDaily,['doctorville:attendance']);assert.deepEqual(c.followupReads,['keymedi:attendance']);assert.equal(c.pendingReadOnly,false);
  c.cancel();assert.deepEqual(c.followupReads,[]);
 });
