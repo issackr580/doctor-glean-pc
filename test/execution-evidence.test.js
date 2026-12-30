@@ -168,6 +168,36 @@ test('an old control action cannot edit another account, worker or time slot wit
   assert.deepEqual(s.ledger.snapshot().jobs,{});
  }
 });
+test('a restart between the dispatch grant and workflow save cannot rearm a paired lecture as unattempted',async t=>{
+ const s=setup(t);s.ledger.setPaused(false);let pages=0,clicks=0;
+ const createPage=async()=>{pages++;return page(async(_name,[_job,mode])=>{
+  if(mode==='click'){clicks++;return {status:'clicked'};}
+  return {status:'ready',targetMatched:true,entryControls:1};
+ });};
+ const runner=reserve(s,{createPage});
+ runner.reserveCatalog(date,{medigate:{status:'review',events:[{...s.event,time:'13:20'}]}});
+ const [first]=s.store.entries(),save=s.store.updateEntry.bind(s.store);
+ s.store.updateEntry=(key,change)=>{
+  if(change.status==='attempting')throw Error('storage_error');
+  return save(key,change);
+ };
+ s.clock.set(first.due);await runner.run(runner.due());
+ assert.equal(pages,1);assert.equal(clicks,0);
+ assert.equal(s.store.entries()[0].status,'running');
+ const ledger=new LocalState(join(s.root,'state.json')),store=new WorkflowStore(join(s.root,'workflows.json'));
+ const restarted=new EntryRunner({ledger,store,createPage,now:s.clock.now,sleep:s.clock.sleep});
+ assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'unknown');
+ restarted.recover();
+ const [held]=restarted.entriesForDisplay();
+ assert.equal(held.status,'unknown');
+ assert.equal(held.slot,first.slot);assert.equal(held.actions,undefined);
+ assert.equal(held.receipt.attempted,undefined);
+ assert.equal(entrySummary([held]).needsAttention,1);
+ assert.equal(entrySummary([held]).pcClicks,0);
+ s.clock.set(first.schedulePlan[1].due);
+ assert.equal(restarted.due(),null);assert.equal(restarted.retryJob(first.key),false);
+ await restarted.run(first);assert.equal(pages,1);assert.equal(clicks,0);
+});
 test('five later reads cannot evict an earlier click from a two-slot reservation',async t=>{
  for(const finalClick of [false,true]){
   const s=setup(t);s.ledger.setPaused(false);let clicks=0;

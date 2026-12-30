@@ -301,7 +301,9 @@ export class EntryRunner{
  }
  #finish(job,raw){
   const current=this.store.entries(job.date).find(row=>row.key===job.key);if(!automaticEntrySite(job.site)||!sameWorker(job,current)||!sameReceiptOwner(job,current)||current&&['cancelled','manual_clicked'].includes(current.status))return;
-  if(job.site==='hmp'&&raw.attempted===false&&this.#consumed(job))raw={status:'unknown',reason:'unknown_result'};
+  // A crash can leave only the durable dispatch grant. It proves neither
+  // a click nor a safe miss, so don't assert attempted:false on recovery.
+  if(raw.attempted===false&&this.#consumed(job))raw={status:'unknown',reason:'unknown_result'};
   const now=this.now(),receipt=cleanReceipt({...raw,slot:job.slot,due:job.due},now),attempts=attemptHistory(job,receipt);
   const next=medigateCountConfirmed(job.site,receipt)?null:nextCheckpoint(job,receipt,now);if(next){this.store.updateEntry(job.key,{...next,attempts,receipt,executionFinishedAt:now});this.onChange();return;}
   if(job.site==='hmp'&&job.hmpRepeatSchema===2){
