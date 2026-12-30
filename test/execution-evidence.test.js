@@ -139,6 +139,44 @@ test('an old control action cannot edit another account, worker or time slot wit
   assert.deepEqual(s.ledger.snapshot().jobs,{});
  }
 });
+test('five later reads cannot evict an earlier click from a two-slot reservation',async t=>{
+ for(const finalClick of [false,true]){
+  const s=setup(t);s.ledger.setPaused(false);let clicks=0;
+  const runner=reserve(s,{createPage:async()=>page(async(_name,[job,mode])=>{
+   if(mode==='click'){clicks++;return {status:'clicked'};}
+   if(mode.startsWith('playback'))return {status:'playing_observed'};
+   if(job.slot===1&&(!finalClick||job.retries<4))return {status:'button_missing',targetMatched:true,entryControls:0};
+   return {status:'ready',targetMatched:true,entryControls:1};
+  })});
+  runner.reserveCatalog(date,{medigate:{status:'review',events:[{...s.event,time:'13:20'}]}});
+  for(let i=0;i<6;i++){
+   const [next]=s.store.entries();s.clock.set(next.nextAt);
+   const job=runner.due();assert.equal(job?.slot,i?1:0);
+   await runner.run(job);
+  }
+  const [record]=new WorkflowStore(join(s.root,'workflows.json')).entries();
+  assert.equal(clicks,finalClick?2:1);
+  assert.equal(record.attempts.length,5);
+  assert.equal(record.attempts[0].status,'clicked');
+  assert.equal(record.attempts[0].slot,0);
+  assert.equal(record.status,finalClick?'clicked':'button_missing');
+  assert.equal(entrySummary([record]).pcClicks,clicks);
+  assert.equal(entrySessionSummary([record],at('12:00')).currentClicks,clicks);
+ }
+});
+test('a prior slot with only one saved receipt survives cancellation or a manual record on the next slot',t=>{
+ for(const manual of [false,true]){
+  const s=setup(t),runner=reserve(s),[first]=s.store.entries();
+  const receipt=cleanReceipt({slot:0,due:first.due,status:'clicked',reason:'clicked',attempted:true},first.due);
+  s.store.updateEntry(first.key,{status:'clicked',entryAttempted:true,receipt});
+  runner.reserveCatalog(date,{medigate:{status:'review',events:[{...s.event,time:'13:20'}]}});
+  const [later]=runner.entriesForDisplay();assert.equal(later.slot,1);
+  assert.equal(runner.controlAction(first.key,later.actions.scope,manual?'manual':'cancel'),true);
+  const [record]=new WorkflowStore(join(s.root,'workflows.json')).entries();
+  assert.equal(record.status,manual?'manual_clicked':'cancelled');
+  assert.deepEqual(record.attempts,[receipt]);assert.equal(entrySummary([record]).pcClicks,1);
+ }
+});
 test('every unexecuted retry is retained and telemetry failures never cause a submit',async t=>{
  const s=setup(t);s.ledger.setPaused(false);s.clock.set(at('13:00:30'));let clicks=0;
  const runner=reserve(s,{onEvent(){throw Error('diagnostic disk unavailable');},createPage:async()=>page(async(_name,[_job,mode])=>{if(mode==='click')clicks++;return {status:'button_missing',targetMatched:true,matchedTargets:1,entryControls:0};})});

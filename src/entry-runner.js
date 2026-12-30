@@ -16,6 +16,20 @@ import {catalogScheduleRevision,confirmedRevisionTiming,detailIdentity} from './
 import {createEntryJob} from './entry-job.js';
 import {canonicalIdentity,officialIdentity,parseOfficialIdentity,identityRunnable,duplicateIdentityKeys,sameWorker,sameReceiptOwner,sameEntryTarget,priorIdentityKeys,rebookIdentity,nextIdentityEntry} from './entry-identity.js';
 const navigable=(site,raw)=>{try{const u=new URL(raw);return allowedNavigation(site,raw)&&!/(?:login|logout|regist|apply|enroll|payment|order|cart|token|auth|session|password|email|ticket|delete|withdraw)/i.test(decodeURIComponent(u.pathname+u.search));}catch{return false;}};
+function hasDispatch(site,row){
+ return !!row&&(row.attempted===true||row.entryAttempted===true||['clicked','manual_clicked'].includes(row.status)||medigateCountConfirmed(site,row));
+}
+function attemptHistory(job,receipt){
+ // Older files can have only the last receipt. Carry that proof forward
+ // when the next checkpoint replaces it, without counting it twice.
+ const attempts=job.attempts?.length?[...job.attempts]:hasDispatch(job.site,job.receipt)?[job.receipt]:[];
+ if(receipt)attempts.push(receipt);
+ if(attempts.length>5){
+  const read=attempts.findIndex(row=>!hasDispatch(job.site,row));
+  attempts.splice(read<0?0:read,1);
+ }
+ return attempts;
+}
 export class EntryRunner{
  constructor({ledger,store,entryAllowed=()=>true,createPage,createInspectionPage,catalog=()=>({}),contextEpoch=()=>0,medigateCounter,isManualOpen=()=>false,onChange=()=>{},onEvent=()=>{},now=Date.now,sleep=waitFor,traceEntry=()=>({}),observeEntry=()=>{}}){Object.assign(this,{ledger,store,entryAllowed,createPage,createInspectionPage,catalog,contextEpoch,medigateCounter,isManualOpen,onChange,onEvent,now,sleep,traceEntry,observeEntry});this.active=null;this.revisions=new Map();this.revisionWaits=new Map();if('policyConsumed' in store)store.policyConsumed=job=>legacyHmpConsumed(ledger,job);store.migrateEntryPolicies?.();}
  #trace(job,kind){let trace;try{trace=this.traceEntry(job,kind);}catch{}return {event:(phase,detail)=>{try{trace?.event?.(phase,{...detail,identityMode:canonicalIdentity(job)?'official':'legacy'});}catch{}},finish:(...args)=>{try{trace?.finish?.(...args);}catch{}}};}
@@ -227,7 +241,7 @@ export class EntryRunner{
   if(job.entryAttempted!==false||['attempting','clicked','complete','manual_clicked'].includes(job.status))return true;
   // A later checkpoint shares the key and carries the earlier receipts.
   // The old Hanmi +10 and current +25 checkpoints even share a slot number.
-  const sent=r=>r&&(r.attempted===true||r.entryAttempted===true||['clicked','manual_clicked'].includes(r.status)||medigateCountConfirmed(job.site,r))&&
+  const sent=r=>hasDispatch(job.site,r)&&
    (r.slot===undefined||r.slot===job.slot)&&(job.site!=='hmp'||r.due===undefined||r.due===job.due);
   return sent(job.receipt)||job.attempts?.some(sent)||job.hmpAttempts?.some(sent)||
    this.ledger.entryRecorded(job,hmpLedgerSlot(job))||legacyHmpOverlap(this.ledger,job);
@@ -252,7 +266,7 @@ export class EntryRunner{
   if(!job||this.#attempted(job)||job.status==='cancelled'||manual&&job.status==='unknown')return false;
   if(this.active?.job.key===key){this.active.controller.abort();this.active.page?.close();}
   const status=manual?'manual_clicked':'cancelled';
-  this.store.updateEntry(key,{status,...(manual?{entryAttempted:true}:{}),nextAt:0,receipt:cleanReceipt({status,reason:status},this.now())});
+  this.store.updateEntry(key,{status,...(manual?{entryAttempted:true}:{}),nextAt:0,attempts:attemptHistory(job),receipt:cleanReceipt({status,reason:status},this.now())});
   this.#observe(job,'state_observed',{status});this.onChange();return true;
  }
  manualCandidate(candidate){const keys=priorIdentityKeys(this.store.entries(candidate.date),candidate);if(keys.length!==1||!this.cancelJob(keys[0],true))return false;candidate.key=keys[0];return true;}
@@ -271,7 +285,7 @@ export class EntryRunner{
  #finish(job,raw){
   const current=this.store.entries(job.date).find(row=>row.key===job.key);if(!automaticEntrySite(job.site)||!sameWorker(job,current)||!sameReceiptOwner(job,current)||current&&['cancelled','manual_clicked'].includes(current.status))return;
   if(job.site==='hmp'&&raw.attempted===false&&this.#consumed(job))raw={status:'unknown',reason:'unknown_result'};
-  const now=this.now(),receipt=cleanReceipt({...raw,slot:job.slot,due:job.due},now),attempts=[...(job.attempts??[]),receipt].slice(-5);
+  const now=this.now(),receipt=cleanReceipt({...raw,slot:job.slot,due:job.due},now),attempts=attemptHistory(job,receipt);
   const next=medigateCountConfirmed(job.site,receipt)?null:nextCheckpoint(job,receipt,now);if(next){this.store.updateEntry(job.key,{...next,attempts,receipt,executionFinishedAt:now});this.onChange();return;}
   if(job.site==='hmp'&&job.hmpRepeatSchema===2){
    const history=hmpHistory(job,{...receipt,attempted:raw.attempted},now),continueAllowed=!this.ledger.paused&&this.entryAllowed('hmp')&&this.store.features().entry&&this.store.entrySites().includes('hmp')&&!this.isManualOpen('hmp')&&raw.reason!=='scope_changed';
@@ -286,7 +300,7 @@ export class EntryRunner{
   const now=this.now();
   if(job.site!=='hmp'&&['not_open','button_missing','target_missing','network','busy'].includes(receipt.status)&&job.retries<4){
    const nextAt=job.site==='doctorville'&&now<job.start-300000?job.start-300000:now+120000;
-    if(nextAt<=job.deadline){const checked=cleanReceipt({...receipt,retryCount:job.retries+1},this.now());this.store.updateEntry(job.key,{status:'reserved',nextAt,retries:job.retries+1,receipt:checked,executionFinishedAt:checked.checkedAt,attempts:[...(job.attempts??[]),checked].slice(-5),entryAttempted:false});
+    if(nextAt<=job.deadline){const checked=cleanReceipt({...receipt,retryCount:job.retries+1},this.now());this.store.updateEntry(job.key,{status:'reserved',nextAt,retries:job.retries+1,receipt:checked,executionFinishedAt:checked.checkedAt,attempts:attemptHistory(job,checked),entryAttempted:false});
      const proposal=this.#revision(this.store.entries(job.date).find(row=>row.key===job.key));
      if(proposal&&(this.revisions.has(job.key)||this.revisions.size<40))this.revisions.set(job.key,proposal);
      this.emit('retry',job,checked);this.#observe(job,'retry_scheduled',{status:'reserved',retryCount:job.retries+1});this.onChange();return;}
