@@ -169,6 +169,11 @@ async function run(){
   console.log('ENTRY_SCOPE:'+JSON.stringify({scenario,lists,details,bytes,inspections,posts,attempts}));
   check('entry scope '+scenario+' reads only the authorized pages',lists===1&&details===Number(expectedDetail)&&inspections===Number(expectedDetail));
   check('entry scope '+scenario+' preserves the dispatch budget',posts===expectedClicks&&attempts===expectedClicks);
+  if(scenario==='withdrawn'){
+   const [interrupted]=runner.entriesForDisplay();
+   check('withdrawn entry needs attention and cannot be restarted by a stale retry',
+    interrupted.interrupted&&store.entries()[0].status==='running'&&!runner.retryJob(target.key)&&runner.due()===null);
+  }
   await profile.protocol.unhandle('https');
  }
  await inspect('doctorville',detailHeader(),{url:detailUrl,work:async(page,posts)=>{

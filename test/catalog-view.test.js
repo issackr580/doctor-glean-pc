@@ -110,6 +110,21 @@ test('batch preflight needs an upcoming selected reservation but individual insp
  assert.equal(batch().disabled,true);assert.equal(single(),undefined);
 });
 
+test('an interrupted check shows the previous receipt separately and does not offer another entry attempt',async t=>{
+ const {state,api,refresh,field}=await agenda(t);
+ api.preflightEntry=()=>({ok:true});
+ const job={status:'running',key:'one',site:'hmp',title:'확인 도중 중지',time:'12:00',entryAttempted:false,
+  receipt:{status:'login',attempted:false,checkedAt:100},executionFinishedAt:100,lastStartedAt:200,executionVersion:'0.1.0-preview.66'};
+ const text=()=>children(field('entry-results')).map(el=>el.textContent).join(' ');
+ state.automation.entries=[job];await refresh();
+ assert.match(text(),/확인 필요 0건.*확인 중/);
+ job.interrupted=true;await refresh();
+ assert.match(text(),/확인 필요 1건.*확인 중단.*사이트에서 직접 확인/);
+ assert.match(text(),/이전 실행.*로그인 필요/);
+ assert.doesNotMatch(text(),/확인 중 |다시 예약|실제 시작|preview\.66/);
+ assert.deepEqual(field('entry-results').querySelectorAll('button').filter(b=>!b.disabled).map(b=>b.textContent),['예약 취소','직접 입장했어요']);
+});
+
 test('keyboard focus on automation follows the same option, not its old position',async t=>{
  const {state,refresh,field}=await agenda(t);
  state.dailyTasks=[{key:'hmp:capsule',label:'캡슐'},{key:'docple:attendance',label:'출석'}];

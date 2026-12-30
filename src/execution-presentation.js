@@ -24,7 +24,7 @@ export function entrySummary(entries){
   summary.pcClicks+=clicks;if(clicks)summary.pcClickedJobs++;
   if(job.status==='reserved'&&automaticEntrySite(job.site))summary.waiting++;
   if(job.status==='manual_clicked')summary.manual++;
-  if(['login','unknown','blocked','ambiguous','network','target_missing','button_missing','not_registered','expired','not_open'].includes(job.status))summary.needsAttention++;
+  if(job.interrupted||['login','unknown','blocked','ambiguous','network','target_missing','button_missing','not_registered','expired','not_open'].includes(job.status))summary.needsAttention++;
  }return summary;
 }
 export function entryFailureLabel(job){
@@ -54,7 +54,7 @@ export function entryEvidenceLabel(job){
  const video=r.playback==='playing_observed'?'영상 진행 관찰':r.playback==='inaccessible'?'영상 상태 관찰 불가':r.playerObserved===true?'플레이어 확인 · 재생 미확인':'재생 미확인';
  return click+' → '+navigation+' → '+video+' · 출석·적립 미확인';
 }
-export function entryRunVersion(job){return job.receipt?.checkedAt===job.executionFinishedAt?job.executionVersion??'':'';}
+export function entryRunVersion(job){return !['running','attempting'].includes(job.status)&&job.receipt?.checkedAt===job.executionFinishedAt?job.executionVersion??'':'';}
 export function entrySessionSummary(entries,startedAt){
  const counts={currentClicks:0,previousClicks:0,undatedClicks:0};
  for(const job of entries)for(const r of job.attempts?.length?job.attempts:job.receipt?[job.receipt]:[])if(r.status==='clicked'||medigateCountConfirmed(job.site,r)){

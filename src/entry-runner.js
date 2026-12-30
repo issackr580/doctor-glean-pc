@@ -44,6 +44,15 @@ export class EntryRunner{
  }
  emit(phase,job,detail={}){executionEvent(this.onEvent,{area:'automation',phase,kind:'entry',site:job.site,key:job.key,slot:job.slot,due:job.due,...detail});}
  get busy(){return !!this.active;}
+ entriesForDisplay(){
+  // A change of account, permission or owner invalidates late writes. Only a
+  // current entry worker (including the detached Medigate watch) is still live.
+  return this.store.entries().map(job=>{
+   if(!['running','attempting'].includes(job.status))return job;
+   const live=run=>run?.kind==='entry'&&sameWorker(run.job,job);
+   return live(this.active)||live(this.medigateWatch)?job:{...job,interrupted:true};
+  });
+ }
  cancel(){this.active?.controller.abort();this.active?.page?.close();this.#cancelMedigate();}
  #cancelMedigate(){this.medigateWatch?.controller.abort();this.medigateWatch?.page?.close();}
  manualOpened(site){
@@ -216,7 +225,7 @@ export class EntryRunner{
  manualCandidate(candidate){const keys=priorIdentityKeys(this.store.entries(candidate.date),candidate);if(keys.length!==1||!this.cancelJob(keys[0],true))return false;candidate.key=keys[0];return true;}
  #consumed(job){return this.ledger.consumed({site:job.site,kind:'entry',date:job.date,target:job.key,slot:hmpLedgerSlot(job),dueAt:job.due,deadline:job.deadline});}
  retryJob(key){
-  const job=this.store.entries(kstDate(this.now())).find(row=>row.key===key);if(!job||!automaticEntrySite(job.site)||!validHmpCheckpoint(job)||this.#consumed(job)||this.active?.job.key===key||job.entryAttempted!==false||!identityRunnable(job,this.store.entries(job.date))||['clicked','manual_clicked','lecture_ended'].includes(job.status)||this.now()>job.deadline)return false;
+  const job=this.store.entries(kstDate(this.now())).find(row=>row.key===key);if(!job||!automaticEntrySite(job.site)||!validHmpCheckpoint(job)||this.#consumed(job)||this.active?.job.key===key||job.entryAttempted!==false||!identityRunnable(job,this.store.entries(job.date))||['running','attempting','clicked','manual_clicked','lecture_ended'].includes(job.status)||this.now()>job.deadline)return false;
   if(job.status==='cancelled'){const row=this.catalog(job.date)[job.site];if(!row||row.stale||row.pending||!['ok','review'].includes(row.status))return false;const targets=(row.events??[]).filter(e=>e.date===job.date&&sameEntryTarget(job,e)&&e.time===job.time&&!e.historyOnly);if(targets.length!==1)return false;const candidate=rebookIdentity(job,targets[0],this.now());if(!candidate)return false;this.store.updateEntry(key,candidate);this.onChange();return true;}
   this.store.updateEntry(key,{status:'reserved',nextAt:Math.max(job.due,this.now()),retries:0});this.onChange();return true;
  }
@@ -353,7 +362,7 @@ export class EntryRunner{
  }
  async run(job,{prepare=false}={}){
   if(this.active||job?.site==='medigate'&&this.medigateWatch||!automaticEntrySite(job?.site)||!this.entryAllowed(job.site)||!validHmpCheckpoint(job))return false;
-  const controller=new AbortController(),run={job,controller,page:null};this.active=run;const began=this.now(),runId=randomUUID().replace(/-/g,'');let ticket=null,detached=false,dispatched=false,started=false,rescheduled=false,liveCatalogRead=false,receipt={status:'unknown',reason:'unknown_result'},adapter='auto-entry.js',trace;
+  const controller=new AbortController(),run={job,kind:prepare?'prepare':'entry',controller,page:null};this.active=run;const began=this.now(),runId=randomUUID().replace(/-/g,'');let ticket=null,detached=false,dispatched=false,started=false,rescheduled=false,liveCatalogRead=false,receipt={status:'unknown',reason:'unknown_result'},adapter='auto-entry.js',trace;
   const emit=(phase,detail={})=>this.emit(phase,job,{runId,...detail});
   const ownerEpoch=this.ledger.epoch,selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site);
   const sameScope=()=>{

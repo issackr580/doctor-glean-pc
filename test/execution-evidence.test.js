@@ -112,6 +112,34 @@ function batchController(t,s,createInspectionPage,options={}){
  const controller=new AutomationController({file:join(s.root,'workflows.json'),ledger:s.ledger,createPage:async()=>{throw Error('unexpected credential or entry action');},createInspectionPage,isManualOpen:()=>false,catalog:()=>({}),catalogBusy:()=>false,queueCatalog(){},yieldCatalog(){},now:s.clock.now,...options});
  clearInterval(controller.timer);t.after(()=>controller.close());controller.store.setFeature('entry',true);controller.entry.reserveCatalog(date,{medigate:{status:'review',events:[s.event,{...s.event,time:'14:00',title:'두 번째 합성 강의'}]}});return controller;
 }
+test('stopping an entry marks the abandoned check for attention without rewriting it or restarting it',async t=>{
+ for(const reason of ['stop','selection','manual','owner']){
+  const s=setup(t),pending=Promise.withResolvers(),loading=Promise.withResolvers();
+  let pages=0,reads=0;
+  const controller=batchController(t,s,async()=>assert.fail('unexpected inspection'),{
+   createPage:async()=>{pages++;return {...page(async()=>{reads++;return {status:'login'};}),load(){loading.resolve();return pending.promise;}};},
+  });
+  s.clock.set(at('13:00:30'));s.ledger.setPaused(false);controller.tick();
+  await loading.promise;
+  const live=controller.snapshot().entries.find(row=>row.status==='running');
+  assert.ok(live);assert.equal(entrySummary([live]).needsAttention,0);
+  if(reason==='stop'){s.ledger.setPaused(true);controller.cancel();}
+  if(reason==='selection')controller.setEntrySites(['doctorville']);
+  if(reason==='manual')controller.manualOpened('medigate');
+  if(reason==='owner')controller.store.updateEntry(live.key,{entryOwner:'a'.repeat(32)});
+  const saved=controller.store.entries();
+  pending.resolve();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(controller.busy,false);
+  const job=controller.snapshot().entries.find(row=>row.key===live.key);
+  assert.equal(job.interrupted,true,reason);
+  assert.equal(entrySummary([job]).needsAttention,1);
+  assert.equal(controller.entry.retryJob(job.key),false);
+  assert.equal((await controller.preflightEntry(job.key)).ok,false);
+  assert.deepEqual(controller.store.entries(),saved);
+  assert.deepEqual(s.ledger.snapshot().jobs,{});
+  assert.deepEqual({pages,reads},{pages:1,reads:0});
+ }
+});
 test('batch preflight checks upcoming reservations with zero dispatches and unchanged ledger',async t=>{
  const s=setup(t),pages=[],controller=batchController(t,s,async()=>{const p=page(async()=>({status:'ready',targetMatched:true,entryControls:1}));pages.push(p);return p;});
  const before=controller.store.entries().map(({key,status,due})=>({key,status,due}));assert.equal((await controller.preflightUpcoming()).ok,true);

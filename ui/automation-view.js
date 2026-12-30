@@ -179,13 +179,18 @@ export function renderAutomation(state,api,perform){
  }));
  const entries=a.entries.map(job=>{
   const row=el('article',undefined,'lecture entry-row'),content=el('div'),site=state.sites.find(s=>s.id===job.site)?.name??'';
-  content.append(el('p',site+' · '+job.time,'lecture-site'),el('p',job.title,'lecture-title'),el('p',job.site==='medigate'&&job.status==='attempting'?'월간 수강 집계 확인 중':LABELS[job.status]??'확인 필요','site-status'));
+  const checking=['running','attempting'].includes(job.status);
+  const status=job.interrupted?'확인 중단 · 입장 여부를 사이트에서 직접 확인해 주세요.':
+   job.site==='medigate'&&job.status==='attempting'?'월간 수강 집계 확인 중':LABELS[job.status]??'확인 필요';
+  content.append(el('p',site+' · '+job.time,'lecture-site'),el('p',job.title,'lecture-title'),el('p',status,'site-status'));
   if(job.schedulePairSchema===1)content.append(el('p','일정 두 회차 · '+job.schedulePlan.map(p=>p.time).join(' / ')+' · 현재 '+(job.scheduleSlot+1)+'회차','muted'));
   if(job.receipt?.watchObserved===true)content.append(el('p','해당 닥플 watch 문서 로드 확인 · 영상·적립은 별도 확인','muted'));
   if(job.status==='reserved')content.append(el('p',state.paused||!state.resume.active.includes(job.site+':entry')||!a.features.entry||!a.automaticEntrySites.includes(job.site)?'자동 입장 중지 중 · 예약 보존':'다음 확인 '+clock(job.nextAt??job.due),'muted'));
   const revision=job.scheduleChanges?.at(-1);if(revision)content.append(el('p','일정 확인 '+clock(revision.checkedAt)+' · '+revision.oldTime+' → '+revision.time+(revision.recovered?' · 미입장 예약 복구':' · 예약 갱신'),'muted'));
-  const failure=entryFailureLabel(job);if(failure)content.append(el('p',(canPreflightEntry(job)&&job.preflight?.checkedAt>job.receipt?.checkedAt?'이전 실행: ':'')+failure,'site-status'));
-  const evidence=entryEvidenceLabel(job);if(evidence)content.append(el('p',evidence,'muted'));
+  const previous=checking||canPreflightEntry(job)&&job.preflight?.checkedAt>job.receipt?.checkedAt;
+  const failure=entryFailureLabel(job);if(failure)content.append(el('p',(previous?'이전 실행 · ':'')+failure,'site-status'));
+  const evidence=entryEvidenceLabel(job);
+  if(evidence&&(!checking||job.receipt))content.append(el('p',(checking?'이전 실행 · ':'')+evidence,'muted'));
   if(job.receipt?.checkedAt){const version=entryRunVersion(job);content.append(el('p','최근 결과 '+clock(job.receipt.checkedAt)+(job.receipt.checkedAt<state.processStartedAt?' · 이번 프로그램 시작 전 기록':'')+(version&&job.lastStartedAt?' · 실제 시작 '+clock(job.lastStartedAt):'')+(version?' · PC '+version:' · 실행 버전 미기록'),'muted'));}
   if(job.preflight&&canPreflightEntry(job))content.append(el('p','사전 검사 '+clock(job.preflight.checkedAt)+' · '+preflightLabel(job.preflight)+(job.preflight.reads!==undefined?' · 판독 '+job.preflight.reads+'회':''),'muted'));
   const registration=state.registration?.entries[job.key];if(registration)content.append(el('p',(registration.state==='confirmed'?'수강 신청 완료 상태 확인':'수강 신청 시도 · 완료 미확인')+' · '+clock(registration.updatedAt),'muted'));
