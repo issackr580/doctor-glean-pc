@@ -262,7 +262,13 @@ test('a provider or login landing is classified before searching for missing lec
 test('an empty catalog inspection is bounded and never changes an entry reservation or lease',async t=>{
  const s=setup(t);let reads=0;
  const runner=reserve(s,{createInspectionPage:async()=>page(async()=>{reads++;return {status:'target_missing',candidateCards:0};})});
- await runner.preflight(s.store.entries()[0].key);assert.equal(reads,21);assert.equal(s.store.entries()[0].preflight.status,'target_missing');assert.equal(s.store.entries()[0].status,'reserved');assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);
+ const {key}=s.store.entries()[0];
+ const ledgerCopies=t.mock.method(s.ledger,'snapshot'),agendaCopies=t.mock.method(s.store,'entries');
+ await runner.preflight(key);assert.equal(reads,21);
+ assert.equal(ledgerCopies.mock.callCount(),0,'no full attempt ledger copies during one inspection');
+ assert.equal(agendaCopies.mock.callCount(),0,'no unrelated reservations copied for each read');
+ const job=s.store.entries()[0];
+ assert.equal(job.preflight.status,'target_missing');assert.equal(job.status,'reserved');assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);
 });
 test('batch processed counts distinguish waiting for an entry button from login need',async t=>{
  const s=setup(t);let pages=0;

@@ -34,7 +34,7 @@ export class AutomationController{
   this.#alignDailyQueue(this.now());this.rearm();this.timer=setInterval(()=>this.tick(),250);this.timer.unref();
  }
  get storageUnavailable(){return this.store.failed||this.options.failed||this.store.loungeSettings.disableFailed||this.#surveySettingsFailed;}
- allowed(){return !this.closed&&this.executionAllowed()&&!this.ledger.snapshot().paused&&!this.storageUnavailable;}
+ allowed(){return !this.closed&&this.executionAllowed()&&!this.ledger.paused&&!this.storageUnavailable;}
  get busy(){return !!this.active||this.daily.busy||this.entry.busy||this.lounge.busy;}
  rearm(){this.loungeAt=nextLoungePreparation(this.now());}
  loungeState(){
@@ -70,13 +70,13 @@ export class AutomationController{
  async preflightUpcoming(){
   if(this.closed||this.busy||this.catalogBusy())return {ok:false,reason:'busy'};
   const now=this.now(),date=kstDate(now),deadline=now+120000,sites=this.store.entrySites();
-  const selectionEpoch=this.store.selectionEpoch,ledgerEpoch=this.ledger.snapshot().epoch;
+  const selectionEpoch=this.store.selectionEpoch,ledgerEpoch=this.ledger.epoch;
   // A queued reservation belongs to the account and schedule seen when the user
   // requested the batch. A later page must not adopt a replacement account.
   const targets=this.store.entries(date).filter(job=>upcomingPreflight(job,sites,now))
    .sort((a,b)=>a.start-b.start).slice(0,40).map(job=>({job,accountEpoch:this.entry.contextEpoch(job.site),selectionEpoch,ledgerEpoch,deadline}));
   const controller=new AbortController();this.preflightBatch=controller;this.active='preflight';
-  const current=()=>!this.closed&&!controller.signal.aborted&&kstDate(this.now())===date&&this.now()<deadline&&this.store.selectionEpoch===selectionEpoch&&this.ledger.snapshot().epoch===ledgerEpoch;
+  const current=()=>!this.closed&&!controller.signal.aborted&&kstDate(this.now())===date&&this.now()<deadline&&this.store.selectionEpoch===selectionEpoch&&this.ledger.epoch===ledgerEpoch;
   const timer=setTimeout(()=>{controller.abort();this.entry.cancel();},Math.max(0,deadline-this.now()));timer.unref?.();
   const progress={running:true,total:targets.length,completed:0,skipped:0,ready:0,waiting:0,login:0,unresolved:0,reason:'running'};
   this.#preflight={date,progress};this.onChange();

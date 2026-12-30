@@ -197,7 +197,7 @@ function buildState(){
  return {
   terms:terms.snapshot(),resume:resumeSelection.snapshot(),
   version:VERSION,processStartedAt:PROCESS_STARTED_AT,appName:EDITION.name,applicationId:EDITION.appId,edition:EDITION.id,date:viewDate,today,
-  maxDate:kstDate(kstInstant(today,'00:00')+7*86_400_000),paused:state.snapshot().paused,
+  maxDate:kstDate(kstInstant(today,'00:00')+7*86_400_000),paused:state.paused,
   sites:SITES.map(({id,name,loginUrl})=>({id,name,serverWait:siteWait?.status(id),open:[...manualOwners.values()].includes(id),loginEntry:!!loginUrl,session:effectiveSession(id,todayResults,tasks?.today.daily),catalog:true,selected:selected.has(id)})),
   collection:collector.snapshot(),results,
   doctorvilleApplications:doctorvilleApplicationOffers().map(({id,date,time,title})=>({id,date,time,title})),

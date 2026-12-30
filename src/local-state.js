@@ -66,10 +66,14 @@ export class LocalState{
     try{this.#commit(this.#file,next);this.#data=next;}
     catch{this.#failed=true;throw Error('state_unavailable');}
   }
-  get activeEpoch(){return this.#failed||this.#data.paused?null:this.#data.epoch;}
+  // Read permission changes without copying unrelated attempts. Read-only
+  // work also needs to see a new epoch when the app was already paused.
+  get paused(){return this.#failed||this.#data.paused;}
+  get epoch(){return this.#data.epoch;}
+  get activeEpoch(){return this.paused?null:this.epoch;}
   get storageUnavailable(){return this.#failed;}
   get pauseSaveError(){return this.#pauseSaveError;}
-  snapshot(){const out=copy(this.#data);if(this.#failed)out.paused=true;return out;}
+  snapshot(){const out=copy(this.#data);out.paused=this.paused;return out;}
   onPause(invalidateSelection){this.#invalidateSelection=invalidateSelection;}
   setPaused(value){
     if(typeof value!=='boolean')throw Error('invalid_setting');

@@ -74,11 +74,11 @@ export class ResumeSelection {
     throw error;
    }
   });
-  const {paused,epoch}=ledger.snapshot();
+  const {paused,epoch}=ledger;
   if(paused)return;
   if(stopMarker(this.#marker)!=='absent'){
    try{ledger.setPaused(true);}
-   catch(error){if(!ledger.pauseSaveError||!ledger.snapshot().paused)throw error;}
+   catch(error){if(!ledger.pauseSaveError||!ledger.paused)throw error;}
    return;
   }
   // Legacy unpaused state and a stale/missing decision must not run old jobs.
@@ -118,14 +118,11 @@ export class ResumeSelection {
  }
  allows(key){return this.ledger.activeEpoch===this.#epoch&&this.#keys.has(key);}
  snapshot(){
-  const {paused,epoch}=this.ledger.snapshot();
+  const {paused,epoch}=this.ledger;
   return {epoch,choices:this.choices(),active:paused||epoch!==this.#epoch?[]:[...this.#keys],pauseSaveError:this.ledger.pauseSaveError};
  }
  async resume(keys,epoch,current,confirm){
-  const valid=()=>{
-   const state=this.ledger.snapshot();
-   return state.paused&&state.epoch===epoch&&current();
-  };
+  const valid=()=>this.ledger.paused&&this.ledger.epoch===epoch&&current();
   if(this.#pending||!valid())return {ok:false,reason:'scope_changed'};
   const rows=selection(keys,this.choices());
   if(!rows)return {ok:false,reason:'invalid_setting'};

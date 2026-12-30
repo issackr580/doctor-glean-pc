@@ -53,7 +53,7 @@ export class EntryRunner{
  #revision(job,results=this.catalog(job?.date)){
   if(!job||!this.entryAllowed(job.site)||!identityRunnable(job.site==='doctorville'&&job.identityBlock==='identity_conflict'?{...job,identityBlock:undefined}:job,this.store.entries(job.date))||!this.store.features().entry||!this.store.entrySites().includes(job.site))return null;
   const input={site:job.site,kind:'entry',date:job.date,target:job.key,slot:hmpLedgerSlot(job),dueAt:job.due,deadline:job.deadline};
-  const proposal=this.ledger.consumed(input)?null:catalogScheduleRevision(job,results,this.now());return proposal?{...proposal,selectionEpoch:this.store.selectionEpoch,accountEpoch:this.contextEpoch(job.site),ledgerEpoch:this.ledger.snapshot().epoch}:null;
+  const proposal=this.ledger.consumed(input)?null:catalogScheduleRevision(job,results,this.now());return proposal?{...proposal,selectionEpoch:this.store.selectionEpoch,accountEpoch:this.contextEpoch(job.site),ledgerEpoch:this.ledger.epoch}:null;
  }
  #currentRevision(proposal){
   const job=this.store.entries().find(row=>row.key===proposal.key);
@@ -62,7 +62,7 @@ export class EntryRunner{
   return current&&current.catalogAt===proposal.catalogAt&&current.identity===proposal.identity&&current.job.time===proposal.job.time&&current.selectionEpoch===proposal.selectionEpoch&&current.accountEpoch===proposal.accountEpoch&&current.ledgerEpoch===proposal.ledgerEpoch?current:null;
  }
  revisionDue(key){
-  if(this.ledger.snapshot().paused||this.store.failed||!this.createInspectionPage)return null;
+  if(this.ledger.paused||this.store.failed||!this.createInspectionPage)return null;
   const pending=[];
   for(const [id,proposal] of this.revisions){
    const current=this.#currentRevision(proposal);if(!current){this.revisions.delete(id);continue;}
@@ -85,7 +85,7 @@ export class EntryRunner{
   let inspectUntil=Infinity;
   const checkRead=()=>{
    if(controller.signal.aborted)throw Error('cancelled');
-   const current=!this.store.failed&&!this.isManualOpen(original.site)&&!this.ledger.snapshot().paused&&this.#currentRevision(proposal);
+   const current=!this.store.failed&&!this.isManualOpen(original.site)&&!this.ledger.paused&&this.#currentRevision(proposal);
    if(!current)throw Error('scope_changed');
    if(this.now()>inspectUntil)throw Error('time_limit');
    return current;
@@ -232,7 +232,7 @@ export class EntryRunner{
   const now=this.now(),receipt=cleanReceipt({...raw,slot:job.slot,due:job.due},now),attempts=[...(job.attempts??[]),receipt].slice(-5);
   const next=medigateCountConfirmed(job.site,receipt)?null:nextCheckpoint(job,receipt,now);if(next){this.store.updateEntry(job.key,{...next,attempts,receipt,executionFinishedAt:now});this.onChange();return;}
   if(job.site==='hmp'&&job.hmpRepeatSchema===2){
-   const history=hmpHistory(job,{...receipt,attempted:raw.attempted},now),continueAllowed=!this.ledger.snapshot().paused&&this.entryAllowed('hmp')&&this.store.features().entry&&this.store.entrySites().includes('hmp')&&!this.isManualOpen('hmp')&&raw.reason!=='scope_changed';
+   const history=hmpHistory(job,{...receipt,attempted:raw.attempted},now),continueAllowed=!this.ledger.paused&&this.entryAllowed('hmp')&&this.store.features().entry&&this.store.entrySites().includes('hmp')&&!this.isManualOpen('hmp')&&raw.reason!=='scope_changed';
    const next=continueAllowed?nextHmpCheckpoint(job,{...receipt,status:raw.status??receipt.status},now,history):null;
    if(next){this.store.updateEntry(job.key,{...next,attempts,receipt,executionFinishedAt:now});this.onChange();return;}
    this.store.updateEntry(job.key,{hmpAttempts:history});
@@ -252,13 +252,13 @@ export class EntryRunner{
   this.#finish(job,{...receipt,attempted:false});
  }
  async preflight(key,target){
-  const job=target?.job??this.store.entries(kstDate(this.now())).find(row=>row.key===key);
+  const job=target?.job??this.store.entryByKey(key,kstDate(this.now()));
   if(!job||job.key!==key||!automaticEntrySite(job.site)||!validHmpCheckpoint(job)||!this.createInspectionPage||this.active||this.isManualOpen(job.site))return {ok:false,reason:'busy'};
   if(!canPreflightEntry(job))return {ok:false,reason:'duplicate_prevented'};
-  const {selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site),ledgerEpoch=this.ledger.snapshot().epoch}=target??{};
+  const {selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site),ledgerEpoch=this.ledger.epoch}=target??{};
   const readOwner=()=>{
-   if(job.date!==kstDate(this.now())||this.store.selectionEpoch!==selectionEpoch||this.contextEpoch(job.site)!==accountEpoch||this.ledger.snapshot().epoch!==ledgerEpoch)return false;
-   const current=this.store.entries(job.date).find(row=>row.key===key);
+   if(job.date!==kstDate(this.now())||this.store.selectionEpoch!==selectionEpoch||this.contextEpoch(job.site)!==accountEpoch||this.ledger.epoch!==ledgerEpoch)return false;
+   const current=this.store.entryByKey(key,job.date);
    return sameWorker(job,current)&&current.status===job.status&&canPreflightEntry(current);
   };
   const controller=new AbortController(),run={job,controller,page:null};
@@ -355,11 +355,11 @@ export class EntryRunner{
   if(this.active||job?.site==='medigate'&&this.medigateWatch||!automaticEntrySite(job?.site)||!this.entryAllowed(job.site)||!validHmpCheckpoint(job))return false;
   const controller=new AbortController(),run={job,controller,page:null};this.active=run;const began=this.now(),runId=randomUUID().replace(/-/g,'');let ticket=null,detached=false,dispatched=false,started=false,rescheduled=false,liveCatalogRead=false,receipt={status:'unknown',reason:'unknown_result'},adapter='auto-entry.js',trace;
   const emit=(phase,detail={})=>this.emit(phase,job,{runId,...detail});
-  const ownerEpoch=this.ledger.snapshot().epoch,selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site);
+  const ownerEpoch=this.ledger.epoch,selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site);
   const sameScope=()=>{
-   const rows=this.store.entries(job.date),current=rows.find(j=>j.key===job.key),ledger=this.ledger.snapshot();
+   const rows=this.store.entries(job.date),current=rows.find(j=>j.key===job.key),{paused,epoch}=this.ledger;
    const markers=current&&(current.entryAttempted===false||dispatched&&current.entryAttempted===true&&current.status==='attempting');
-   return automaticEntrySite(job.site)&&this.entryAllowed(job.site)&&validHmpCheckpoint(job)&&!legacyHmpOverlap(this.ledger,job)&&!!markers&&sameWorker(job,current)&&!current.identityBlock&&!duplicateIdentityKeys(rows).has(job.key)&&!controller.signal.aborted&&!ledger.paused&&ledger.epoch===ownerEpoch&&this.store.selectionEpoch===selectionEpoch&&this.contextEpoch(job.site)===accountEpoch&&this.store.features().entry&&this.store.entrySites().includes(job.site)&&!['cancelled','manual_clicked','clicked','unknown','not_registered','stopped'].includes(current.status)&&job.date===kstDate(this.now())&&!this.store.failed;
+   return automaticEntrySite(job.site)&&this.entryAllowed(job.site)&&validHmpCheckpoint(job)&&!legacyHmpOverlap(this.ledger,job)&&!!markers&&sameWorker(job,current)&&!current.identityBlock&&!duplicateIdentityKeys(rows).has(job.key)&&!controller.signal.aborted&&!paused&&epoch===ownerEpoch&&this.store.selectionEpoch===selectionEpoch&&this.contextEpoch(job.site)===accountEpoch&&this.store.features().entry&&this.store.entrySites().includes(job.site)&&!['cancelled','manual_clicked','clicked','unknown','not_registered','stopped'].includes(current.status)&&job.date===kstDate(this.now())&&!this.store.failed;
   };
   const allowed=()=>sameScope()&&!this.isManualOpen(job.site);
   // Apply the original inspection window at each navigation and document
@@ -521,7 +521,7 @@ export class EntryRunner{
      resourceCount('entryDispatches');emit('dispatch',{attempted:true,targetMatched:true});
      trace.event('click_requested',{attempted:true,targetMatched:true});
      let executed;
-     try{executed=await page.call(adapter,[nativeJob(),'click'],{navigation:true,expectedDocument:documentBinding,authorize:()=>canInspect()&&this.ledger.snapshot().jobs[ticket.key]?.state==='attempting'&&this.ledger.snapshot().epoch===ticket.epoch});}
+     try{executed=await page.call(adapter,[nativeJob(),'click'],{navigation:true,expectedDocument:documentBinding,authorize:()=>canInspect()&&this.ledger.snapshot().jobs[ticket.key]?.state==='attempting'&&this.ledger.epoch===ticket.epoch});}
      catch(error){if(!baseline||!allowed())throw error;executed={status:'unknown'};}
      trace.event('click_response',executed);
      receipt={...reply,status:executed.status==='clicked'?'clicked':'unknown',reason:executed.status==='clicked'?'clicked':'navigation_unconfirmed',attempted:true};

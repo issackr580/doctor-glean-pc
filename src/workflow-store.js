@@ -144,6 +144,10 @@ export class WorkflowStore{
   return row;
  }
  entries(day=kstDate(this.now())){return Object.values(this.data.entries).filter(row=>row.date===day).map(clone);}
+ entryByKey(key,day){
+  const job=this.data.entries[key];
+  return job&&job.key===key&&job.date===day?clone(job):undefined;
+ }
  entryKey(event){if(identityInvalid(event))throw Error('invalid_event');const keys=priorIdentityKeys(this.entries(event.date),event);if(keys.length===1)return keys[0];if(event.site==='docple')return docpleKey(event);return officialEntryKey(event)??legacyEntryKey(event);}
  bindIdentities(site,date,events){const bound=bindIdentityCatalog(this.entries(date),events,site,date),next=clone(this.data);for(const row of bound.rows)next.entries[row.key]=row;if(JSON.stringify(next)!==JSON.stringify(this.data))this.#save(next);return bound.targets;}
  putEntry(row){const next=clone(this.data);next.entries[row.key]=clone(row);this.#save(next);}
