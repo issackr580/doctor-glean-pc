@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {CatalogQueue} from '../src/catalog-queue.js';
 import {CatalogRunner} from '../src/catalog-runner.js';
 import {CatalogStore} from '../src/catalog-store.js';
 import {completeDocple,docplePage} from '../src/catalog-api.js';
@@ -24,6 +25,51 @@ test('catalog runs selected sites sequentially and closes every owned reader',as
  await s.runner.start(date,['doctorville','keymedi']);
  assert.deepEqual(s.calls,['open:doctorville','close:doctorville','open:keymedi','close:keymedi']);assert.equal(s.saved.length,2);
  assert.equal(s.runner.snapshot().running,false);
+});
+test('a manual batch skips a replaced account and keeps the new login follow-up and other sites',async t=>{
+ const list={status:'ok',done:true,coverage:true,events:[]},first=Promise.withResolvers();
+ const s=setup([()=>first.promise,list,list]),sites=['doctorville','hmp','keymedi'];
+ let account=1,cookies=0;
+ const accountContext=id=>id==='hmp'?account:0;
+ s.runner.context=id=>accountContext(id)+':'+cookies;
+ const queue=new CatalogQueue({busy:()=>s.runner.snapshot().running,validDate:()=>true,accountContext,
+  context:s.runner.context,start:(...args)=>s.runner.start(...args)});
+ t.after(()=>queue.close());
+ queue.request(date,sites);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(queue.request(date,sites,{automatic:true,userInitiated:true}),false);
+ queue.invalidateAutomatic();cookies++;account++;
+ assert.equal(queue.request(date,['hmp'],{automatic:true}),true);
+ const remaining=s.runner.remainingSites();
+ first.resolve(list);await new Promise(resolve=>setImmediate(resolve));
+ queue.pump();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(s.calls.filter(call=>call.startsWith('open:')),['open:doctorville','open:keymedi','open:hmp']);
+ assert.deepEqual(remaining,['doctorville','keymedi']);
+ assert.deepEqual(s.saved.filter(row=>row.status==='ok').map(row=>row.site),['doctorville','keymedi','hmp']);
+});
+test('a manual read cannot apply rows or start login recovery after an account change',async()=>{
+ const event={site:'hmp',date,time:'13:00',title:'이전 계정 강의'};
+ for(const status of ['ok','login']){
+  let current=true,recoveries=0;
+  const s=setup([{status:'loading',events:[event],state:{}},()=>{current=false;return {status,done:true,events:[event]};}]);
+  s.runner.recoverLogin=async()=>{recoveries++;return false;};
+  await s.runner.start(date,['hmp'],{accountCurrent:()=>current});
+  assert.equal(recoveries,0);
+  assert.equal(s.saved.length,1);assert.equal(s.saved[0].reason,'cancelled');assert.deepEqual(s.saved[0].events,[]);
+ }
+});
+test('clearing the queue before cancellation retains partial rows only for the original account',async()=>{
+ const event={site:'hmp',date,time:'13:00',title:'확인 중인 강의'};
+ for(const replaced of [false,true]){
+  let account=1;
+  const late=Promise.withResolvers(),s=setup([{status:'loading',events:[event],state:{}},()=>late.promise]);
+  const queue=new CatalogQueue({busy:()=>false,validDate:()=>true,accountContext:()=>account,start:(...args)=>s.runner.start(...args)});
+  queue.request(date,['hmp']);await new Promise(resolve=>setImmediate(resolve));
+  if(replaced)account++;
+  queue.clear();s.runner.cancel();late.resolve({status:'ok',done:true,events:[event]});
+  await new Promise(resolve=>setImmediate(resolve));queue.close();
+  assert.equal(s.saved.length,1);assert.deepEqual(s.saved[0].events,replaced?[]:[event]);
+ }
 });
 test('manual login window is left untouched and its site is skipped',async()=>{
  const s=setup([],{manual:()=>true});await s.runner.start(date,['doctorville']);

@@ -41,11 +41,11 @@ export class CatalogRunner{
  suspend(){this.sleeping=true;if(this.active)this.active.interrupted=true;}
  resume(){this.sleeping=false;}
  snapshot(){return structuredClone(this.last);}
- remainingSites(){return this.active?.ids.slice(this.active.completed)??[];}
+ remainingSites(){const run=this.active;return run?run.ids.slice(run.completed).filter(run.accountCurrent):[];}
  quickResumeOptions(){
   const run=this.active;
   if(!run)return {};
-  const remaining=run.ids.slice(run.completed).filter(id=>run.quickRecoveryCurrent(id));
+  const remaining=this.remainingSites().filter(id=>run.quickRecoveryCurrent(id));
   const quickRecoverySites=remaining.filter(id=>run.quickSites.has(id));
   const userInitiatedSites=remaining.filter(id=>run.userSites.has(id));
   return {quickRecoverySites,...(userInitiatedSites.length?{userInitiatedSites}:{}),
@@ -58,12 +58,16 @@ export class CatalogRunner{
   this.onChange(this.snapshot());
  }
  #owns(run){return this.active===run&&!run.controller.signal.aborted;}
+ #partial(run){
+  if(!run.site||!run.accountCurrent(run.site))return;
+  return run.lastRead?.events?.length?run.lastRead:run.partialRead;
+ }
  cancel(reason='cancelled'){
   const run=this.active;if(!run)return;
   if(!REASONS.has(reason))reason='cancelled';
   this.active=null;run.controller.abort();try{run.page?.close();run.page=null;}catch{}
   try{
-   const partial=run.lastRead?.events?.length?run.lastRead:run.partialRead;
+   const partial=this.#partial(run);
    for(const id of run.ids.slice(run.completed))this.store.record(id,run.date,{...(id===run.site?partial:null),status:'cancelled',coverage:false,events:id===run.site?partial?.events??[]:[],reason},this.now());
   }catch{
    // A failed cancellation record must not prevent the caller from stopping other workers.
@@ -72,12 +76,12 @@ export class CatalogRunner{
    this.last={running:false,date:run.date,site:run.site,reason,completed:run.completed,total:run.ids.length};this.onChange(this.snapshot());
   }
  }
- async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],userInitiatedSites=[],observedQuickSites=[],quickRecoveryCurrent=()=>true}={}){
+ async start(date,ids,{fullDoctorvilleApplications=false,quickRecoverySites=[],userInitiatedSites=[],observedQuickSites=[],accountCurrent=()=>true,quickRecoveryCurrent=()=>true}={}){
   const today=kstDate(this.now()),max=kstDate(kstInstant(today,'00:00')+7*86_400_000);
   kstInstant(date,'00:00');
   if(date<today||date>max||!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!Object.hasOwn(PROFILES,id))||new Set(ids).size!==ids.length)throw Error('invalid_catalog_request');
   if(this.active)throw Error('collection_busy');
-  const run={date,ids:[...ids],quickSites:new Set(quickRecoverySites),userSites:new Set(userInitiatedSites),startedQuick:new Set(observedQuickSites),quickRecoveryCurrent,fullDoctorvilleApplications,controller:new AbortController(),site:'',completed:0,page:null,lastRead:null,began:this.elapsed(),deadline:this.now()+720000};
+  const run={date,ids:[...ids],quickSites:new Set(quickRecoverySites),userSites:new Set(userInitiatedSites),startedQuick:new Set(observedQuickSites),accountCurrent,quickRecoveryCurrent,fullDoctorvilleApplications,controller:new AbortController(),site:'',completed:0,page:null,lastRead:null,began:this.elapsed(),deadline:this.now()+720000};
   this.active=run;this.#publish(run);
   try{
    for(const id of run.ids){
@@ -96,7 +100,7 @@ export class CatalogRunner{
      let checkpoint=null,applicationOwner;
      const applicationPages=new Map(),applicationSignatures=[];
      const assertCurrent=()=>{
-      if(!this.#owns(run)||this.isManualOpen(id))throw Object.assign(Error(),{code:'cancelled'});
+      if(!this.#owns(run)||!accountCurrent(id)||this.isManualOpen(id))throw Object.assign(Error(),{code:'cancelled'});
       if(siteController.signal.aborted||remaining()<=0)throw Object.assign(Error(),{code:'time_limit'});
       if(kstDate(this.now())!==today)throw Object.assign(Error(),{code:'date_mismatch'});
       checkWait();
@@ -132,7 +136,7 @@ export class CatalogRunner{
       await ready();
       const owner=this.context(id);
       const current=()=>this.#owns(run)&&remaining()>0&&!run.interrupted&&!this.sleeping&&this.online()&&
-       kstDate(this.now())===today&&!this.isManualOpen(id)&&this.context(id)===owner;
+       kstDate(this.now())===today&&!this.isManualOpen(id)&&accountCurrent(id)&&this.context(id)===owner;
       const result=await this.nativeRead(profile,date,siteController.signal,{remainingMs:remaining(),current});
       const interrupted=run.interrupted;
       await ready();
@@ -241,7 +245,7 @@ export class CatalogRunner{
          recoveryOutcome='login_required';
          if(id==='docple'&&await readNative())break;
          run.page=await this.createPage(profile,siteController.signal);
-         this.#publish(run);
+         this.#publish(run);assertCurrent();
          await boundCatalog(run.page.open(),siteController.signal,remaining());previous=null;continue;
         }
        }
@@ -291,7 +295,7 @@ export class CatalogRunner{
      const timedOutReason=this.sleeping?'suspended':!this.online()?'network_error':'time_limit';
      const reason=timedOut||error.code==='time_limit'?timedOutReason:REASONS.has(error.code)?error.code:'network_error';
      const failure=reason==='network_error'&&!this.online()?'offline':error.failure;
-     const partial=run.lastRead?.events?.length?run.lastRead:run.partialRead;
+     const partial=this.#partial(run);
      const saved=this.store.record(id,date,{...partial,status:'review',coverage:false,reason,events:partial?.events??[],diagnostics:{...(partial?.diagnostics??{}),failure}},this.now());
      if(partial?.events?.length&&partialOwner===this.context(id))this.onStoredResult(saved);
     }finally{clearTimeout(siteTimer);run.controller.signal.removeEventListener('abort',abortSite);siteController.abort();try{run.page?.close();}catch{}run.page=null;}

@@ -505,6 +505,21 @@ try{
  check('Today button restores the selected Korean date and cached lectures',await until(()=>evaluate(`
   document.getElementById('query-date').value===${JSON.stringify(today)} && document.querySelectorAll('#lectures article').length===2`)));
 
+ // In this temporary Linux profile the vault is empty. A successful remove
+ // still advances the real per-site account generation through the IPC.
+ const beforeAccountChange=requests.length;
+ delayedCatalog=Promise.withResolvers();
+ try{
+  await evaluate('window.doctorGlean.collect()');
+  await until(()=>delayedCatalog.waiting);
+  check('the second account changes while the first site still owns the catalog',
+   (await state()).collection.site==='doctorville'&&(await evaluate('window.doctorGlean.removeCredential("keymedi")')).ok);
+ }finally{delayedCatalog.resolve();delayedCatalog=undefined;}
+ const changedAccount=await until(async()=>{const s=await state();return !s.collection.running&&!s.pendingQueries.length?s:null;});
+ check('a prior manual batch does not open or read Keymedi under a different account',
+  changedAccount.results.keymedi.reason==='cancelled'&&changedAccount.results.keymedi.stale&&
+  requests.slice(beforeAccountChange).some(row=>row.site==='doctorville')&&
+  !requests.slice(beforeAccountChange).some(row=>row.site==='keymedi'));
  // Hold the first response until the second window has actually loaded. A
  // finish request during its first navigation is intentionally rejected.
  delayedCatalog=Promise.withResolvers();

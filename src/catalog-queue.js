@@ -54,10 +54,14 @@ export class CatalogQueue {
   this.onChange();
   const launch=async()=>{
    try{
+    // A later site can change accounts while the first one is reading.
+    // Keep the original owners even when clear() runs before cancel().
+    const owners=new Map(batch);
     const result=await this.start(date,batch.map(([id])=>id),
      {fullDoctorvilleApplications:batch.some(([,item])=>item.fullDoctorvilleApplications),quickRecoverySites:batch.filter(([,item])=>item.quick).map(([site])=>site),
       userInitiatedSites:batch.filter(([,item])=>item.userInitiated).map(([site])=>site),
       observedQuickSites:batch.filter(([,item])=>item.observedQuick).map(([site])=>site),
+      accountCurrent:id=>!this.#hasAccountContext||owners.get(id)?.account===this.accountContext(id),
       quickRecoveryCurrent:id=>!this.disposed&&generation===this.generation&&automaticGeneration===this.automaticGeneration&&
        this.running.get(id)?.account===this.accountContext(id)});
     if(result===false)throw Error('collection_busy');
