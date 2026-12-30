@@ -38,7 +38,7 @@
       <div class="agenda-toolbar">
         <div class="query-controls">
           <button id="today" type="button">오늘</button>
-          <input id="query-date" type="date" aria-label="조회 날짜">
+          <input id="query-date" type="date" aria-label="조회 날짜" aria-describedby="query-date-feedback">
           <button id="collect" class="primary" type="button">강의 조회</button>
           <button id="cancel" type="button" hidden>조회 중지</button>
         </div>
@@ -47,6 +47,7 @@
           <button id="copy" type="button">간략 목록 복사</button>
         </div>
       </div>
+      <p id="query-date-feedback" role="status" hidden></p>
       <p id="quick-scope" class="muted"></p>
       <p id="progress" role="status" aria-live="polite"></p>
       <section class="agenda-card" aria-labelledby="schedule-title">

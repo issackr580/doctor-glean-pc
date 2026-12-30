@@ -369,6 +369,37 @@ test('a pending refresh leaves focus on the toolbar, date picker or modal and sk
  assert.equal(focused.length,7);
 });
 
+test('partial and out-of-range keyboard dates survive refresh without cancelling an existing query',async t=>{
+ const {api,field,refresh,state,message}=await agenda(t);
+ const picker=field('query-date'),warning=field('query-date-feedback'),writes=[];
+ api.setDate=date=>{writes.push(date);state.date=date;return {ok:true};};
+ state.maxDate='2027-01-05';await refresh();
+ for(const value of ['', '2026-01-29','2027-01-06']){
+  picker.focus();picker.value=value;await picker.onchange({target:picker});await refresh();
+  assert.deepEqual(writes,[]);assert.equal(state.date,today);assert.equal(picker.value,value);
+  assert.equal(field('copy').disabled,true);assert.equal(field('collect').disabled,true);
+  assert.equal(field('today').disabled,false);
+  assert.equal(warning.hidden,false);assert.match(warning.textContent,/2026-12-29.*2027-01-05/);
+  assert.equal(message(),'');
+ }
+ picker.value=tomorrow;await picker.onchange({target:picker});
+ assert.deepEqual(writes,[tomorrow]);assert.equal(warning.hidden,true);
+ assert.equal(field('collect').disabled,false);assert.equal(field('copy').disabled,false);
+ picker.value='';await picker.onchange({target:picker});
+ state.collection.running=true;await refresh();picker.onkeydown({key:'Escape',preventDefault(){}});
+ assert.equal(picker.value,tomorrow);assert.equal(warning.hidden,true);assert.equal(field('collect').disabled,true);
+ await picker.onchange({target:picker});assert.deepEqual(writes,[tomorrow]);
+});
+test('a new Korean date replaces an invalid edit when its original agenda expires',async t=>{
+ const {field,state,refresh}=await agenda(t);
+ const picker=field('query-date');picker.focus();picker.value='';await picker.onchange({target:picker});
+ await field('today').onclick();
+ assert.equal(picker.value,today);assert.equal(field('today').disabled,true);
+ picker.value='';await picker.onchange({target:picker});
+ state.today=state.date=tomorrow;await refresh();
+ assert.equal(field('query-date-feedback').hidden,true);assert.equal(picker.value,tomorrow);
+ assert.equal(field('copy').disabled,false);
+});
 test('changing sites or dates cannot transfer completion and storage errors to an unread list',async t=>{
  const {state,refresh,field,toggle,progress,message}=await agenda(t);
  await toggle('hmp');await toggle('docple');

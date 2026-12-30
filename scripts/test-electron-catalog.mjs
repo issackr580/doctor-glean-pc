@@ -230,6 +230,20 @@ try{
  check('Tab advances to the next daily option without starting any requests',(await state()).paused&&requests.length===beforeToggle);
  await evaluate(`window.doctorGlean.selectDaily(${JSON.stringify(initial.options.dailyKeys)})`);
  await until(()=>evaluate(`${capsule}.checked`));
+ await evaluate(`document.getElementById('tab-agenda').click();document.getElementById('query-date').focus();void 0`);
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Backspace'});
+ await until(()=>evaluate(`!document.getElementById('query-date-feedback').hidden`));
+ await evaluate(`document.querySelector('#daily-selection input').dataset.focusTest='old';window.doctorGlean.selectDaily(${JSON.stringify(initial.options.dailyKeys)})`);
+ await until(()=>evaluate(`!document.querySelector('[data-focus-test]')`));
+ check('clearing one date segment survives unrelated refreshes without changing the agenda or starting a request',
+  (await state()).date===today&&requests.length===beforeToggle&&await evaluate(`
+   document.activeElement.id==='query-date'&&!document.activeElement.value&&document.querySelector('#copy').disabled&&
+   document.querySelector('#collect').disabled&&!document.querySelector('#today').disabled`));
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Escape'});
+ await until(()=>evaluate(`document.getElementById('query-date-feedback').hidden`));
+ check('Escape restores the displayed date and its actions',await evaluate(`
+  document.getElementById('query-date').value===${JSON.stringify(today)}&&
+  !document.querySelector('#copy').disabled&&!document.querySelector('#collect').disabled`));
  await evaluate(`document.getElementById('tab-settings').click();void 0`);
  check('settings exposes update and reporting controls and edition-specific diagnostics',await evaluate(`
   ['#report','#update-check'].every(id=>document.querySelector(id).getClientRects().length>0) &&
