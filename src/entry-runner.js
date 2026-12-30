@@ -72,6 +72,7 @@ export class EntryRunner{
    const actions=this.#actions(job);
    if(actions)job.actions=actions;
    else if(this.#conflict(job))job.attemptConflict=true;
+   if(job.status==='reserved'&&!job.attemptConflict&&this.isManualOpen(job.site))job.manualBusy=true;
    if(!['running','attempting'].includes(job.status))return job;
    const live=run=>run?.kind==='entry'&&sameWorker(run.job,job);
    return live(this.active)||live(this.medigateWatch)?job:{...job,interrupted:true};
@@ -243,7 +244,10 @@ export class EntryRunner{
    if(dispatchedSlot(job)||legacyHmpOverlap(this.ledger,job)||job.site!=='hmp'&&this.#consumed(job))continue;
    this.#finish(job,{status:'expired',reason:'expired',attempted:false});
   }
-  return nextIdentityEntry(this.store.entries(kstDate(now)),now,{date:kstDate(now),readyOnly:true,selected:selected.filter(site=>site!=='medigate'||!this.medigateWatch),excludeKey,available:job=>!this.#attempted(job)});
+  // The controller ticks again immediately when a worker returns. Don't
+  // launch a worker that already has to yield to a site window or account.
+  return nextIdentityEntry(this.store.entries(kstDate(now)),now,{date:kstDate(now),readyOnly:true,selected:selected.filter(site=>site!=='medigate'||!this.medigateWatch),excludeKey,
+   available:job=>!this.isManualOpen(job.site)&&!this.#attempted(job)});
  }
  prepareDue(now=this.now()){
   if(!this.entryAllowed('hmp')||!this.store.entrySites().includes('hmp')||this.isManualOpen('hmp'))return null;

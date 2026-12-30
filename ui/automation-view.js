@@ -194,7 +194,8 @@ export function renderAutomation(state,api,perform){
    }
   }
   if(job.receipt?.watchObserved===true)content.append(el('p','해당 닥플 watch 문서 로드 확인 · 영상·적립은 별도 확인','muted'));
-  if(!job.attemptConflict&&job.status==='reserved')content.append(el('p',state.paused||!state.resume.active.includes(job.site+':entry')||!a.features.entry||!a.automaticEntrySites.includes(job.site)?'자동 입장 중지 중 · 예약 보존':'다음 확인 '+clock(job.nextAt??job.due),'muted'));
+  if(!job.attemptConflict&&job.status==='reserved')content.append(el('p',state.paused||!state.resume.active.includes(job.site+':entry')||!a.features.entry||!a.automaticEntrySites.includes(job.site)?'자동 입장 중지 중 · 예약 보존':
+   job.manualBusy?'사이트 창이나 계정 작업이 끝나면 예약 기한 안에 다시 확인해요.':'다음 확인 '+clock(job.nextAt??job.due),'muted'));
   const revision=job.scheduleChanges?.at(-1);if(revision)content.append(el('p','일정 확인 '+clock(revision.checkedAt)+' · '+revision.oldTime+' → '+revision.time+(revision.recovered?' · 미입장 예약 복구':' · 예약 갱신'),'muted'));
   const previous=checking||canPreflightEntry(job)&&job.preflight?.checkedAt>job.receipt?.checkedAt;
   const failure=entryFailureLabel(job);if(failure)content.append(el('p',(previous?'이전 실행 · ':'')+failure,'site-status'));

@@ -236,6 +236,45 @@ function batchController(t,s,createInspectionPage,options={}){
  const controller=new AutomationController({file:join(s.root,'workflows.json'),ledger:s.ledger,createPage:async()=>{throw Error('unexpected credential or entry action');},createInspectionPage,isManualOpen:()=>false,catalog:()=>({}),catalogBusy:()=>false,queueCatalog(){},yieldCatalog(){},now:s.clock.now,...options});
  clearInterval(controller.timer);t.after(()=>controller.close());controller.store.setFeature('entry',true);controller.entry.reserveCatalog(date,{medigate:{status:'review',events:[s.event,{...s.event,time:'14:00',title:'두 번째 합성 강의'}]}});return controller;
 }
+test('a manual site cannot monopolize the scheduler or consume the attempt before the window closes',async t=>{
+ for(const expired of [false,true]){
+  const s=setup(t),loaded=[],clicks=[];
+  let manual=true,yields=0;
+  const controller=batchController(t,s,async()=>assert.fail('unexpected preflight'),{
+   isManualOpen:id=>manual&&id==='hmp',
+   // Bound a failing immediate requeue so a regression cannot hang the suite.
+   yieldCatalog(){if(++yields>=5)controller.close();},
+   createPage:async site=>{
+    const reader=page(async(_name,[_job,mode],options)=>{
+     if(mode==='click'){assert.ok(options.authorize());clicks.push(site);return {status:'clicked'};}
+     if(mode.startsWith('playback'))return {status:'playing_observed'};
+     return {status:'ready',targetMatched:true,entryControls:1};
+    });
+    reader.load=async url=>{reader.url=url;loaded.push(site);};
+    return reader;
+   },
+  });
+  controller.entry.sleep=async()=>{};
+  controller.store.setEntrySites(['hmp','keymedi']);
+  const event={date,time:'13:00',title:'합성 강의',registrationStatus:'registered'};
+  controller.entry.reserveCatalog(date,{
+   hmp:{status:'review',events:[{...event,site:'hmp',lectureIdentity:{schemaVersion:1,kind:'schedule',id:'72',source:'hmp_go_detail'}}]},
+   keymedi:{status:'review',events:[{...event,site:'keymedi',url:'https://www.keymedi.com/meditv/live/L701'}]},
+  });
+  const reservation=controller.store.entries().find(row=>row.site==='hmp');
+  s.clock.set(at('13:00:30'));s.ledger.setPaused(false);controller.tick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(loaded,['keymedi']);assert.deepEqual(clicks,['keymedi']);
+  assert.equal(yields,1);assert.equal(controller.entry.due(),null);
+  assert.deepEqual(controller.store.entryByKey(reservation.key,date),reservation);
+  assert.equal(controller.snapshot().entries.find(row=>row.site==='hmp').manualBusy,true);
+  if(expired){s.clock.set(reservation.deadline+1);controller.tick();}
+  manual=false;controller.tick();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(clicks,expired?['keymedi']:['keymedi','hmp']);
+  assert.deepEqual(loaded,clicks);assert.equal(yields,clicks.length);
+  assert.equal(controller.store.entryByKey(reservation.key,date).status,expired?'expired':'reserved');
+ }
+});
 test('stopping an entry marks the abandoned check for attention without rewriting it or restarting it',async t=>{
  for(const reason of ['stop','selection','manual','owner']){
   const s=setup(t),pending=Promise.withResolvers(),loading=Promise.withResolvers();
