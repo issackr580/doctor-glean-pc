@@ -112,9 +112,18 @@ test('workflow write failure after the ledger dispatch reservation still sends z
  const s=harness(t);s.reserve();const broken=new WorkflowStore(s.store.file,{commit:(file,data)=>{if(Object.values(data.entries).some(r=>r.status==='attempting'))throw Error('disk_full');atomicJson(file,data);}});s.runner.store=broken;s.runner.createPage=async()=>actionPage(s);
  s.set(broken.entries()[0].due);await s.runner.run(broken.entries()[0]);assert.equal(s.clicks??0,0);assert.equal(Object.values(new LocalState(join(s.root,'state.json')).snapshot().jobs)[0].state,'unknown');
 });
-test('read-only refresh never joins a queued write batch',t=>{
+test('read-only refresh never joins a queued write batch',async t=>{
  const s=setup(t),ledger=new LocalState(join(s.root,'state.json')),c=new AutomationController({file:join(s.root,'workflow.json'),ledger,now:s.now,catalog:()=>({}),catalogBusy:()=>false,queueCatalog(){},yieldCatalog(){}});clearInterval(c.timer);t.after(()=>c.close());ledger.setPaused(false);c.active='prepare';
- c.requestDaily({keys:['doctorville:attendance'],readOnly:false});c.requestDaily({keys:['keymedi:attendance'],readOnly:true});assert.deepEqual(c.pendingDaily,['doctorville:attendance']);assert.deepEqual(c.followupReads,['keymedi:attendance']);assert.equal(c.pendingReadOnly,false);
+ c.store.setFeature('dailyClaim',true);
+ const seen=[];
+ c.daily.run=async(keys,{readOnly})=>{seen.push({keys,readOnly});return {reason:'finished'};};
+ c.requestDaily({keys:['doctorville:attendance'],readOnly:false});
+ c.requestDaily({keys:['keymedi:attendance'],readOnly:true});
+ assert.deepEqual(c.pendingDaily,['doctorville:attendance']);
+ assert.deepEqual(c.followupReads,['keymedi:attendance']);
+ c.active=null;c.tick();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(seen,[{keys:['doctorville:attendance'],readOnly:false},{keys:['keymedi:attendance'],readOnly:true}]);
+ c.active='prepare';c.requestDaily({keys:['keymedi:attendance'],readOnly:true});
  c.cancel();assert.deepEqual(c.followupReads,[]);
 });
 test('six-mission layout commits observed categories individually and skips the missing slot',async t=>{

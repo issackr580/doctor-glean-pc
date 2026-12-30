@@ -15,7 +15,7 @@ import {nov06Cases} from './electron-nov06-cases.mjs';
 import {v156Cases} from './electron-v156-cases.mjs';
 import {AutomationPage} from '../src/automation-page.js';
 import {EntryRunner} from '../src/entry-runner.js';
-import {WorkflowStore} from '../src/workflow-store.js';
+import {WorkflowStore,cleanReceipt} from '../src/workflow-store.js';
 import {LocalState} from '../src/local-state.js';
 import {remotePreferences} from '../src/security.js';
 import {kstDate,kstInstant} from '../src/schedule.js';
@@ -124,6 +124,69 @@ async function run(){
  // claim about the authenticated site's CSS classes or private handlers.
  const detailUrl='https://www.doctorville.co.kr/seminar/seminarDetail?seminarId=17',detailWeekday='일월화수목금토'[new Date(date+'T00:00:00Z').getUTCDay()];
  const detailHeader=(action='<button>입장하기</button>',schedule=date+'('+detailWeekday+') '+clock+' ~ 23:59',heading=title,extra='')=>`<main><section><figure>합성 이미지</figure><div><strong>${heading}</strong><div>${schedule}</div><p>합성 강연자</p><span>100 / 200명</span>${extra}${action}</div></section><section><h3>세미나 소개</h3><p>자료 안내 2020-01-01</p></section></main>`;
+ // The protocol callback runs while the original list navigation is outstanding.
+ for(const scenario of ['normal','withdrawn','expired','late_read','attempt_during_read']){
+  const dir=join(root,'entry-scope-'+scenario),partition='scope-'+randomUUID(),site='doctorville';
+  let now=kstInstant(date,'10:00'),lists=0,details=0,posts=0,bytes=0,inspections=0;
+  const ledger=new LocalState(join(dir,'state.json')),store=new WorkflowStore(join(dir,'workflows.json'),{now:()=>now});
+  ledger.setPaused(false);store.setFeature('entry',true);
+  const catalog={doctorville:{site,date,status:'review',stale:false,checkedAt:now,events:[{site,date,time:'12:20',title,url:detailUrl}]}};
+  const profile=session.fromPartition(partition);
+  await profile.protocol.handle('https',request=>{
+   if(request.method!=='GET'){posts++;return new Response('{}');}
+   const detail=request.url===detailUrl;
+   if(detail)details++;
+   else{
+    lists++;
+    if(scenario==='withdrawn'){
+     const enabled=store.entrySites();store.setEntrySites([]);store.setEntrySites(enabled);
+    }
+    if(scenario==='expired')now=kstInstant(date,'12:30')+1;
+    if(scenario==='attempt_during_read'){
+     const [current]=store.entries(date);
+     store.updateEntry(current.key,{receipt:cleanReceipt({status:'unknown',attempted:true,slot:current.slot,due:current.due},now)});
+    }
+   }
+   const body=shell(detail?detailHeader(`<button onclick="fetch('/synthetic-entry',{method:'POST'})">입장하기</button>`,date+' 12:20 ~ 13:30'):'<main>합성 목록</main>');
+   bytes+=Buffer.byteLength(body);return new Response(body,{headers:{'content-type':'text/html; charset=utf-8'}});
+  });
+  const runner=new EntryRunner({ledger,store,now:()=>now,catalog:()=>catalog,sleep:waitForDispatchWindow,createPage:async(id,signal)=>{
+   const page=syntheticEntryClock(new AutomationPage(id,signal,{...remotePreferences(id),partition}),()=>now);
+   const call=page.call.bind(page);
+   page.call=async(name,args,options)=>{
+    const reply=await call(name,args,options);
+    if(args[1]==='inspect'){
+     inspections++;
+     if(scenario==='late_read')now+=45001;
+    }
+    return reply;
+   };
+   return page;
+  }});
+  runner.reserveCatalog(date,catalog);
+  now=kstInstant(date,'11:30');
+  const target=runner.due();
+  assert.ok(target?.scheduleIdentity);
+  await runner.run(target);
+  const expectedDetail=scenario==='normal'||scenario==='late_read',expectedClicks=scenario==='normal'?1:0;
+  const attempts=Object.keys(ledger.snapshot().jobs).length;
+  console.log('ENTRY_SCOPE:'+JSON.stringify({scenario,lists,details,bytes,inspections,posts,attempts}));
+  check('entry scope '+scenario+' reads only the authorized pages',lists===1&&details===Number(expectedDetail)&&inspections===Number(expectedDetail));
+  check('entry scope '+scenario+' preserves the dispatch budget',posts===expectedClicks&&attempts===expectedClicks);
+  if(scenario==='attempt_during_read'){
+   const [held]=runner.entriesForDisplay(date);
+   runner.recover();
+   const [saved]=new WorkflowStore(join(dir,'workflows.json'),{now:()=>now}).entries(date);
+   check('late attempt evidence survives restart and blocks further reads on that slot',
+    held.attemptConflict&&saved.receipt?.attempted===true&&saved.receipt.status==='unknown'&&runner.due()===null);
+  }
+  if(scenario==='withdrawn'){
+   const [interrupted]=runner.entriesForDisplay();
+   check('withdrawn entry needs attention and cannot be restarted by a stale retry',
+    interrupted.interrupted&&store.entries()[0].status==='running'&&!runner.retryJob(target.key)&&runner.due()===null);
+  }
+  await profile.protocol.unhandle('https');
+ }
  await inspect('doctorville',detailHeader(),{url:detailUrl,work:async(page,posts)=>{
   const r=await page.call('pc-entry.js',[job('doctorville'),'preflight']);check('Doctorville detail binds a plain strong title and one complete header schedule without CSS guesses',r.status==='ready'&&r.targetMatched&&r.dateMatches===1&&r.timeMatches===1&&posts()===0);
  }});
@@ -235,7 +298,7 @@ async function run(){
   if(request.method==='POST'){hmpPosts++;hmpReserved=Object.values(JSON.parse(readFileSync(join(hmpDirectory,'state.json'))).jobs).some(row=>['attempting','unknown'].includes(row.state)&&row.slot===32);return new Response('{}',{headers:{'content-type':'application/json'}});}
   return new Response(shell(plainGrouped),{headers:{'content-type':'text/html; charset=utf-8'}});
  });
- let hmpNow=kstInstant(date,clock)+1000;const hmpRunner=new EntryRunner({ledger:hmpLedger,store:hmpStore,now:()=>hmpNow,sleep:async ms=>{hmpNow+=ms;await new Promise(r=>setTimeout(r,0));},createPage:async(_site,signal)=>syntheticEntryClock(new AutomationPage('hmp',signal,hmpPrefs),()=>hmpNow)}),hmpEntry={...entry,...job('hmp')};hmpStore.putEntry(hmpEntry);
+ let hmpNow=kstInstant(date,clock)+1000;const hmpRunner=new EntryRunner({ledger:hmpLedger,store:hmpStore,now:()=>hmpNow,sleep:async ms=>{hmpNow+=ms;await waitForDispatchWindow(ms);},createPage:async(_site,signal)=>syntheticEntryClock(new AutomationPage('hmp',signal,hmpPrefs),()=>hmpNow)}),hmpEntry={...entry,...job('hmp')};hmpStore.putEntry(hmpEntry);
  await hmpRunner.run(hmpEntry);const hmpResult=hmpStore.entries()[0];
  check('native Hanmi supplemental click preserves schema2 checkpoint lease and the +25 schedule',hmpPosts===1&&hmpReserved&&hmpResult.receipt.status==='clicked'&&hmpResult.slot===1&&hmpResult.status==='reserved');
  const blueDir=join(root,'blue-host'),bluePartition='entry-blue-'+randomUUID(),blueLedger=new LocalState(join(blueDir,'state.json')),blueStore=new WorkflowStore(join(blueDir,'workflows.json'));let bluePosts=0,blueLease=false;

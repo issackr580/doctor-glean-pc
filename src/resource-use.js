@@ -1,6 +1,7 @@
 // These counters have different boundaries. Native body bytes and browser
 // encoded bytes are reported separately and are never added to estimate OS use.
 import {readJson,atomicJson} from './atomic-json.js';
+import {unlinkSync} from 'node:fs';
 const KEYS=['apiRequests','apiBodyBytes','apiCompleted','apiFallbacks','pagesCreated','hiddenPagesCreated','mainFrameLoads','mediaGetBlocked','browserRequests','browserEncodedBytes','entryDispatches','entryWindowLifetimeMs','domReads','catalogResults','catalogComplete'];
 const SURVEY_PHASES=['survey','survey_reminder'];
 const SURVEY_KEYS=['attempts','mainFrameLoads','redirects','domReads','browserRequests','browserEncodedBytes','byteSamples','notifications','open','complete','closed','unknown'];
@@ -13,21 +14,49 @@ const valid=s=>s&&typeof s.enabled==='boolean'&&Number.isSafeInteger(s.start)&&s
  (s.surveys===undefined||s.surveys&&typeof s.surveys==='object'&&!Array.isArray(s.surveys)&&Object.entries(s.surveys).every(([version,phases])=>versionValid(version)&&phases&&SURVEY_PHASES.every(phase=>countsValid(phases[phase],SURVEY_KEYS))));
 export class UsageMeter {
  constructor(file,now=Date.now,version='0.0.0'){
-  this.file=file;this.now=now;this.version=version;this.state=empty();this.saved=0;
-  try{if(file)this.state=readJson(file,this.state,valid);}catch{this.failed=true;}
+  this.file=file;this.now=now;this.version=version;this.state=empty();this.saved=0;this.storageError='';
+  if(!file)return;
+  this.pending=file+'.pending';
+  try{
+   const pending=readJson(this.pending,null,v=>['stop','delete'].includes(v?.action));
+   if(pending?.action!=='delete')this.state=readJson(file,this.state,valid);
+   if(pending){this.storageError=pending.action;this.state.enabled=false;}
+  }catch{this.storageError='read';}
  }
- save(){try{if(this.file)atomicJson(this.file,this.state);this.saved=this.now();return true;}catch{this.failed=true;this.state.enabled=false;return false;}}
+ get failed(){return !!this.storageError;}
+ #mark(action){
+  // Try the actual restriction even if this independent marker cannot be written.
+  if(this.pending)try{atomicJson(this.pending,{action});}catch{}
+ }
+ #commit(next,action){
+  const restricting=action==='stop'||action==='delete';
+  if(restricting)this.#mark(action);
+  try{
+   if(this.file)atomicJson(this.file,next);
+   if(restricting&&this.pending)try{unlinkSync(this.pending);}catch(error){if(error.code!=='ENOENT')throw error;}
+   this.state=next;this.saved=this.now();this.storageError='';return true;
+  }catch{
+   this.state.enabled=false;
+   this.storageError=action==='save'?'stop':action;
+   if(action==='save')this.#mark('stop');
+   return false;
+  }
+ }
+ save(){return !this.failed&&this.#commit(this.state,'save');}
  active(){
   if(!this.state.enabled||this.failed)return false;
-  if(this.now()<this.state.start||this.now()>=this.state.until){this.state.enabled=false;this.save();return false;}
+  const now=this.now();
+  if(now<this.state.start||now>=this.state.until){this.change('stop');return false;}
   return true;
  }
  change(action){
-  if(action==='delete'){this.state=empty();this.failed=false;}
-  else if(action==='start'&&!this.failed&&!this.active()){this.state={...empty(),enabled:true,start:this.now(),until:this.now()+WEEK};}
-  else if(action==='stop')this.state.enabled=false;
-  else return false;
-  return this.save();
+  if(action==='delete'){this.state=empty();return this.#commit(this.state,action);}
+  if(action==='stop'&&!['read','delete'].includes(this.storageError)){
+   this.state.enabled=false;return this.#commit(this.state,action);
+  }
+  if(action!=='start'||this.active()||this.failed)return false;
+  const start=this.now();
+  return this.#commit({...empty(),enabled:true,start,until:start+WEEK},action);
  }
  count(key,n,phase){
   if(!this.active()||!Number.isSafeInteger(n)||n<0)return;
@@ -46,7 +75,7 @@ export class UsageMeter {
    const {browserEncodedBytes,byteSamples,...counts}=phases[phase];
    surveys.push({site:'doctorville',phase,appVersion,...counts,browserEncodedBytes:byteSamples?browserEncodedBytes:null,byteSamples,apiBodyBytes:null,processEstimatedBytes:null});
   }
-  return {enabled,start:this.state.start,until:this.state.until,scope:'native_api_and_observed_owned_chromium_pages',...Object.fromEntries(KEYS.map(k=>[k,this.state.counts[k]])),surveys,osNetworkBytes:null,fullNetworkMeasured:false,playbackDurationMs:null,playbackDurationMeasured:false,encodedBytesIncludeCacheAndCrossOriginLimits:true};
+  return {enabled,storageError:this.storageError,start:this.state.start,until:this.state.until,scope:'native_api_and_observed_owned_chromium_pages',...Object.fromEntries(KEYS.map(k=>[k,this.state.counts[k]])),surveys,osNetworkBytes:null,fullNetworkMeasured:false,playbackDurationMs:null,playbackDurationMeasured:false,encodedBytesIncludeCacheAndCrossOriginLimits:true};
  }
 }
 let meter=new UsageMeter();
@@ -54,8 +83,8 @@ export function configureUsage(file,version){meter=new UsageMeter(file,Date.now,
 const subscribers=new Set();
 function publishUsage(){const enabled=meter.active();for(const notify of subscribers)notify(enabled);}
 export function onUsageChange(notify){subscribers.add(notify);notify(meter.active());return ()=>subscribers.delete(notify);}
-export function changeUsage(action){const changed=meter.change(action);if(changed)publishUsage();return changed;}
-export function flushUsage(){if(meter.active())meter.save();}
+export function changeUsage(action){const enabled=meter.state.enabled,changed=meter.change(action);if(changed||enabled&&!meter.state.enabled)publishUsage();return changed;}
+export function flushUsage(){if(meter.state.enabled&&(!meter.active()||!meter.save()))publishUsage();}
 export function resourceCount(key,value=1,phase){const enabled=meter.state.enabled;meter.count(key,value,phase);if(enabled&&!meter.state.enabled)publishUsage();}
 export function resourceUse(){const enabled=meter.state.enabled,view=meter.view();if(enabled&&!view.enabled)publishUsage();return view;}
 const pages=new WeakSet(),hidden=new WeakSet(),surveyRoles=new WeakMap();

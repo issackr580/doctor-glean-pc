@@ -28,6 +28,10 @@ export const DAILY_TASKS=Object.freeze([
  {key:'keymedi:brand2',site:'keymedi',kind:'brand2',label:'키메디 브랜드관 2회차',url:'https://www.keymedi.com/brandhall'},
 ]);
 export const taskByKey=key=>DAILY_TASKS.find(task=>task.key===key)??null;
+export function dailyTaskEnabled(task,features){
+ if(!task)return false;
+ return task.kind.startsWith('brand')?features.brand:task.key==='doctorville:quiz'?features.quizAuto:features.dailyClaim;
+}
 export const ENTRY_SITES=Object.freeze(['doctorville','medigate','intermd','bluepharm','keymedi','hmp','docple','whodadoc','dtalks']);
 export const DEFAULT_FEATURES=Object.freeze({dailyClaim:false,quizAuto:false,brand:false,entry:false,lounge:false,survey:false});
 export function actionAllowed(task,url,action){

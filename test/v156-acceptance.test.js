@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {AutomationController} from '../src/automation-controller.js';
 import {EntryRunner} from '../src/entry-runner.js';
 import {WorkflowStore} from '../src/workflow-store.js';
 import {LocalState} from '../src/local-state.js';
@@ -135,6 +136,24 @@ for(const c of cases)test('v156 '+c.id+' '+(c.description??c.area),async t=>{
   const s=setup(t),old=s.reserve();s.ledger.setPaused(true);await s.runner.run(old);assert.equal(s.posts,0);s.ledger.setPaused(false);s.set(start+86400000);assert.equal(s.runner.due(),null);assert.equal(s.posts,0);
  }else throw Error('Unmapped v156 contract '+id);
 });
+test('a prior Hanmi start blocks preparation and dispatch without turning old +10 into a +25 attempt',async t=>{
+ for(const source of ['legacy-ledger','ledger','history']){
+  const s=setup(t);s.set(start-60000);const job=s.reserve();
+  if(source==='history')s.store.updateEntry(job.key,{hmpAttempts:[{hmpRepeatSchema:2,slot:0,due:start,at:start,entryAttempted:true,status:'clicked'}]});
+  else{
+   const ticket=s.ledger.reserve({site:'hmp',kind:'entry',date,target:job.key,slot:source==='ledger'?32:0,dueAt:start,deadline:job.deadline},start);
+   assert.ok(s.ledger.beginDispatch(ticket,start));
+  }
+  s.set(job.prepAt);
+  assert.equal(s.runner.prepareDue(),null);
+  s.set(start);assert.equal(s.runner.due(),null);
+  assert.equal(await s.runner.run(job),false);assert.equal(s.created,0);
+  assert.equal(s.runner.entriesForDisplay(date)[0].attemptConflict,true);
+ }
+ const s=setup(t);s.set(start+1500000);const job=s.reserve();
+ s.store.updateEntry(job.key,{hmpAttempts:[{hmpRepeatSchema:1,slot:1,due:start+600000,at:start+600000,entryAttempted:true,status:'clicked'}]});
+ assert.equal(s.runner.due()?.slot,1);await s.runner.run(s.runner.due());assert.equal(s.posts,1);
+});
 test('v156 a consumed +25 ledger is unknown, never an explicit unexecuted expiry proof',t=>{
  const s=setup(t);s.set(start+1500000);const row=s.reserve(),input={site:'hmp',kind:'entry',date,target:row.key,slot:hmpLedgerSlot(row),dueAt:row.due,deadline:row.deadline};
  const ticket=s.ledger.reserve(input,s.now());s.ledger.beginDispatch(ticket,s.now());s.set(row.deadline+1);assert.equal(s.runner.due(),null);const current=s.store.entries(date)[0];assert.equal(current.status,'unknown');assert.equal(hmp35Proof(current),false);assert.equal(s.posts,0);
@@ -152,11 +171,58 @@ test('v156 actual store migration preserves opaque snapshot, old history and con
  const s=setup(t),fresh=createEntryJob(event,start),old={...fresh,key,status:'reserved',slot:1,due:start+600000,deadline:start+690000,nextAt:start+600000,hmpRepeatSchema:1,hmpAttempts:[{slot:0,due:start,entryAttempted:true,status:'clicked'}]};delete old.hmpTiming;
  const file=join(s.root,'migration','workflows-v1.json'),dt={...old,key:'b'.repeat(64),site:'dtalks',repeatSchema:1,entryAttempted:true,status:'attempting'};delete dt.hmpRepeatSchema;delete dt.hmpAttempts;
  const data={schemaVersion:1,features:s.store.features(),entrySites:['hmp','dtalks'],days:{},entries:{[key]:old,[dt.key]:dt}};atomicJson(file,data);const before=readFileSync(file,'utf8');
- const migrated=new WorkflowStore(file,{now:()=>start+900000,policyConsumed:r=>r.key===key});
+ const consulted=[];
+ const migrated=new WorkflowStore(file,{now:()=>start+900000,policyConsumed:r=>{consulted.push(r.key);return r.key===key;}});
+ migrated.migrateEntryPolicies();
+ assert.deepEqual(consulted,[key]);
  assert.equal(JSON.parse(readFileSync(file)).schemaVersion,2);assert.equal(readFileSync(join(s.root,'migration','identity-state-snapshots','before-entry-policy-v156','workflows-v1.json'),'utf8'),before);
  const h=migrated.entries(date).find(r=>r.key===key),d=migrated.entries(date).find(r=>r.site==='dtalks');assert.equal(h.status,'unknown');assert.equal(h.hmpRepeatSchema,1);assert.equal(h.due,old.due);assert.deepEqual(h.hmpAttempts,old.hmpAttempts);assert.equal(d.status,'cancelled');assert.equal(d.entryAttempted,true);assert.equal(d.slot,1);assert.deepEqual(migrated.entrySites(),['hmp','dtalks']);
  const restarted=new WorkflowStore(file,{now:()=>start+1500000});assert.deepEqual(restarted.entries(date),migrated.entries(date));assert.equal(s.posts,0);
 });
+test('Hanmi migration protects matching old slots without copying the ledger on startup or date rollover',t=>{
+ const s=setup(t),file=join(s.root,'migration','workflows-v1.json'),entries={},due=start+600000;
+ for(const [index,change] of [{},{kind:'capsule'},{slot:0},{dueAt:due+1},{site:'doctorville'}].entries()){
+  const id=String(index).repeat(64),job={...createEntryJob(event,start),key:id,slot:1,due,nextAt:due,deadline:due+90000};
+  delete job.hmpRepeatSchema;delete job.hmpTiming;delete job.hmpAttempts;entries[id]=job;
+  const input={site:'hmp',kind:'entry',target:id,date,slot:1,dueAt:due,deadline:job.deadline,...change};
+  assert.ok(s.ledger.reserve(input,input.dueAt));
+ }
+ const snapshot=s.ledger.snapshot.bind(s.ledger);let copies=0;
+ s.ledger.snapshot=()=>{copies++;return snapshot();};
+ for(const rollover of [false,true]){
+  atomicJson(file,{schemaVersion:1,features:s.store.features(),entrySites:['hmp'],days:{},entries});
+  s.set(start+900000-(rollover?86400000:0));
+  const controller=new AutomationController({file,ledger:s.ledger,now:s.now});
+  try{
+   if(rollover){s.set(start+900000);controller.entry.due();}
+   const migrated=controller.store.entries(date);
+   assert.deepEqual(migrated.map(row=>row.status),['unknown','unknown','reserved','reserved','reserved']);
+   assert.deepEqual(migrated.map(row=>row.due),[due,due,start+1500000,start+1500000,start+1500000]);
+  }finally{controller.close();}
+ }
+ assert.equal(copies,0);
+});
+test('checking upcoming lectures consults legacy attempts only when a pending HMP row becomes current',t=>{
+ const s=setup(t);
+ const tomorrow='2026-11-13',nextDay=kstInstant(tomorrow,'13:00');
+ const legacy={...createEntryJob({...event,date:tomorrow},nextDay),key,hmpRepeatSchema:1};
+ delete legacy.hmpTiming;
+ s.store.putEntry(legacy);
+ s.store.putEntry(createEntryJob(event,start));
+ s.store.putEntry(createEntryJob({site:'doctorville',date,time:'13:30',title:'합성 강의'},start));
+ const queried=[];
+ const original=s.store.policyConsumed;
+ s.store.policyConsumed=row=>{queried.push(row.key);return original(row);};
+ assert.equal(s.runner.due()?.site,'hmp');
+ assert.deepEqual(queried,[]);
+ s.set(nextDay);
+ assert.equal(s.runner.due()?.key,key);
+ assert.deepEqual(queried,[key]);
+ assert.equal(s.runner.due()?.hmpRepeatSchema,2);
+ assert.deepEqual(queried,[key]);
+ assert.deepEqual(s.ledger.snapshot().jobs,{});
+});
+
 test('v156 HMP permission and pause stop signals never become a continuation',()=>{
  const job=createEntryJob(event,start);
  for(const status of ['permissions','automation_paused','login','blocked','not_registered','ambiguous','cancelled','manual_clicked','lecture_ended'])assert.equal(nextHmpCheckpoint(job,{status},start+1000,[]),null);

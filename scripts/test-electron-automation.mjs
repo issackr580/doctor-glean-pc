@@ -14,6 +14,7 @@ import {WorkflowStore} from '../src/workflow-store.js';
 import {remotePreferences} from '../src/security.js';
 import {kstDate} from '../src/schedule.js';
 import {watchManualEntry} from '../src/manual-entry-watch.js';
+import {entryActionScope} from '../src/entry-identity.js';
 import {boundedWork} from '../src/async-work.js';
 app.on('window-all-closed',()=>{});
 const root=mkdtempSync(join(tmpdir(),'pc-native-automation-'));
@@ -58,7 +59,26 @@ async function run(){
  store.setFeature('dailyClaim',true);
  await daily.run(['doctorville:attendance'],{readOnly:true});
  check('original attendance engine finds an available claim without clicking in read-only mode',attendance===0&&Object.keys(ledger.snapshot().jobs).length===0&&store.day().daily['doctorville:attendance'].status==='pending');
- ledger.setPaused(false);await daily.run(['doctorville:attendance']);
+ ledger.setPaused(false);
+ // Change the grant after the runner hands off the click but before Chromium executes it.
+ const gatedLedger=new LocalState(join(root,'gated-state.json')),gatedStore=new WorkflowStore(join(root,'gated-workflows.json'));
+ gatedLedger.setPaused(false);gatedStore.setFeature('dailyClaim',true);
+ let retired=0;
+ const gated=new DailyRunner({ledger:gatedLedger,store:gatedStore,createPage:async(...args)=>{
+  const p=await createPage(...args),ready=p.ready.bind(p);
+  p.ready=async()=>{
+   const document=await ready();
+   if(!retired&&Object.values(gatedLedger.snapshot().jobs).some(row=>row.state==='attempting')){
+    retired++;gatedLedger.setPaused(true);gatedLedger.setPaused(false);
+   }
+   return document;
+  };
+  return p;
+ }});
+ await gated.run(['doctorville:attendance']);
+ assert.equal(retired,1);assert.equal(attendance,0,'attendance POSTs after a stop and resume');
+ check('a changed resume grant at document readiness blocks the original attendance POST',gatedStore.day().daily['doctorville:attendance'].reason==='scope_changed');
+ await daily.run(['doctorville:attendance']);
  check('native worker handles only the scoped original confirmation and dispatches once',attendance===1&&sentAfterReservation);
  check('attendance completion requires the original visible provider receipt',store.day().daily['doctorville:attendance'].status==='complete');
  await daily.run(['doctorville:attendance']);check('completed attendance is not resubmitted',attendance===1);
@@ -120,12 +140,32 @@ async function run(){
  await exerciseLounge(check,root,date);
  const manual=new BrowserWindow({show:true,webPreferences:remotePreferences('doctorville')});await manual.loadURL('https://www.doctorville.co.kr/seminar/synthetic');
  const observed=[],job={key:'a'.repeat(64),site:'doctorville',date,time:'13:00',title:'합성 입장 강의',status:'reserved',due:1,deadline:8e15};
- const stop=watchManualEntry(manual,'doctorville',{jobs:()=>[job],onClick:key=>observed.push(key),interval:50});await sleep(150);
- await manual.webContents.executeJavaScript('document.querySelector("button").click();window.__doctorGleanManualObserver={clicks:["'+job.key+'"]};');await sleep(150);
- check('website script cannot forge a manual entry observation',observed.length===0);
- const rect=await manual.webContents.executeJavaScript('(()=>{const r=document.querySelector("button").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');
- manual.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...rect});manual.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...rect});await sleep(200);
- check('trusted manual entry input is matched to the exact reserved lecture',observed.length===1&&observed[0]===job.key);stop();manual.destroy();
+ const stop=watchManualEntry(manual,'doctorville',{jobs:()=>[job],accountEpoch:()=>3,onClick:(key,scope)=>observed.push({key,scope}),interval:50});
+ try{
+  const contents=manual.webContents;
+  const inspectObserver=()=>contents.executeJavaScriptInIsolatedWorld(1001,[{code:`(()=>{
+   const state=globalThis.__doctorGleanManualObserver;
+   return {bound:typeof globalThis.__doctorGleanManualNotify==='function',sequence:state?.sequence,queued:state?.clicks.length};
+  })()`}]);
+  const waitObserver=async(stage,ready)=>{
+   const deadline=Date.now()+5000;
+   let state;
+   do{
+    state=await inspectObserver();if(ready(state))return;
+    await sleep(20);
+   }while(Date.now()<deadline);
+   throw Error('Manual observer '+stage+' '+JSON.stringify({...state,observed:observed.length}));
+  };
+  await waitObserver('installation',s=>s.bound&&s.sequence===0);
+  await contents.executeJavaScript('document.querySelector("button").click();window.__doctorGleanManualObserver={clicks:["'+job.key+'"]};');
+  const ignored=await inspectObserver();
+  check('website script cannot forge a manual entry observation',ignored.sequence===0&&ignored.queued===0&&observed.length===0);
+  const rect=await contents.executeJavaScript('(()=>{const r=document.querySelector("button").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
+  for(const type of ['mousePressed','mouseReleased'])await contents.debugger.sendCommand('Input.dispatchMouseEvent',{type,...rect,button:'left',clickCount:1});
+  await waitObserver('delivery',s=>s.sequence===1&&s.queued===0&&observed.length>0);
+  check('trusted manual entry input is matched to the exact reserved lecture',observed.length===1&&observed[0].key===job.key);
+  check('both observer channels deliver one account-bound action',observed[0].scope===entryActionScope(job,3)&&observed[0].scope!==entryActionScope(job,4));
+ }finally{stop();manual.destroy();}
  // Unknown native confirmation is dismissed without a POST.
  mode='unknown-confirm';const otherLedger=new LocalState(join(root,'other-state.json'));otherLedger.setPaused(false);const otherStore=new WorkflowStore(join(root,'other-workflows.json'));otherStore.setFeature('dailyClaim',true);
  await new DailyRunner({ledger:otherLedger,store:otherStore,createPage}).run(['doctorville:attendance']);check('unrelated account confirmation is dismissed without submitting',attendance===1&&otherStore.day().daily['doctorville:attendance'].status==='unknown');

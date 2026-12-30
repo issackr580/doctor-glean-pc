@@ -138,8 +138,11 @@ async function comparePolicies(){
  const date='2026-11-20';let now=kstInstant(date,'08:00')-1,opens=0,alerts=0;
  const page={async load(){opens++;},async call(name){return name==='doctorville-survey.js'?{site:'doctorville',seminarId:'17',status:'open',buttonCount:1,disabled:false,minutesLeft:5}:{status:'scheduled',reason:'intermd_quiz_before_open'};},close(){}};
  const runner=new DailyRunner({store:new WorkflowStore(join(temp,'tasks.json'),{now:()=>now}),ledger:new LocalState(join(temp,'task-ledger.json')),now:()=>now,createPage:async()=>page});
- await runner.run(['intermd:quiz']);report.preOpen=opens;equal(opens,legacy?1:0);
- now++;opens=0;await runner.run(['intermd:quiz']);report.publishedQuiz=opens;equal(opens,1);
+ await runner.run(['intermd:quiz'],{readOnly:true});report.preOpen=opens;equal(opens,legacy?1:0);
+ now++;opens=0;
+ // A paused scheduler cannot open a follow-up even at 08:00. A direct status check can.
+ if(!legacy){await runner.run(['intermd:quiz'],{readOnly:true,automatic:true});equal(opens,0);}
+ await runner.run(['intermd:quiz'],{readOnly:true});report.publishedQuiz=opens;equal(opens,1);
  now=kstInstant(date,'12:50');opens=0;
  const surveys=new SurveyRunner({file:join(temp,'surveys.json'),options:new PcOptions(join(temp,'options.json')),createPage:async()=>page,allowed:()=>true,notify:()=>alerts++,now:()=>now});
  surveys.seed(date,{status:'ok',stale:false,events:[{site:'doctorville',date,time:'13:00',url:'https://www.doctorville.co.kr/seminar/seminarDetail?seminarId=17'}]});

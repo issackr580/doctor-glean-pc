@@ -141,6 +141,35 @@ test('attempt is durable before the original click and completion prevents anoth
  assert.equal(sent,1);assert.equal(store.day(date).daily['doctorville:attendance'].status,'complete');
  const restored=new LocalState(join(root,'state.json'));assert.equal(Object.values(restored.snapshot().jobs)[0].state,'confirmed');
 });
+for(const change of ['pause','resume','account','midnight','new document','confirmation']){
+ test('attendance cannot submit using a stale approval during page readiness: '+change,async t=>{
+  const {clock,ledger,store}=setup(t);store.setFeature('dailyClaim',true);
+  let submitted=0,entered=0,dialog,account=1;
+  const p=page(async(_name,[request],options)=>{
+   if(entered)return {status:'unknown',reason:'scope_changed'};
+   if(request.phase!=='execute')return {status:'action',action:claim};
+   entered++;
+   if(change==='pause'||change==='resume')ledger.setPaused(true);
+   if(change==='resume')ledger.setPaused(false);
+   if(change==='account')account++;
+   if(change==='midnight')clock.advance(86400000);
+   if(change==='new document')p.version++;
+   if(options.expectedDocument&&options.expectedDocument.version!==p.version)throw Error('page_changed');
+   if(options.authorize&&!options.authorize())throw Error('scope_changed');
+   if(change==='confirmation'){
+    ledger.setPaused(true);
+    if(!dialog('출석하시겠습니까?').accept)throw Error('scope_changed');
+   }
+   submitted++;return {executed:true};
+  });
+  const runner=new DailyRunner({ledger,store,now:clock.now,sleep:clock.sleep,
+   createPage:async(_site,_signal,options)=>{dialog=options.onDialog;return p;}});
+  runner.receiptContext=()=>account;
+  await runner.run(['doctorville:attendance']);
+  assert.equal(entered,1);assert.equal(submitted,0);
+  assert.equal(Object.values(ledger.snapshot().jobs)[0].state,'unknown');
+ });
+}
 test('lost click response remains consumed after restart and cannot be automatically resubmitted',async t=>{
  const {root,clock,ledger,store}=setup(t);store.setFeature('dailyClaim',true);let sent=0;
  const make=()=>page(async(_name,[request])=>{if(request.phase==='execute'){sent++;throw Error('network_error');}return request.attempted?{status:'pending',reason:'claim_available',claimAvailable:true}:{status:'action',reason:'claim_available',action:claim};});

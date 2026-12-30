@@ -1,5 +1,5 @@
 // Executed by Electron with synthetic HTTPS handlers. Never uses real accounts.
-import {app,BrowserWindow,Tray,Notification,session,dialog,clipboard,shell as desktopShell} from 'electron';
+import {app,BrowserWindow,Tray,Notification,session,dialog,clipboard,powerMonitor,shell as desktopShell} from 'electron';
 import {mkdtempSync,mkdirSync,renameSync,rmdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -68,9 +68,10 @@ const login='<form><label>합성 로그인 <input type="password"></label><butto
 
 async function run(){
 await app.whenReady();
+let delayedCatalog,delayedApplication;
 for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
  const profile=session.fromPartition(`persist:doctor-glean-pc-${edition.id}-v1-${id}`);
- await profile.protocol.handle('https',request=>{
+ await profile.protocol.handle('https',async request=>{
   const address=new URL(request.url);
   requests.push({site:id,method:request.method,path:address.pathname,page:address.searchParams.get('page')});
   if(id==='doctorville'&&request.method==='POST'&&new URL(request.url).pathname==='/synthetic-registration'){
@@ -80,7 +81,16 @@ for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
    hmpRegistrationPosts++;hmpRegistrationDurable=Object.values(JSON.parse(readFileSync(join(dataDirectory,'registration-attempts-v1.json'),'utf8')).rows).some(row=>row.site==='hmp'&&row.time==='23:59'&&row.attempted);hmpRegistered=true;return new Response('{}');
   }
   if(request.method!=='GET')return new Response('not allowed',{status:405});
+  if(id==='hmp'&&modes.hmp==='registration-offline')return Response.error();
+  if(id==='hmp'&&delayedApplication){
+   delayedApplication.waiting=true;
+   await delayedApplication.promise;
+  }
   if(id==='hmp'&&modes.hmp==='registration')return new Response(shell(`<div class="area"><div class="top"><span class="date">${today}</span><span class="time">23:59 ~ 23:59</span></div><div class="subject"><strong>합성 한미 신청 강의</strong></div>${hmpRegistered?'<span>신청완료</span>':`<button onclick="event.preventDefault();event.stopPropagation();fetch('/synthetic-hmp-registration',{method:'POST'}).then(()=>this.outerHTML='<span>신청완료</span>')">신청하기</button>`}</div><a href="/logout">로그아웃</a>`),{headers:{'content-type':'text/html; charset=utf-8'}});
+  if(id==='hmp'&&modes.hmp==='agenda'){
+   const cards=['12:40','13:40'].map(time=>`<div class="area"><div class="top"><span class="date">${today}</span><span class="time">${time} ~ 14:00</span></div><div class="subject"><strong>합성 점심 강의 ${time}</strong></div><button>신청하기</button></div>`);
+   return new Response(shell(cards.join('')+'<a href="/logout">로그아웃</a>'),{headers:{'content-type':'text/html; charset=utf-8'}});
+  }
   if(id==='dtalks'&&(modes.dtalks==='all-error'||modes.dtalks==='entry-error'&&new URL(request.url).pathname!=='/login.do'))return Response.error();
   if(id==='dtalks'&&modes.dtalks==='calendar')return new Response(shell(`<div class="calendar_wrap"><div class="btn_month_wrap active"><span class="date_txt">${today.slice(0,7).replace('-','.')}</span></div><div class="calendar_box active"><div class="calendar_grid"><div class="day" data-date="${today}"><div class="day_txt">${Number(today.slice(8))}</div><div class="day_box"><div class="time">13:00</div><div class="memo">합성 디톡스 강의</div></div></div></div></div></div>`),{headers:{'content-type':'text/html; charset=utf-8'}});
   const applications=address.searchParams.get('page')==='2'?laterApplications:
@@ -88,18 +98,29 @@ for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
   const doctorReady=modes.doctorville==='registration'?doctorCards.replaceAll('</a>',registrationPosted?'<span>신청완료</span></a>':`<button onclick="event.preventDefault();event.stopPropagation();fetch('/synthetic-registration',{method:'POST'}).then(()=>this.outerHTML='<span>신청완료</span>')">신청하기</button></a>`):modes.doctorville==='entry-ready'?doctorCards.replaceAll('</a>','<button onclick="fetch(\'/synthetic-entry\',{method:\'POST\'})">입장하기</button></a>'):modes.doctorville==='application-catalog'?applications:doctorCards;
   const ready=(id==='doctorville'?doctorReady:id==='keymedi'?keyCards:'<main>웨비나</main>')+'<a href="/logout">로그아웃</a>';
   const body=modes[id]==='login'?login:`<script>document.write(localStorage.getItem('synthetic-login')==='ready'?${JSON.stringify(ready)}:${JSON.stringify(login)});const b=document.getElementById('synthetic-login');if(b)b.onclick=()=>{localStorage.setItem('synthetic-login','ready');location.reload();};</script>`;
-  return new Response(shell(body),{headers:{'content-type':'text/html; charset=utf-8'}});
+  const response=new Response(shell(body),{headers:{'content-type':'text/html; charset=utf-8'}});
+  if(id==='doctorville'&&delayedCatalog){
+   delayedCatalog.waiting=true;
+   return delayedCatalog.promise.then(()=>response);
+  }
+  return response;
  });
 }
 const report=join(temporary,'report-'+edition.id+'.txt'),developerReport=join(temporary,'developer-report.json'),entryReport=join(temporary,'entry-report.txt'),openedPages=[];
 dialog.showSaveDialog=async(_window,options)=>({canceled:false,filePath:options?.defaultPath?.includes('entry-report')?entryReport:options?.defaultPath?.includes('developer-diagnostics')?developerReport:report});
 desktopShell.openExternal=async url=>{openedPages.push(url);};
 const exitTimer=setTimeout(()=>{console.error('ELECTRON_CATALOG_TIMEOUT');app.exit(2);},270_000);
+// Only this synthetic main process moves forward, after all real-time cases finish.
+const wallClock=Date.now;
+let offset=0;
+Date.now=()=>wallClock()+offset;
 try{
  await import(pathToFileURL(join(application,'src/main.js')));
  const control=await until(()=>BrowserWindow.getAllWindows().find(window=>window.webContents.getURL().endsWith('/ui/index.html')));
  await until(()=>control.webContents.executeJavaScript('typeof window.doctorGlean?.state==="function"'));
  const evaluate=script=>control.webContents.executeJavaScript(script);
+ const collect=date=>evaluate('window.doctorGlean.collect('+JSON.stringify(date)+')');
+ const collectSite=(id,date)=>evaluate('window.doctorGlean.collectSite('+JSON.stringify(id)+','+JSON.stringify(date)+')');
  const state=()=>evaluate('window.doctorGlean.state()');
  await until(()=>evaluate("document.querySelector('#terms').open"));
  const locked=await state();
@@ -113,7 +134,7 @@ try{
    !locked.terms.accepted&&await evaluate("['공식 서비스','포인트 회수','자동화 허가'].every(t=>document.querySelector('#terms').textContent.includes(t))"));
  check('unaccepted terms block one-click, direct query, enabling automation and stale consent',
    (await evaluate('window.doctorGlean.quickRun()')).reason==='terms_required'&&
-   (await evaluate('window.doctorGlean.collect()')).reason==='terms_required'&&
+   (await collect(today)).reason==='terms_required'&&
    (await evaluate('window.doctorGlean.setPaused(false)')).reason==='terms_required'&&
    !(await evaluate("window.doctorGlean.acceptTerms('outdated')")).ok&&requests.length===0);
  check('startup can acknowledge an update while consent remains pending',
@@ -139,6 +160,34 @@ try{
  check('exact external entry host settings reject credential hosts',(await evaluate('window.doctorGlean.setEntryHosts([{host:"entry.example.com",http:false}])')).ok&&!(await evaluate('window.doctorGlean.setEntryHosts([{host:"www.keymedi.com",http:true}])')).ok&&(await state()).options.entryHosts[0].host==='entry.example.com');
  check('daily task selection is independent from catalog and entry',(await evaluate('window.doctorGlean.selectDaily(["doctorville:attendance"])')).ok&&(await state()).options.dailyKeys.length===1&&(await state()).automation.entrySites.length===6);
  await evaluate(`window.doctorGlean.selectDaily(${JSON.stringify(initial.options.dailyKeys)})`);
+ // Issue both clicks in one renderer turn, before either IPC response can redraw the controls.
+ const catalogChoices=s=>s.sites.filter(site=>site.catalog&&site.selected).map(site=>site.id);
+ for(const [group,original,read,restore] of [
+  ['daily-selection',initial.options.dailyKeys,s=>s.options.dailyKeys,'selectDaily'],
+  ['entry-sites',initial.automation.automaticEntrySites,s=>s.automation.automaticEntrySites,'setEntrySites'],
+ ]){
+  const selector='#'+group+' input:checked:not(:disabled)';
+  await until(()=>evaluate(`document.querySelectorAll('${selector}').length===${original.length}`));
+  const saved=await evaluate(`(async()=>{
+   const [first,second]=document.querySelectorAll('${selector}');
+   first.click();second.click();
+   return window.doctorGlean.state();
+  })()`);
+  check(group+' saves both rapid deselections before the next refresh',
+   read(saved).length===original.length-2&&read(saved).every(key=>original.includes(key))&&saved.paused);
+  await evaluate(`window.doctorGlean.${restore}(${JSON.stringify(original)})`);
+  await until(()=>evaluate(`document.querySelectorAll('${selector}').length===${original.length}`));
+ }
+ // The initial catalog has only two sites and must never be empty. Replace one with Hanmi.
+ const replacedSites=await evaluate(`(async()=>{
+  document.querySelector('#sites input[data-site="doctorville"]').click();
+  document.querySelector('#sites input[data-site="hmp"]').click();
+  return window.doctorGlean.state();
+ })()`);
+ check('two rapid changes replace one catalog selection and preserve the other',
+  JSON.stringify(catalogChoices(replacedSites).sort())==='["hmp","keymedi"]'&&replacedSites.paused);
+ await evaluate(`window.doctorGlean.selectSites(${JSON.stringify(catalogChoices(initial))})`);
+ await until(()=>evaluate(`document.querySelector('#sites input[data-site="doctorville"]').checked&&!document.querySelector('#sites input[data-site="hmp"]').checked`));
  check('edition metadata and application ID match',initial.edition===edition.id&&initial.applicationId===edition.appId&&initial.appName===edition.name);
  check('manual login retry gap matches the built edition while automatic and daily caps remain',initial.credentials.attempts.policy.manualGapMs===(edition.developer?3000:10000)&&initial.credentials.attempts.policy.automaticWindowLimit===3&&initial.credentials.attempts.policy.dailyLimit===10);
  check('another edition did not supply cached results',Object.keys(initial.results).length===0);
@@ -154,15 +203,148 @@ try{
  check('agenda is the only panel visible when the app opens',await evaluate(`!document.querySelector('#panel-agenda').hidden &&
   ['automation','sites','settings'].every(name=>document.getElementById('panel-'+name).hidden) &&
   document.querySelector('#schedule-title').textContent==='오늘 강의'`));
+ // Hold the real queue without starting a collector or a second worker.
+ const beforePending=requests.length;
+ const checkCopyHeld=async phase=>{
+  const marker='SYNTHETIC_UNCHANGED_'+phase;
+  await clipboard.writeText(marker);
+  await until(()=>evaluate('document.getElementById("copy").disabled'));
+  const direct=await evaluate('window.doctorGlean.copySchedule('+JSON.stringify(today)+')');
+  check('the '+phase+' query keeps old results out of the system clipboard',
+   !direct.ok&&direct.reason==='catalog_busy'&&(await clipboard.readText())===marker&&
+   await evaluate('document.getElementById("copy").textContent.includes("조회 후")'));
+ };
+ powerMonitor.emit('suspend');
+ try{
+  await evaluate("document.querySelector('#collect').click()");
+  await until(async()=>(await state()).pendingQueries.length===2);
+  await until(()=>evaluate("document.querySelector('#cancel').getClientRects().length>0"));
+  check('pending-only queries expose the stop-all control before any traffic',
+   !(await state()).collection.running&&requests.length===beforePending&&
+   await evaluate("document.querySelector('#cancel').getAttribute('aria-description').includes('모든 날짜와 사이트')"));
+  await checkCopyHeld('queued');
+  await evaluate("document.querySelector('#cancel').click()");
+  await until(async()=>!(await state()).pendingQueries.length&&await evaluate("document.querySelector('#cancel').hidden"));
+ }finally{powerMonitor.emit('resume');}
+ const resumed=await state();
+ check('resuming after cancelling the entire queue starts no query',
+  !resumed.pendingQueries.length&&!resumed.collection.running&&!Object.keys(resumed.results).length&&requests.length===beforePending);
+ check('cancelling the queued read restores schedule copy',await evaluate('!document.getElementById("copy").disabled'));
  await loungeSettingsCases({control,evaluate,state,check,until,requests});
  await evaluate(`document.getElementById('tab-agenda').focus();
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
  check('keyboard navigation opens automation and retains tab focus',await evaluate(`document.activeElement.id==='tab-automation' &&
   !document.getElementById('panel-automation').hidden && document.getElementById('panel-agenda').hidden`));
+ const capsuleIndex=initial.dailyTasks.findIndex(task=>task.key==='hmp:capsule');
+ const dailyInputs="document.querySelectorAll('#daily-selection input')";
+ const capsule=`${dailyInputs}[${capsuleIndex}]`;
+ await until(()=>evaluate(`${capsule}.checked`));
+ const beforeToggle=requests.length;
+ control.focus();control.webContents.focus();
+ await evaluate(`${capsule}.focus();${capsule}.dataset.focusTest='old';void 0`);
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Space'});
+ await until(()=>evaluate(`!document.querySelector('[data-focus-test]')&&!${capsule}.checked`));
+ check('Space keeps focus on the saved daily option after the automatic refresh',
+  !(await state()).options.dailyKeys.includes('hmp:capsule')&&await evaluate(`document.activeElement===${capsule}`));
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Tab'});
+ await until(()=>evaluate(`document.activeElement===${dailyInputs}[${capsuleIndex+1}]`));
+ check('Tab advances to the next daily option without starting any requests',(await state()).paused&&requests.length===beforeToggle);
+ await evaluate(`window.doctorGlean.selectDaily(${JSON.stringify(initial.options.dailyKeys)})`);
+ await until(()=>evaluate(`${capsule}.checked`));
+ await evaluate(`document.getElementById('tab-agenda').click();document.getElementById('query-date').focus();void 0`);
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Backspace'});
+ await until(()=>evaluate(`!document.getElementById('query-date-feedback').hidden`));
+ await evaluate(`document.querySelector('#daily-selection input').dataset.focusTest='old';window.doctorGlean.selectDaily(${JSON.stringify(initial.options.dailyKeys)})`);
+ await until(()=>evaluate(`!document.querySelector('[data-focus-test]')`));
+ check('clearing one date segment survives unrelated refreshes without changing the agenda or starting a request',
+  (await state()).date===today&&requests.length===beforeToggle&&await evaluate(`
+   document.activeElement.id==='query-date'&&!document.activeElement.value&&document.querySelector('#copy').disabled&&
+   document.querySelector('#collect').disabled&&!document.querySelector('#today').disabled&&
+   document.querySelector('#previous-day').disabled&&document.querySelector('#next-day').disabled`));
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Escape'});
+ await until(()=>evaluate(`document.getElementById('query-date-feedback').hidden`));
+ check('Escape restores the displayed date and its actions',await evaluate(`
+  document.getElementById('query-date').value===${JSON.stringify(today)}&&
+  !document.querySelector('#copy').disabled&&!document.querySelector('#collect').disabled`));
+ const steps=direction=>evaluate(`(()=>{
+  const step=document.getElementById(${JSON.stringify(direction+'-day')});
+  for(let i=0;i<9;i++)step.click();
+  return step.disabled&&document.getElementById('copy').disabled&&document.getElementById('collect').disabled;
+ })()`);
+ const dateReady=date=>until(()=>evaluate(`
+  document.getElementById('query-date').value===${JSON.stringify(date)}&&
+  document.getElementById('memo-date').dateTime===${JSON.stringify(date)}&&
+  !document.getElementById('collect').disabled&&!document.getElementById('copy').disabled`));
+ const atEnd=await steps('next');
+ await dateReady(initial.maxDate);
+ check('rapid next-day clicks stop at the last date and never run a query',
+  atEnd&&(await state()).date===initial.maxDate&&requests.length===beforeToggle);
+ const atStart=await steps('previous');
+ await dateReady(today);
+ check('rapid previous-day clicks stop at today without a site request',
+  atStart&&(await state()).date===today&&requests.length===beforeToggle);
  await evaluate(`document.getElementById('tab-settings').click();void 0`);
  check('settings exposes update and reporting controls and edition-specific diagnostics',await evaluate(`
   ['#report','#update-check'].every(id=>document.querySelector(id).getClientRects().length>0) &&
    (!!document.querySelector('#entry-report-select')===${edition.developer})`));
+ await evaluate(`(()=>{
+  const memo=document.querySelector('#date-memo');
+  memo.closest('details').open=true;memo.focus();memo.value='SYNTHETIC_LOCAL_MEMO_EDIT';
+  memo.dispatchEvent(new Event('input'));
+  return window.doctorGlean.setDate(${JSON.stringify(tomorrow)});
+ })()`);
+ await until(()=>evaluate(`document.querySelector('#query-date').value===${JSON.stringify(tomorrow)}`));
+ check('changing date while editing never offers the old draft as the new day’s memo',await evaluate(`
+  document.querySelector('#memo-date').dateTime===${JSON.stringify(tomorrow)} &&
+  document.querySelector('#date-memo').value==='' && document.querySelector('#save-memo').disabled`));
+ await evaluate(`window.doctorGlean.setDate(${JSON.stringify(today)})`);
+ await until(()=>evaluate(`document.querySelector('#query-date').value===${JSON.stringify(today)}`));
+ check('returning to the original date restores the edit without saving it',
+  await evaluate(`document.querySelector('#date-memo').value==='SYNTHETIC_LOCAL_MEMO_EDIT'`) &&
+  (await state()).options.memos[today]==='SYNTHETIC_LOCAL_MEMO');
+ await evaluate(`document.querySelector('#save-memo').click();void 0`);
+ await until(async()=>(await state()).options.memos[today]==='SYNTHETIC_LOCAL_MEMO_EDIT');
+ check('explicit memo save leaves the other date untouched',!Object.hasOwn((await state()).options.memos,tomorrow));
+ await evaluate(`document.querySelector('#date-memo').closest('details').open=false;void 0`);
+ const month=today.slice(0,7),previousMonth=kstDate(kstInstant(month+'-01','00:00')-1).slice(0,7);
+ const counterUrl='https://www.medigate.net/event/20261205092020307';
+ await evaluate(`(()=>{
+  const input=document.querySelector('#medigate-counter-page');
+  input.closest('details').open=true;input.value=${JSON.stringify(counterUrl)};
+  input.dispatchEvent(new Event('input'));document.querySelector('#save-medigate-counter-page').click();
+ })()`);
+ await until(async()=>(await state()).medigateCounterPage===counterUrl);
+ const setCounter=(url,period)=>evaluate(`window.doctorGlean.setMedigateCounterPage(${JSON.stringify(url)},${JSON.stringify(period)})`);
+ check('a stale month cannot replace or clear the saved Medigate event URL',
+  !(await setCounter('https://www.medigate.net/event/20261103092020307',previousMonth)).ok &&
+  !(await setCounter('',previousMonth)).ok && !(await setCounter('')).ok && (await state()).medigateCounterPage===counterUrl);
+ check('current month still requires an official Medigate URL and accepts an explicit clear',
+  !(await setCounter(counterUrl+'?invalid=1',month)).ok && (await state()).medigateCounterPage===counterUrl &&
+  (await setCounter('',month)).ok && (await state()).medigateCounterPage==='');
+ {
+  const file=join(dataDirectory,'medigate-counter-pages-v1.json'),before=requests.length;
+  const broken=JSON.stringify({[previousMonth]:'invalid'});
+  writeFileSync(file,broken);
+  check('a damaged month prevents replacing the other stored pages',
+   !(await setCounter(counterUrl,month)).ok&&readFileSync(file,'utf8')===broken);
+  const nextYear=Number(month.slice(0,4))+1;
+  const laterPages=JSON.stringify(Object.fromEntries(Array.from({length:12},(_,i)=>[nextYear+'-'+String(i+1).padStart(2,'0'),counterUrl])));
+  writeFileSync(file,laterPages);
+  await evaluate(`(()=>{
+   const input=document.getElementById('medigate-counter-page');
+   input.value=${JSON.stringify(counterUrl)};input.dispatchEvent(new Event('input'));
+   document.getElementById('save-medigate-counter-page').click();
+  })()`);
+  await until(()=>evaluate(`document.getElementById('medigate-counter-feedback').textContent.includes('12개월')`));
+  check('an out-of-window month retains the unsaved address, the file and the retry action',
+   readFileSync(file,'utf8')===laterPages&&await evaluate(`document.getElementById('medigate-counter-page').value===${JSON.stringify(counterUrl)}&&!document.getElementById('save-medigate-counter-page').disabled`));
+  writeFileSync(file,JSON.stringify({[previousMonth]:counterUrl}));
+  await evaluate(`document.getElementById('save-medigate-counter-page').click();void 0`);
+  await until(async()=>(await state()).medigateCounterPage===counterUrl);
+  check('retry merges the recovered month without refreshing sites',
+   JSON.parse(readFileSync(file,'utf8'))[previousMonth]===counterUrl&&(await setCounter('',month)).ok&&requests.length===before);
+ }
+ await evaluate(`document.querySelector('#medigate-counter-page').closest('details').open=false;void 0`);
  await until(()=>evaluate(`document.getElementById('windows-startup-status').textContent.includes('Windows 실행판')`));
  check('Windows startup setting is disabled and does not write on the Linux control',await evaluate(`(async()=>{
   const input=document.getElementById('windows-startup');
@@ -181,10 +363,24 @@ try{
  await evaluate(`window.doctorGlean.surveySettings({mode:'off',delay:60,reminder:false})`);
  await evaluate(`document.getElementById('tab-sites').click();void 0`);
  check('site controls are visible from the account tab',await evaluate(`document.querySelector('#sites button').getClientRects().length>0`));
+ const hanmiSelect=`document.querySelector('#sites input[data-site="hmp"]')`;
+ const hanmiOpen=`${hanmiSelect}.closest('.site').querySelector('.site-actions button')`;
+ control.focus();control.webContents.focus();
+ await evaluate(`${hanmiSelect}.focus();void 0`);
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Tab'});
+ await until(()=>evaluate(`document.activeElement===${hanmiOpen}`));
+ const beforeFocusRefresh=requests.length;
+ await evaluate(`document.activeElement.dataset.focusTest='old';window.doctorGlean.selectSites(${JSON.stringify(catalogChoices(initial))})`);
+ await until(()=>evaluate(`!document.querySelector('[data-focus-test]')`));
+ check('keyboard focus remains on the Hanmi open button after a full site-list refresh with no new requests',
+  await evaluate(`document.activeElement===${hanmiOpen}`)&&requests.length===beforeFocusRefresh);
  await evaluate('[...document.querySelectorAll("#sites button")].find(b=>b.textContent==="계정 저장·복구").click()');
  check('account settings open in the local control dialog',await evaluate('document.querySelector("#credential-dialog").open'));
+ await evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
  writeFileSync(new URL('../verification/account-settings-'+edition.id+'.png',import.meta.url),(await control.webContents.capturePage()).toPNG());
  check('Linux cannot fall back to plaintext account storage',!initial.credentials.vault.available&&initial.credentials.vault.backend==='unavailable'&&await evaluate('document.querySelector("#credential-save").disabled'));
+ check('unavailable account storage offers no editable credential or new recovery consent fields',
+  await evaluate('document.getElementById("credential-form").hidden&&["credential-id","credential-password","credential-new-automatic"].every(id=>document.getElementById(id).disabled)'));
  await evaluate('document.querySelector("#credential-id").value="SYNTHETIC_ACCOUNT";document.querySelector("#credential-password").value="SYNTHETIC_PASSWORD";document.querySelector("#credential-close").click()');
  check('closing account settings clears both fields',await evaluate('document.querySelector("#credential-id").value===""&&document.querySelector("#credential-password").value===""'));
  await evaluate(`document.getElementById('tab-agenda').focus();document.getElementById('tab-agenda').click();void 0`);
@@ -263,6 +459,10 @@ try{
  check('the former one-click unpause no longer enables earlier settings',
   !(await evaluate('window.doctorGlean.setPaused(false)')).ok&&(await state()).paused);
  await evaluate("document.getElementById('tab-automation').click();document.getElementById('resume').click()");
+ check('status-only button describes its wider read scope before any tasks are checked',
+  await evaluate(`document.querySelector('#daily-check').getAttribute('aria-describedby')==='daily-scope'&&
+   !document.querySelector('#daily-selection input:checked')&&
+   /선택과 관계없이.*출석·캡슐·퀴즈.*브랜드관은 제외.*제출하지 않아요/.test(document.querySelector('#daily-scope').textContent)`));
  check('resume starts empty and explicitly labels notice sites',await evaluate(`
   document.getElementById('resume-dialog').open&&document.getElementById('resume-apply').disabled&&
   document.querySelectorAll('#resume-choices input:checked').length===0&&document.querySelectorAll('#resume-choices .warning').length===2`));
@@ -281,6 +481,13 @@ try{
  }finally{dialog.showMessageBox=prompt;}
  await evaluate("document.getElementById('tab-agenda').click()");
  const requestsBeforeQuick=requests.length;
+ await until(()=>evaluate("document.querySelector('#quick-scope').textContent.includes('키메디')"));
+ check('quick button describes the two resumed catalogs before the click without implying a claim',
+  await evaluate(`(()=>{
+   const info=document.querySelector('#quick-scope'),quick=document.querySelector('#quick');
+   return info.getClientRects().length>0&&quick.getAttribute('aria-describedby')===info.id&&
+    quick.title===info.textContent&&/강의 조회.*닥터빌.*키메디/.test(info.textContent)&&!/수령|로그인/.test(info.textContent);
+  })()`));
  await evaluate("document.querySelector('#quick').click()");
  await until(()=>requests.slice(requestsBeforeQuick).some(r=>r.site==='keymedi'));
  const done=await until(async()=>{const s=await state();return !s.collection.running&&s.collection.reason==='finished'&&!s.pendingQueries.length&&s.results.doctorville&&s.results.keymedi?s:null;},40_000);
@@ -293,6 +500,9 @@ try{
  }
  check('Keymedi requires P/M reward',done.results.keymedi.events[0].title==='합성 키메디 강의 1');
  await until(()=>evaluate(`document.querySelectorAll('#lectures article').length===2`));
+ await until(()=>evaluate(`document.getElementById('run-state').textContent==='자동 실행 중지'`));
+ check('the paused agenda no longer announces a running quick check after completion',
+  await evaluate(`!document.getElementById('message').textContent.includes('오늘 확인을 시작')`));
  control.setContentSize(780,760);
  await pause(150);
  const layout=await evaluate(`({
@@ -311,42 +521,132 @@ try{
   firstLectureBottom:document.querySelector('#lectures .agenda-row').getBoundingClientRect().bottom})`);
  check('minimum viewport has no horizontal overflow and keeps a lecture in view '+JSON.stringify(narrow),
   narrow.contentWidth===narrow.width&&narrow.firstLectureBottom<narrow.height);
+ check('both day buttons flank the native date picker at minimum width',await evaluate(`(()=>{
+  const [prev,input,next]=['previous-day','query-date','next-day'].map(id=>document.getElementById(id).getBoundingClientRect());
+  return prev.width>=32&&next.width>=32&&prev.right<=input.left&&next.left>=input.right&&
+   Math.abs(prev.top-input.top)<1&&Math.abs(next.top-input.top)<1;
+ })()`));
+ writeFileSync(new URL('../verification/agenda-narrow-'+edition.id+'.png',import.meta.url),(await control.webContents.capturePage()).toPNG());
  control.setContentSize(780,760);
  await evaluate(`window.doctorGlean.setDate(${JSON.stringify(tomorrow)})`);
  await until(()=>evaluate(`document.querySelector('#schedule-title').textContent==='선택일 강의'`));
- await evaluate(`document.getElementById('today').click();void 0`);
+ check('an unread date does not inherit a completed query from today',await evaluate(`(()=>{
+  const status=document.getElementById('progress').textContent;
+  return status.includes('미조회 2곳')&&!status.includes('조회 종료')&&!document.getElementById('message').textContent.includes('강의 조회를 마쳤어요');
+ })()`));
+ check('the memo option stays hidden for a date without a saved memo',
+  await evaluate('document.getElementById("copy-memo-option").hidden'));
+ const copyMarker='SYNTHETIC_CLIPBOARD_BEFORE_DATE_CHANGE';
+ await clipboard.writeText(copyMarker);
+ const staleCopy=await evaluate(`window.doctorGlean.copySchedule(${JSON.stringify(today)})`);
+ const undatedCopy=await evaluate('window.doctorGlean.copySchedule()');
+ check('a stale or missing agenda date cannot overwrite the clipboard',
+  [staleCopy,undatedCopy].every(reply=>reply.ok===false&&reply.reason==='invalid_date')&&(await clipboard.readText())===copyMarker);
+ const beforeStaleQuery=requests.length;
+ const staleQueries=await Promise.all([collect(today),collectSite('hmp',today),collect(),collectSite('doctorville')]);
+ check('neither a stale nor a missing agenda date can start a site or batch query',
+  staleQueries.every(reply=>!reply.ok&&reply.reason==='invalid_date')&&requests.length===beforeStaleQuery&&!(await state()).scheduleUpdating);
+ check('Today immediately blocks copying until the agenda refreshes',await evaluate(`
+  document.getElementById('today').click();document.getElementById('copy').disabled`));
  await until(()=>evaluate(`document.querySelector('#schedule-title').textContent==='오늘 강의'`));
  check('Today button restores the selected Korean date and cached lectures',await until(()=>evaluate(`
   document.getElementById('query-date').value===${JSON.stringify(today)} && document.querySelectorAll('#lectures article').length===2`)));
 
- await evaluate('window.doctorGlean.collect()');
- await until(async()=>{const s=await state();return s.collection.running&&s.collection.site==='doctorville';});
- await evaluate('window.doctorGlean.openSite("keymedi")');
- check('opening another login window does not cancel an ongoing site query',(await state()).collection.running&&(await state()).collection.site==='doctorville');
- await evaluate('window.doctorGlean.finishLogin("keymedi")');
- check('finishing another login queues its query instead of cancelling the owner',(await state()).pendingQueries.some(row=>row.site==='keymedi'));
+ // In this temporary Linux profile the vault is empty. A successful remove
+ // still advances the real per-site account generation through the IPC.
+ const beforeAccountChange=requests.length;
+ delayedCatalog=Promise.withResolvers();
+ try{
+  await collect(today);
+  await until(()=>delayedCatalog.waiting);
+  await checkCopyHeld('running');
+  await clipboard.writeText(copyMarker);
+  check('the second account changes while the first site still owns the catalog',
+   (await state()).collection.site==='doctorville'&&(await evaluate('window.doctorGlean.removeCredential("keymedi")')).ok);
+ }finally{delayedCatalog.resolve();delayedCatalog=undefined;}
+ const changedAccount=await until(async()=>{const s=await state();return !s.collection.running&&!s.pendingQueries.length?s:null;});
+ check('a prior manual batch does not open or read Keymedi under a different account',
+  changedAccount.results.keymedi.reason==='cancelled'&&changedAccount.results.keymedi.stale&&
+  requests.slice(beforeAccountChange).some(row=>row.site==='doctorville')&&
+  !requests.slice(beforeAccountChange).some(row=>row.site==='keymedi'));
+ // Hold the first response until the second window has actually loaded. A
+ // finish request during its first navigation is intentionally rejected.
+ delayedCatalog=Promise.withResolvers();
+ try{
+  await collect(today);
+  await until(()=>delayedCatalog.waiting);
+  await evaluate('window.doctorGlean.openSite("keymedi")');
+  await until(async()=>{
+   const site=(await state()).sites.find(row=>row.id==='keymedi');
+   return site.open&&site.session.load==='ready'&&site.session.login==='authenticated';
+  });
+  check('opening another login window does not cancel an ongoing site query',(await state()).collection.running&&(await state()).collection.site==='doctorville');
+  const finished=await evaluate('window.doctorGlean.finishLogin("keymedi")');
+  check('finishing another login queues its query instead of cancelling the owner',finished.ok&&finished.queryStarted&&(await state()).pendingQueries.some(row=>row.site==='keymedi'));
+ }finally{delayedCatalog.resolve();delayedCatalog=undefined;}
  await until(async()=>{const s=await state();return !s.collection.running&&!s.pendingQueries.length&&s.results.keymedi?.events.length===1;},40000);
  check('queued login query completes after the original query',(await state()).collection.reason==='finished');
  await pause(250);
  control.setSize(800,1320);await pause(250);
  await control.webContents.executeJavaScript('window.scrollTo(0,0)');
  writeFileSync(new URL('../verification/catalog-preview-'+edition.id+'.png',import.meta.url),(await control.webContents.capturePage()).toPNG());
- await evaluate('window.doctorGlean.copySchedule()');
+ await evaluate('document.getElementById("copy").click();void 0');
+ await until(async()=>(await clipboard.readText())!==copyMarker);
  check('real clipboard receives compact schedule',(await clipboard.readText()).includes(syntheticClock.replace(':','')+' 닥빌 키메'));
+ check('the rendered date supplies its own saved memo',(await clipboard.readText()).endsWith('메모: SYNTHETIC_LOCAL_MEMO_EDIT'));
  check('clipboard starts with today’s confirmed answers',(await clipboard.readText()).startsWith('닥터빌 퀴즈 정답 2, 1, 3\n\n$ '));
  check('copy omits deselected sites',!(await clipboard.readText()).includes('미확인: 한미'));
+ const withMemo=await clipboard.readText();
+ check('the saved memo is visibly included by default',await evaluate(
+  '!document.getElementById("copy-memo-option").hidden&&document.getElementById("copy-memo").checked'));
+ await evaluate('document.getElementById("copy-memo").click();document.getElementById("copy").click()');
+ await until(async()=>(await clipboard.readText())!==withMemo);
+ const withoutMemo=await clipboard.readText();
+ check('excluding a saved memo preserves the date, quiz and every schedule line',
+  withoutMemo===withMemo.split('\n\n메모: ')[0]&&(await state()).options.memos[today]==='SYNTHETIC_LOCAL_MEMO_EDIT');
+ const obsolete=await evaluate(`window.doctorGlean.copySchedule(${JSON.stringify(today)},'SYNTHETIC_LOCAL_MEMO')`);
+ check('an old or arbitrary memo cannot replace the clipboard',
+  !obsolete.ok&&obsolete.reason==='memo_changed'&&(await clipboard.readText())===withoutMemo);
+ await evaluate('document.getElementById("copy-memo").click()');
  modes.doctorville='entry-ready';
  const entryBefore=(await state()).automation.entries.find(row=>row.key===seededKey);
- const preflight=await evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');
+ const entryScope=async()=>(await state()).automation.entries.find(row=>row.key===seededKey).actions.scope;
+ const preflightEntry=scope=>evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+','+JSON.stringify(scope)+')');
+ const requestEntry=(scope,readOnly)=>evaluate('window.doctorGlean.requestRegistration("entry",'+JSON.stringify(seededKey)+','+JSON.stringify(scope)+','+readOnly+')');
+ const oldScope=await entryScope(),beforeEntryAccountChange=requests.length;
+ await evaluate('window.doctorGlean.removeCredential("doctorville")');
+ check('stale entry actions cannot load a new account or submit a registration',
+  oldScope!==await entryScope()&&(await preflightEntry(oldScope)).reason==='entry_changed'&&
+  (await requestEntry(oldScope,false)).reason==='entry_changed'&&requests.length===beforeEntryAccountChange&&BrowserWindow.getAllWindows().length===1);
+ const preflight=await preflightEntry(await entryScope());
  const checked=(await state()).automation.entries.find(row=>row.key===seededKey);
  check('real control IPC provides a read-only entry preflight',preflight.ok&&checked.preflight?.status==='complete'&&!checked.preflight.attempted);
  check('preflight preserves the reservation and never dispatches its provider button',checked.status===entryBefore.status&&checked.attempts.length===0&&requests.every(request=>request.method==='GET'));
  check('control shows entry evidence and the read-only inspection result',await evaluate('document.getElementById("entry-results").textContent.includes("실제 클릭 없음")'));
  check('control shows the previous and verified start without replacing execution evidence',await evaluate('document.getElementById("entry-results").textContent.includes("23:40 → 23:50 · 예약 갱신")'));
- modes.doctorville='login';await evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');
+ modes.doctorville='login';await preflightEntry(await entryScope());
  check('preflight reports login need without credential submission',(await state()).automation.entries.find(row=>row.key===seededKey).preflight.status==='login'&&requests.every(request=>request.method==='GET'));
  modes.doctorville='normal';
  check('control separates retained clicks from this app session',await evaluate('document.getElementById("entry-results").textContent.includes("이번 프로그램 실행 후 PC 클릭 0회 · 시작 전 기록 5회")'));
+ {
+  const before=(await state()).automation,original=before.entries.find(job=>job.key===seededKey).preflight;
+  const firstRequest=requests.length;
+  delayedCatalog=Promise.withResolvers();
+  const pending=preflightEntry(await entryScope());
+  try{
+   await until(()=>delayedCatalog.waiting);
+   await evaluate('window.doctorGlean.setEntrySites([])');
+  }finally{delayedCatalog.resolve();delayedCatalog=undefined;}
+  const response=await pending;
+  await until(()=>evaluate(`[...document.querySelectorAll('#entry-results button')].some(b=>b.textContent==='사전 검사 · 클릭 없음'&&!b.disabled)`));
+  const changed=await state(),job=changed.automation.entries.find(row=>row.key===seededKey);
+  check('deselection during a pending inspection preserves the last receipt without any dispatch',
+   !response.ok&&response.reason==='cancelled'&&job.preflight.checkedAt===original.checkedAt&&job.preflight.status==='login'&&
+   job.status==='reserved'&&!job.entryAttempted&&requests.slice(firstRequest).every(row=>row.method==='GET'));
+  check('no selected sites disables batch inspection while leaving direct inspection available',
+   !changed.automation.automaticEntrySites.length&&await evaluate(`[...document.querySelectorAll('#entry-results button')].some(b=>b.textContent.startsWith('예정 예약 일괄')&&b.disabled)`));
+  await evaluate('window.doctorGlean.setEntrySites('+JSON.stringify(before.automaticEntrySites)+')');
+ }
  const batchResult=await evaluate('window.doctorGlean.preflightUpcoming()');
  check('batch inspection IPC and visible action remain read-only',batchResult.ok&&(await state()).automation.preflight.running===false&&requests.every(r=>r.method==='GET')&&await evaluate('document.getElementById("entry-results").textContent.includes("예정 예약 일괄 사전 검사")'));
  check('batch UI distinguishes processed counts from eligibility outcomes',await evaluate('document.getElementById("entry-results").textContent.includes("버튼 확인")&&document.getElementById("entry-results").textContent.includes("로그인 필요")'));
@@ -389,23 +689,40 @@ try{
   await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="회차 목록 새로고침").click()');await until(()=>evaluate('document.querySelector("#entry-report-select").options.length>0'));
   await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="선택 회차 미리보기").click()');await until(()=>evaluate('document.querySelector("#entry-report-preview").value.length>0'));
   check('developer UI presents sanitized text before enabling focus export',await evaluate('document.querySelector("#entry-report-preview").readOnly&&[...document.querySelectorAll("button")].find(b=>b.textContent==="미리본 보고서 저장").disabled===false'));
+  check('a developer selection change immediately clears the preview and disables exports',await evaluate(`(()=>{
+   const select=document.getElementById('entry-report-select');
+   select.selectedIndex=-1;select.dispatchEvent(new Event('change'));
+   const locked=label=>[...document.querySelectorAll('button')].find(button=>button.textContent===label).disabled;
+   return !document.getElementById('entry-report-preview').value&&!document.getElementById('entry-report-summary').textContent&&
+    locked('미리본 보고서 저장')&&locked('미리본 보고서 복사');
+  })()`));
  }else check('distribution report has no developer recorder state',!Object.hasOwn(JSON.parse(diagnostic),'developerDiagnostics'));
- check('single-site catalog action rejects arbitrary destinations',!(await evaluate('window.doctorGlean.collectSite("https://outside.example.invalid")')).ok);
+ check('single-site catalog action rejects arbitrary destinations',!(await collectSite('https://outside.example.invalid',today)).ok);
  const beforeDtalks=await state();modes.dtalks='calendar';
- await evaluate('window.doctorGlean.collectSite("dtalks")');
+ await collectSite('dtalks',today);
  const dtalksDone=await until(async()=>{const s=await state();return !s.collection.running&&s.results.dtalks?.checkedAt?s:null;});
  check('real Dtalks calendar reader retains checked date evidence through storage and IPC',dtalksDone.results.dtalks.scope==='calendar_checked'&&dtalksDone.results.dtalks.inspection.calendarDate===today&&dtalksDone.results.dtalks.events.length===1);
  check('retrying one site does not change selection or rerun previously checked sites',JSON.stringify(dtalksDone.sites.filter(s=>s.selected).map(s=>s.id))===JSON.stringify(beforeDtalks.sites.filter(s=>s.selected).map(s=>s.id))&&dtalksDone.results.doctorville.checkedAt===beforeDtalks.results.doctorville.checkedAt&&dtalksDone.results.keymedi.checkedAt===beforeDtalks.results.keymedi.checkedAt);
  modes.doctorville='login';modes.keymedi='login';
- await evaluate('window.doctorGlean.collect()');
+ await collect(today);
  const failed=await until(async()=>{const s=await state();return !s.collection.running&&s.results.keymedi.status==='login'?s:null;});
  check('failed refresh keeps same-day cached rows',failed.results.doctorville.stale&&failed.results.keymedi.stale);
  check('failed login not rewritten as success',failed.results.keymedi.status==='login');
  await evaluate(`window.doctorGlean.setDate(${JSON.stringify(tomorrow)})`);
  check('date switch never shows another day cache',Object.keys((await state()).results).length===0);
  modes.doctorville='normal';modes.keymedi='normal';
- await evaluate('window.doctorGlean.collect()');
+ await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
+ check('resume one daily task before a separate manual query',
+  (await evaluate("window.doctorGlean.setPaused(false,['hmp:capsule'],"+(await state()).resume.epoch+")")).ok);
+ await until(()=>evaluate("document.querySelector('#quick-scope').textContent.includes('한미 캡슐')"));
+ check('one resumed capsule grant names its possible claim and no lecture lookup',
+  await evaluate(`/수령 가능.*한미 캡슐/.test(document.querySelector('#quick').title)&&
+   !document.querySelector('#quick-scope').textContent.includes('강의 조회')`));
+ await collect(tomorrow);
  await until(async()=>{const s=await state();return s.collection.running;});
+ await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');
+ const manualQuery=await state();
+ check('retiring the last grant preserves the manual catalog request',manualQuery.paused&&manualQuery.collection.running);
  await evaluate('window.doctorGlean.cancelCollection()');
  await pause(1200);
  check('cancelled collection cannot become finished later',(await state()).collection.reason==='cancelled');
@@ -416,7 +733,7 @@ try{
  let applicationsCheckedAt=0;
  for(let round=0;round<2;round++){
   const before=(await state()).results.doctorville?.checkedAt??0;
-  await evaluate('window.doctorGlean.collectSite("doctorville")');
+  await collectSite('doctorville',today);
   await until(async()=>{const s=await state();return !s.collection.running&&s.results.doctorville?.checkedAt>before;});
   if(round===0)applicationsCheckedAt=(await state()).doctorvilleApplicationsCheckedAt;
  }
@@ -442,34 +759,146 @@ try{
  await evaluate('window.doctorGlean.setDate('+JSON.stringify(tomorrow)+')');
  control.close();check('closing control retains resident app',!control.isDestroyed());
  check('synthetic protocol only made catalog GET requests',requests.every(request=>request.method==='GET'));
- control.show();modes.doctorville='registration';await evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');
+ control.show();modes.doctorville='registration';await preflightEntry(await entryScope());
  await until(()=>evaluate('[...document.querySelectorAll("#entry-results button")].some(b=>b.textContent==="신청하기")'));
  check('missing registration exposes a real control action',(await state()).automation.entries.find(r=>r.key===seededKey).preflight.status==='not_registered');
  check('registration IPC rejects arbitrary targets before opening a provider',!(await evaluate('window.doctorGlean.requestRegistration("url","https://foreign.invalid/")')).ok&&registrationPostCount===0);
  const entryLedger=()=>existsSync(join(dataDirectory,'state-v1.json'))?readFileSync(join(dataDirectory,'state-v1.json'),'utf8'):null;
  const ledgerBeforeRegistration=entryLedger();
+ const missingStatus=await requestEntry(await entryScope(),true);
+ check('a status check without a previous receipt cannot apply even when an application is offered',
+  missingStatus.status==='unconfirmed'&&registrationPostCount===0&&!(await state()).registration.entries[seededKey]);
  await evaluate('[...document.querySelectorAll("#entry-results button")].find(b=>b.textContent==="신청하기").click()');
  await until(async()=>{const s=await state();return !s.registration.active&&s.registration.entries[seededKey]?.state==='confirmed';});
  const applicationWindow=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control));
  check('explicit application is durable before exactly one native provider POST',registrationPostCount===1&&registrationDurable);
  check('application uses a visible isolated site window',applicationWindow.isVisible()&&await applicationWindow.webContents.executeJavaScript('typeof require==="undefined"&&typeof doctorGlean==="undefined"'));
  check('registration confirmation is not an entry click or a cleared attempt ledger',entryLedger()===ledgerBeforeRegistration&&!(await state()).automation.entries.find(r=>r.key===seededKey).entryAttempted);
- const checkedRegistration=await evaluate('window.doctorGlean.requestRegistration("entry",'+JSON.stringify(seededKey)+')');
+ const checkedRegistration=await requestEntry(await entryScope(),true);
  check('the same application action becomes a read-only status check',checkedRegistration.status==='confirmed'&&registrationPostCount===1);
  const finishRegistration=windowMenus.get(applicationWindow).getMenuItemById('finish-registration');finishRegistration.click();
  await until(async()=>{const s=await state();return BrowserWindow.getAllWindows().length===1&&!s.collection.running&&!s.pendingQueries.length;});
  check('finishing a confirmed application preserves its reservation',registrationPostCount===1&&(await state()).automation.entries.find(r=>r.key===seededKey).status===entryBefore.status);
  check('registration state is scoped to this edition',existsSync(join(dataDirectory,'registration-attempts-v1.json')));
- modes.hmp='registration';await evaluate('window.doctorGlean.setDate('+JSON.stringify(today)+')');await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');await evaluate('window.doctorGlean.collectSite("hmp")');
+ modes.hmp='agenda';await evaluate('window.doctorGlean.setDate('+JSON.stringify(today)+')');await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');await collectSite('hmp',today);
+ await until(async()=>{const s=await state();return !s.scheduleUpdating&&s.results.hmp?.events.length===2;},40000);
+ await until(()=>evaluate('!document.getElementById("copy").disabled&&document.getElementById("lectures").textContent.includes("13:40")'));
+ await evaluate('document.getElementById("copy").click()');
+ const copiedStarts=await until(async()=>{const text=await clipboard.readText();return text.includes('한미(')?text:null;});
+ check('the clipboard preserves both exact Hanmi starts from the rendered agenda',
+  copiedStarts.includes('1240 한미(미신청)')&&copiedStarts.includes('1340 한미(미신청)')&&!copiedStarts.includes('1310 한미'));
+ modes.hmp='registration';await collectSite('hmp',today);
  const hmpCatalog=await until(async()=>{const s=await state();return !s.collection.running&&s.results.hmp?.events.some(e=>e.registrationStatus==='not_registered')?s:null;},40000);
+ const originalKey=hmpCatalog.registration.lectureKeys[hmpCatalog.results.hmp.events.find(e=>e.registrationStatus==='not_registered').id];
+ const catalogFile=join(dataDirectory,'catalog-v1.json');
+ const applicationButton='[...document.querySelectorAll("#lectures article")].find(row=>row.textContent.includes("합성 한미 신청 강의"))?.querySelector("button")';
+ await until(()=>evaluate(applicationButton+'?.disabled===false'));
+ const beforeDateEdit=requests.length;
+ await evaluate(`(()=>{
+  const input=document.getElementById('query-date');
+  input.value='';input.dispatchEvent(new Event('change'));
+  ${applicationButton}.click();
+ })()`);
+ check('a partial date edit cannot open an application for the previous date',
+  await evaluate(applicationButton+'.disabled')&&requests.length===beforeDateEdit&&BrowserWindow.getAllWindows().length===1);
+ await evaluate("document.getElementById('query-date').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+ check('restoring the same date restores the existing application control',
+  await evaluate(applicationButton+'.disabled===false')&&(await state()).date===today);
+ renameSync(catalogFile,catalogFile+'.old');mkdirSync(catalogFile);
+ try{
+  await collectSite('hmp',today);
+  const failed=await until(async()=>{const s=await state();return !s.collection.running&&s.collection.reason==='storage_error'?s:null;},40000);
+  await until(()=>evaluate(applicationButton+'?.disabled'));
+  check('failed storage keeps previous HMP lectures visible without enabling an application',
+   failed.results.hmp.stale&&failed.results.hmp.reason==='storage_error'&&failed.results.hmp.events.length===hmpCatalog.results.hmp.events.length);
+  const before=requests.length,denied=await evaluate('window.doctorGlean.requestRegistration("catalog",'+JSON.stringify(originalKey)+')');
+  check('an earlier HMP application key cannot open a page or send a request after a failed save',
+   denied.reason==='registration_unavailable'&&requests.length===before&&hmpRegistrationPosts===0&&BrowserWindow.getAllWindows().length===1);
+  await evaluate(`window.doctorGlean.copySchedule(${JSON.stringify(today)})`);
+  check('copied schedule marks the previous HMP list as unconfirmed after a failed save',(await clipboard.readText()).includes('저장된 목록: 한미'));
+ }finally{rmdirSync(catalogFile);renameSync(catalogFile+'.old',catalogFile);}
+ await collectSite('hmp',today);
+ await until(async()=>{const s=await state();return !s.collection.running&&!s.results.hmp.stale&&await evaluate(applicationButton+'?.disabled===false');},40000);
+ const catalogOffer=async()=>{
+  const s=await state(),event=s.results.hmp.events.find(e=>e.registrationStatus==='not_registered');
+  return s.registration.lectureKeys[event.id];
+ };
+ const refreshedOffer=await catalogOffer(),beforeStaleOffer=requests.length;
+ const requestOffer=key=>evaluate('window.doctorGlean.requestRegistration("catalog",'+JSON.stringify(key)+')');
+ check('a replaced listing cannot use an earlier application button',
+  refreshedOffer!==originalKey&&(await requestOffer(originalKey)).reason==='registration_unavailable');
+ await evaluate('window.doctorGlean.removeCredential("hmp")');
+ const currentOffer=await catalogOffer();
+ check('the same listing under a new account rejects the old button before opening a page',
+  currentOffer!==refreshedOffer&&(await requestOffer(refreshedOffer)).reason==='registration_unavailable'&&
+  requests.length===beforeStaleOffer&&hmpRegistrationPosts===0&&BrowserWindow.getAllWindows().length===1);
  check('unregistered HMP catalog offers application before creating an entry reservation',!hmpCatalog.automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59')&&await evaluate('[...document.querySelectorAll("#lectures article")].some(row=>row.textContent.includes("합성 한미 신청 강의")&&[...row.querySelectorAll("button")].some(b=>b.textContent==="신청하기"))'));
  await evaluate('window.doctorGlean.setFeature("entry",true)');
+ // Keep the visible, unconfirmed application open, then stop during its
+ // native close handler. A late flush cannot grant a new collection.
+ modes.hmp='registration-offline';
+ const offlineApplication=await requestOffer(currentOffer);
+ const offlineWindow=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control));
+ const cookies=offlineWindow.webContents.session.cookies,flush=cookies.flushStore;
+ const started=Promise.withResolvers(),releaseFlush=Promise.withResolvers();
+ cookies.flushStore=()=>{started.resolve();return releaseFlush.promise;};
+ let beforeClose;
+ try{
+  offlineWindow.close();await started.promise;
+  beforeClose=requests.length;
+  await evaluate('window.doctorGlean.setPaused(true)');
+ }finally{cookies.flushStore=flush;releaseFlush.resolve();}
+ await until(()=>offlineWindow.isDestroyed());
+ const afterClose=await state();
+ check('a stop during registration close keeps the pending session flush from starting a new read',
+  !offlineApplication.ok&&hmpRegistrationPosts===0&&!afterClose.collection.running&&!afterClose.pendingQueries.length&&requests.length===beforeClose);
+ modes.hmp='registration';
+ // A native close is asynchronous. The initial GET may complete before
+ // cookies are flushed, but it must not cause a new application click.
+ delayedApplication=Promise.withResolvers();
+ const opening=requestOffer(await catalogOffer());
+ const hold=Promise.withResolvers();
+ let saving=false;
+ try{
+  await until(()=>delayedApplication.waiting);
+  const pendingWindow=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control));
+  cookies.flushStore=()=>{saving=true;return hold.promise;};
+  pendingWindow.close();await until(()=>saving);
+  delayedApplication.resolve();
+  const stopped=await opening;
+  check('closing a loading HMP application prevents the original button click before the native window is destroyed',
+   stopped.reason==='cancelled'&&!pendingWindow.isDestroyed()&&hmpRegistrationPosts===0);
+ }finally{cookies.flushStore=flush;hold.resolve();delayedApplication.resolve();delayedApplication=undefined;}
+ await until(async()=>{const s=await state();return BrowserWindow.getAllWindows().length===1&&!s.collection.running&&!s.pendingQueries.length;});
  await evaluate('[...document.querySelectorAll("#lectures article")].find(row=>row.textContent.includes("합성 한미 신청 강의")).querySelector("button").click()');
  await until(async()=>{const s=await state();return !s.registration.active&&Object.values(s.registration.lectures).some(r=>r?.site==='hmp'&&r.state==='confirmed');});
  check('HMP catalog uses its fixed lecture identity and one durable original POST',hmpRegistrationPosts===1&&hmpRegistrationDurable);
- const hmpApplication=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control));windowMenus.get(hmpApplication).getMenuItemById('finish-registration').click();
+ const hmpApplication=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control)),beforeFinish=requests.length;
+ await hmpApplication.webContents.executeJavaScript('void window.open("about:blank")');
+ const popup=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control&&w!==hmpApplication));
+ windowMenus.get(hmpApplication).getMenuItemById('finish-registration').click();
  await until(async()=>{const s=await state();return BrowserWindow.getAllWindows().length===1&&!s.collection.running&&!s.pendingQueries.length&&s.automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59');},40000);
  check('fresh HMP enrollment creates a normal unattempted reservation without entering the lecture',(await state()).automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59'&&e.status==='reserved'&&!e.entryAttempted)&&hmpRegistrationPosts===1);
+ const followups=requests.slice(beforeFinish).filter(row=>row.site==='hmp');
+ check('HMP enrollment waits for the last site popup to close before the catalog refresh',
+  popup.isDestroyed()&&(await state()).results.hmp.reason!=='manual_view_open');
+ check('finishing HMP registration makes one status read and one catalog read with no second submit',
+  followups.length===2&&followups.every(row=>row.method==='GET')&&hmpRegistrationPosts===1);
+ const nextEntry=(await state()).automation.entries.find(row=>row.site==='hmp'&&row.time==='23:59');
+ const targetArgs=JSON.stringify(nextEntry.key)+','+JSON.stringify(nextEntry.actions.scope);
+ const previousKey=JSON.stringify(seededStore.entryKey(historicalEvent));
+ const beforeEdits=requests.length;
+ check('reservation edits require the current target and cannot replace a recorded click or reset a pending job',
+  !(await evaluate(`window.doctorGlean.cancelEntry(${previousKey},${JSON.stringify(nextEntry.actions.scope)})`)).ok&&
+  !(await evaluate(`window.doctorGlean.cancelEntry(${JSON.stringify(nextEntry.key)})`)).ok&&
+  !(await evaluate(`window.doctorGlean.retryEntry(${targetArgs})`)).ok);
+ const manualRecord=`[...document.querySelectorAll('#entry-results article')].find(row=>row.textContent.includes('합성 한미 신청 강의'))`;
+ await until(()=>evaluate(`!!${manualRecord}`));
+ await evaluate(`[...${manualRecord}.querySelectorAll('button')].find(b=>b.textContent==='직접 입장했어요').click()`);
+ await until(async()=>(await state()).automation.entries.find(row=>row.key===nextEntry.key)?.status==='manual_clicked');
+ check('a delayed cancel leaves a newly recorded manual entry intact and makes no requests',
+  !(await evaluate(`window.doctorGlean.cancelEntry(${targetArgs})`)).ok&&requests.length===beforeEdits&&
+  (await state()).automation.entries.find(row=>row.key===nextEntry.key).status==='manual_clicked');
  await evaluate('window.doctorGlean.setFeature("entry",false)');
  // Exercise both stop controls on the temporary profile. A directory at the
  // destination rejects atomic replacement even on a privileged test runner.
@@ -482,6 +911,7 @@ try{
   dialog.showMessageBox=async options=>{warnings.push(options);return {response:0};};
   for(const fromTray of [false,true]){
    check('HMP selection allowed without a risk prompt '+fromTray,(await resumeHmp()).ok&&warnings.length===0);
+   check('an explicit new approval clears the previous stop marker '+fromTray,!existsSync(decision+'.paused'));
    const epoch=(await state()).resume.epoch;
    const files=[ledgerPath,decision];
    for(const path of files){renameSync(path,path+'.saved');mkdirSync(path);}
@@ -489,8 +919,15 @@ try{
     if(fromTray)trayStop();
     else check('management IPC reports both failed writes',(await evaluate('window.doctorGlean.setPaused(true)')).reason==='pause_not_saved');
     const stopped=await state();
+    check('locked stop files leave an independent empty stop marker '+fromTray,
+     readFileSync(decision+'.paused').length===0);
     check('dual failure stops active work and warns of restart risk '+fromTray,stopped.paused&&!stopped.resume.active.length&&
      stopped.resume.epoch!==epoch&&warnings.length===1&&warnings.pop().detail.includes('다시 시작하면'));
+    await until(()=>evaluate("document.querySelector('#pause-warning').getClientRects().length>0"));
+    check('the stop warning persists outside the native dialog and blocks a fresh resume '+fromTray,
+     stopped.resume.pauseSaveError==='pause_not_saved'&&(await resumeHmp()).reason==='pause_not_saved'&&
+     await evaluate(`document.querySelector('#pause-warning').textContent.includes('다시 시작하면')&&
+      document.querySelector('#resume').disabled&&document.querySelector('#run-state').textContent.includes('저장 오류')`));
    }finally{
     for(const path of files){rmdirSync(path);renameSync(path+'.saved',path);}
    }
@@ -498,8 +935,40 @@ try{
    else await evaluate('window.doctorGlean.setPaused(true)');
    check('retry persists full stop and retires the old approval '+fromTray,
     JSON.parse(readFileSync(ledgerPath,'utf8')).paused&&JSON.parse(readFileSync(decision,'utf8')).keys.length===0);
+   await until(()=>evaluate("document.querySelector('#pause-warning').hidden&&!document.querySelector('#resume').disabled"));
+   check('successful stop retry clears the restart warning and leaves the marker until resume '+fromTray,
+    !(await state()).resume.pauseSaveError&&existsSync(decision+'.paused'));
   }
-  for(const change of ['hide','settings','stop']){
+  await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
+  check('an enabled daily task can be selected alongside a catalog query',
+   (await evaluate("window.doctorGlean.setPaused(false,['hmp:catalog','hmp:capsule'],"+(await state()).resume.epoch+")")).ok);
+  await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');
+  await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
+  const reduced=await state();
+  check('restoring a feature does not restore its former approval in memory or on disk',
+   !reduced.paused&&reduced.resume.active.join(',')==='hmp:catalog'&&JSON.parse(readFileSync(decision,'utf8')).keys.join(',')==='hmp:catalog');
+  await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');
+  await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi"])');
+  check('removing the last active selection pauses automation and clears the saved decision',
+   (await state()).paused&&JSON.parse(readFileSync(decision,'utf8')).keys.length===0);
+  await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');
+  for(const both of [false,true]){
+   await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
+   check('resume before a failed scope reduction '+both,
+    (await evaluate("window.doctorGlean.setPaused(false,['hmp:catalog','hmp:capsule'],"+(await state()).resume.epoch+")")).ok);
+   const files=both?[decision,ledgerPath]:[decision];
+   for(const path of files){renameSync(path,path+'.saved');mkdirSync(path);}
+   try{
+    const saved=await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');
+    check('saved settings and a separate stop warning survive a failed decision write '+both,
+     saved.ok&&!saved.state.automation.features.dailyClaim&&saved.state.paused&&!saved.state.resume.active.length&&warnings.length===1&&
+     (both?warnings.pop().detail.includes('다시 시작하면'):warnings.pop().message.includes('재개 목록')));
+   }finally{
+    for(const path of files){rmdirSync(path);renameSync(path+'.saved',path);}
+   }
+   trayStop();
+  }
+  for(const change of ['hide','settings','restore','stop']){
    let answer;
    dialog.showMessageBox=()=>new Promise(resolve=>{answer=resolve;});
    const pending=evaluate("window.doctorGlean.setPaused(false,['doctorville:catalog','hmp:catalog'],"+(await state()).resume.epoch+")");
@@ -507,6 +976,10 @@ try{
    check('no concurrent resume during warning '+change,!(await resumeHmp()).ok);
    if(change==='hide'){control.hide();control.show();}
    if(change==='settings')await evaluate('window.doctorGlean.selectSites(["hmp","keymedi"])');
+   if(change==='restore'){
+    await evaluate('window.doctorGlean.selectSites(["hmp","keymedi"])');
+    await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');
+   }
    if(change==='stop')trayStop();
    answer({response:1});
    check('stale approval cannot resume mixed selection after '+change,!(await pending).ok&&(await state()).paused);
@@ -542,11 +1015,60 @@ try{
  await until(()=>BrowserWindow.getAllWindows().length===1);
  await weekendCases({application,temporary,check});
  check('weekend acceptance releases all synthetic provider windows',BrowserWindow.getAllWindows().length===1);
+ await evaluate(`window.doctorGlean.setDate(${JSON.stringify(today)})`);
+ await until(()=>evaluate(`document.getElementById('memo-date').dateTime===${JSON.stringify(today)}`));
+ await evaluate(`(()=>{
+  const input=document.getElementById('date-memo');
+  input.value='SYNTHETIC_OVERNIGHT';input.dispatchEvent(new Event('input'));
+ })()`);
+ const beforeMidnight=requests.length;
+ offset=kstInstant(tomorrow,'00:01')-wallClock();
+ await until(()=>evaluate(`document.getElementById('query-date').min===${JSON.stringify(tomorrow)}`),5000);
+ check('an idle control follows KST midnight without a focus change or site request',
+  requests.length===beforeMidnight&&await evaluate(`document.getElementById('query-date').value===${JSON.stringify(tomorrow)} &&
+   document.getElementById('memo-date').dateTime===${JSON.stringify(tomorrow)} &&
+   document.getElementById('medigate-month').dateTime===${JSON.stringify(tomorrow.slice(0,7))}`));
+ check('the new day starts without showing the previous preflight batch in the control or its report',
+  !(await state()).automation.preflight&&
+  !JSON.parse((await evaluate('window.doctorGlean.previewReport()')).text).automation.preflight&&
+  await evaluate(`document.getElementById('entry-results').textContent.includes('예정 예약을 최대 40건')`));
+ check('midnight keeps the expired memo available for copying without saving it',
+  await evaluate(`document.getElementById('date-memo').value==='' && document.getElementById('save-memo').disabled &&
+   !document.getElementById('expired-memo').hidden && document.getElementById('expired-memo-text').value==='SYNTHETIC_OVERNIGHT'`) &&
+  (await state()).options.memos[today]!=='SYNTHETIC_OVERNIGHT');
+ {
+  // These failures intentionally make the automation store unusable until a restart.
+  // Exercise each store independently in the two packaged control windows.
+  await evaluate('window.doctorGlean.selectSites(["hmp"])');
+  assert.equal((await resumeHmp()).ok,true);
+  const broken=join(dataDirectory,edition.developer?'workflows-v1.json':'pc-options-v1.json');
+  const previous=readFileSync(broken);
+  let rejected;
+  renameSync(broken,broken+'.saved');mkdirSync(broken);
+  try{
+   rejected=await evaluate(edition.developer?'window.doctorGlean.setFeature("dailyClaim",false)':
+    `window.doctorGlean.saveMemo(${JSON.stringify(tomorrow)},"SYNTHETIC_REJECTED")`);
+  }finally{rmdirSync(broken);renameSync(broken+'.saved',broken);}
+  const stopped=await state();
+  check('a failed settings write durably retires the current grant and preserves the previous data',
+   rejected.reason==='automation_storage_error'&&stopped.paused&&stopped.automation.storageUnavailable&&
+   !stopped.resume.active.length&&readFileSync(broken).equals(previous)&&
+   JSON.parse(readFileSync(join(dataDirectory,'state-v1.json'),'utf8')).paused&&
+   JSON.parse(readFileSync(join(dataDirectory,'resume-selection-v1.json'),'utf8')).keys.length===0);
+  check('restoring file access cannot resume the failed process or silently grant the previous choice',
+   (await resumeHmp()).reason==='automation_storage_error'&&(await state()).paused&&requests.length===beforeMidnight);
+  await until(()=>evaluate(`document.getElementById('resume').disabled`),5000);
+  check('storage failure guidance leaves the full stop action available',await evaluate(`
+   !document.getElementById('stop').disabled&&document.getElementById('run-state').textContent.includes('저장 오류')&&
+   document.getElementById('resume-summary').textContent.includes('전체 중지')`)&&
+   (await evaluate('window.doctorGlean.setPaused(true)')).ok);
+ }
  mkdirSync(new URL('../verification/',import.meta.url),{recursive:true});
  writeFileSync(resultFile,JSON.stringify({schemaVersion:1,edition:edition.id,version:appMetadata.version,runtime:{platform:process.platform,electron:process.versions.electron,chromium:process.versions.chrome},environment:'Linux Electron 45 with virtual X display and synthetic HTTPS',osSandboxVerified:false,windowsVerified:false,authenticatedProviderVerified:false,checks:checks.length,passed:checks,requests:requests.length},null,2)+'\n');
  console.log('ELECTRON_CATALOG_PASS:'+checks.length);
  clearTimeout(exitTimer);app.quit();
 }catch(error){console.error('ELECTRON_CATALOG_FAIL:'+error.stack);clearTimeout(exitTimer);for(const window of BrowserWindow.getAllWindows())window.destroy();app.exit(1);}
+finally{offset=0;Date.now=wallClock;}
 app.on('quit',()=>{if(!process.env.DOCTOR_GLEAN_PC_TEST_APP_DATA)try{rmSync(temporary,{recursive:true,force:true});}catch{}});
 }
 run().catch(error=>{console.error('ELECTRON_CATALOG_FAIL:'+error.stack);app.exit(1);});

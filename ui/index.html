@@ -26,6 +26,7 @@
         <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">설정·도움말</button>
       </div>
     </nav>
+    <p id="pause-warning" role="alert" hidden></p>
     <p id="message" role="status" aria-live="polite"></p>
     <section id="panel-agenda" role="tabpanel" aria-labelledby="tab-agenda" class="app-panel">
       <p id="date" class="agenda-date"></p>
@@ -37,16 +38,27 @@
       <div class="agenda-toolbar">
         <div class="query-controls">
           <button id="today" type="button">오늘</button>
-          <input id="query-date" type="date" aria-label="조회 날짜">
+          <div class="date-selector" role="group" aria-label="일정 날짜 선택">
+            <button id="previous-day" type="button" aria-label="이전 날짜" disabled></button>
+            <input id="query-date" type="date" aria-label="조회 날짜" aria-describedby="query-date-feedback">
+            <button id="next-day" type="button" aria-label="다음 날짜" disabled></button>
+          </div>
           <button id="collect" class="primary" type="button">강의 조회</button>
           <button id="cancel" type="button" hidden>조회 중지</button>
         </div>
         <div class="agenda-actions">
-          <button id="quick" type="button" title="오늘 강의를 조회하고, 후다닥·종근당은 자동 복구를 허용한 저장 계정의 로그인 상태도 확인해요.">오늘 한 번에 실행</button>
+          <button id="quick" type="button" aria-describedby="quick-scope" title="재개한 강의 조회와 일일 작업을 실행해요. 허용한 출석과 수령도 포함돼요.">오늘 한 번에 실행</button>
           <button id="copy" type="button">간략 목록 복사</button>
         </div>
       </div>
-      <p id="progress" role="status" aria-live="polite"></p>
+      <p id="query-date-feedback" role="status" hidden></p>
+      <p id="quick-scope" class="muted"></p>
+      <div class="agenda-progress">
+        <p id="progress" role="status" aria-live="polite"></p>
+        <label id="copy-memo-option" hidden>
+          <input id="copy-memo" type="checkbox" checked>저장 메모 포함
+        </label>
+      </div>
       <section class="agenda-card" aria-labelledby="schedule-title">
         <div class="agenda-columns" aria-hidden="true"><span>시작</span><span>강의</span><span>사이트</span></div>
         <div id="lectures"></div>
@@ -99,7 +111,13 @@
         <h3>자동 입장 사이트</h3><div id="entry-sites" class="features"></div><p class="muted">조회 후 오늘 예약을 갱신해요. 클릭·강의창 이동·재생 확인은 각각 기록해요. 한미는 시작·25분에 입장하고, 25분 회차의 명확한 실패 때만 35분에 한 번 더 확인해요. 후다닥·디톡스·닥플은 직접 열기와 조회를 이용할 수 있어요.</p>
       </details>
       <section class="schedule"><h2>오늘 자동 입장 예약·실행</h2><div id="entry-results"></div><p id="lounge-result" class="muted"></p></section>
-      <section class="control section-space"><div class="section-heading"><h2>오늘 출석·퀴즈·브랜드관</h2><button id="daily-check" type="button">상태만 확인</button></div><p id="daily-progress" role="status"></p><div id="daily-selection" class="features"></div><div id="daily-results"></div></section>
+      <section class="control section-space">
+        <div class="section-heading"><h2>오늘 출석·퀴즈·브랜드관</h2><button id="daily-check" type="button" aria-describedby="daily-scope">상태만 확인</button></div>
+        <p id="daily-scope" class="muted">상태 확인은 아래 선택과 관계없이 출석·캡슐·퀴즈를 조회해요. 브랜드관은 제외하고 로그인이나 참여 요청은 제출하지 않아요.</p>
+        <p id="daily-progress" role="status"></p>
+        <div id="daily-selection" class="features"></div>
+        <div id="daily-results"></div>
+      </section>
     </section>
     <section id="panel-sites" role="tabpanel" aria-labelledby="tab-sites" class="app-panel" hidden>
       <h2 class="panel-title">사이트·계정</h2>
@@ -116,7 +134,17 @@
         <p id="windows-startup-help" class="muted">로그인하면 앱이 알림 영역에서 시작해요. 강의·출석은 기존 자동 실행 설정을 따라요.</p>
         <p id="windows-startup-status" role="status" hidden></p>
       </div>
-      <details class="control"><summary>날짜 메모</summary><textarea id="date-memo" maxlength="2000" rows="3" aria-label="선택 날짜 메모"></textarea><button id="save-memo" type="button">메모 저장</button></details>
+      <details class="control">
+        <summary>날짜 메모 · <time id="memo-date"></time></summary>
+        <p class="muted">간략 목록에는 이 날짜에 저장한 메모만 포함돼요. 메모를 빼려면 강의 일정에서 ‘저장 메모 포함’을 해제하세요.</p>
+        <textarea id="date-memo" maxlength="2000" rows="3" aria-label="선택 날짜 메모" aria-describedby="memo-date memo-feedback" disabled></textarea>
+        <button id="save-memo" type="button" disabled>메모 저장</button>
+        <span id="memo-feedback" role="status"></span>
+        <div id="expired-memo" hidden>
+          <p id="expired-memo-label"></p>
+          <textarea id="expired-memo-text" rows="3" aria-labelledby="expired-memo-label" readonly></textarea>
+        </div>
+      </details>
       <details class="control"><summary>닥터빌 설문</summary>
         <div class="features">
           <label>설문 개시 확인 <select id="survey-mode"><option value="off">끄기</option><option value="economy">절약 · 강의당 1회</option><option value="balanced">균형 · 강의당 3회</option><option value="active">적극 · 강의당 5회</option><option value="experiment">실험 · 강의당 8회</option></select></label>
@@ -127,11 +155,15 @@
         <p id="survey-status" role="status"></p><div id="survey-results"></div>
       </details>
       <details class="control"><summary>메디게이트 월간 수강 집계</summary>
-        <label>이번 달 행사 주소 <input id="medigate-counter-page" type="url" placeholder="https://www.medigate.net/event/…"></label>
-        <button id="save-medigate-counter-page" type="button">저장</button>
+        <label><time id="medigate-month"></time> 행사 주소 <input id="medigate-counter-page" type="url" placeholder="https://www.medigate.net/event/…" aria-describedby="medigate-counter-feedback" disabled></label>
+        <button id="save-medigate-counter-page" type="button" disabled>저장</button>
+        <p id="medigate-counter-feedback" role="status"></p>
         <p class="muted">공식 페이지를 자동으로 찾지 못하면 이번 달 행사 주소를 입력해 주세요. 빈 값으로 저장하면 자동 확인으로 돌아갑니다.</p>
       </details>
-      <div class="control"><label>앱 데이터 사용 <select id="data-mode"><option value="always">항상 허용</option><option value="wifi">Wi-Fi에서만 허용</option><option value="off">모두 끄기</option></select></label><p id="data-mode-status" role="status"></p></div>
+      <div class="control"><label>앱 데이터 사용 <select id="data-mode" aria-describedby="data-mode-status"><option value="always">항상 허용</option><option value="wifi">Wi-Fi에서만 허용</option><option value="off">모두 끄기</option></select></label>
+        <p id="data-mode-status" role="status"></p>
+        <button id="data-mode-retry" type="button" hidden>모두 끄기 다시 저장</button>
+      </div>
       <details class="control"><summary>로컬 사용량 진단</summary><p id="usage-status"></p><div id="survey-usage"></div><button id="usage-toggle" type="button">7일간 기록</button> <button id="usage-delete" type="button">기록 삭제</button></details>
       <footer><span id="version"></span><button id="terms-open" type="button">이용약관</button><button id="report" class="text-button" type="button">오류보고 저장</button><button id="lounge-notice-open" type="button">업데이트 내역</button><button id="update-check" type="button">PC 업데이트 확인</button><button id="update-install" type="button" hidden>다운로드·업데이트</button><button id="update-zip" type="button" hidden>받아 둔 패치 ZIP 설치</button><button id="update-page" type="button" hidden>공식 배포 페이지 열기</button><p id="update-result" role="status"></p><button id="quit" type="button">프로그램 종료</button><p>X는 트레이에 숨기기예요. 업데이트는 버튼을 누를 때만 진행해요.</p></footer>
     </section>
@@ -159,7 +191,7 @@
   </dialog>
   <dialog id="resume-dialog" aria-labelledby="resume-title" aria-describedby="resume-help">
     <h2 id="resume-title">재개할 작업 선택</h2>
-    <p id="resume-help">기존 설정에서 켜 둔 작업만 표시합니다. 선택은 앱을 다시 열어도 유지됩니다. 전체 중지 후에는 다시 선택해 주세요.</p>
+    <p id="resume-help">설정에서 켜 둔 작업만 표시해요. 앱을 다시 열어도 선택은 유지돼요. 설정에서 작업을 끄면 재개 목록에서도 빠져요. 다시 실행하려면 전체 중지 후 새로 선택해 주세요.</p>
     <p class="muted">입장만 선택하면 새 강의 조회와 자동 로그인은 계속 중지됩니다. 필요한 작업을 함께 선택하세요.</p>
     <div id="resume-choices"></div>
     <p id="resume-feedback" role="status"></p>
@@ -198,7 +230,17 @@
     </div>
     <button id="terms-close" type="button" hidden>닫기</button>
   </dialog>
-  <dialog id="report-dialog"><h2>오류보고 미리보기</h2><p>버전·작업 상태와 시도 결과를 확인해 주세요. 복사·저장은 현재 미리 본 내용을 사용해요.</p><textarea id="report-preview" rows="18" readonly aria-label="오류보고 미리보기"></textarea><div class="query-controls"><button id="report-copy" type="button">복사</button><button id="report-save" type="button">TXT 저장</button><button id="report-close" type="button">닫기</button></div></dialog>
+  <dialog id="report-dialog" aria-labelledby="report-title">
+    <h2 id="report-title">오류보고 미리보기</h2>
+    <p>버전·작업 상태와 시도 결과를 확인해 주세요. 복사·저장은 현재 미리 본 내용을 사용해요.</p>
+    <textarea id="report-preview" rows="18" readonly aria-label="오류보고 미리보기"></textarea>
+    <p id="report-status" role="status"></p>
+    <div class="query-controls">
+      <button id="report-copy" type="button">복사</button>
+      <button id="report-save" type="button">TXT 저장</button>
+      <button id="report-close" type="button">닫기</button>
+    </div>
+  </dialog>
   <dialog id="credential-dialog" aria-labelledby="credential-title">
     <h2 id="credential-title">계정 저장·복구</h2><p id="credential-storage"></p><p id="credential-saved"></p>
     <p id="credential-site-wait" role="status" hidden></p>

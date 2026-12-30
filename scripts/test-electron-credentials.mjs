@@ -34,6 +34,67 @@ const inputs={
 const shell=body=>'<!doctype html><html><meta charset="utf-8"><body>'+body+'</body></html>';
 async function run(){
  await app.whenReady();
+ // Use the real dialog and renderer without a privileged bridge or a saved credential.
+ const controls=new BrowserWindow({show:false,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
+ try{
+  const html=readFileSync(new URL('../ui/index.html',import.meta.url),'utf8').replace(/<script [^>]*><\/script>/g,'');
+  writeFileSync(join(root,'index.html'),html);
+  for(const asset of ['credential-view.js','style.css'])writeFileSync(join(root,asset),readFileSync(new URL('../ui/'+asset,import.meta.url)));
+  await controls.loadFile(join(root,'index.html'));
+  const result=await controls.webContents.executeJavaScript(`(async()=>{
+   const {setupCredentials,renderCredentials,openCredential}=await import('./credential-view.js');
+   const saved={site:'docple',automatic:true},writes=[],settingErrors=[];
+   let available=true;
+   const refresh=()=>renderCredentials({sites:[{id:'docple',name:'닥플'}],dataAccess:{allowed:true},
+    credentials:{vault:{available,sites:[saved]},settingErrors,results:[],attempts:{}}});
+   setupCredentials({cancelCredential(){},setCredentialAutomatic(site,value){
+    writes.push([site,value]);
+    if(writes.length===3){
+     available=false;
+     settingErrors.push({site,status:'storage_error',action:'disable',ok:false,reason:'credential_storage_error'});
+     return settingErrors[0];
+    }
+    settingErrors.length=0;saved.automatic=value;return {ok:true};
+   }},refresh);
+   refresh();openCredential('docple');
+   const toggle=document.getElementById('credential-enable'),values=[];
+   for(let i=0;i<2;i++){
+    toggle.click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    values.push(toggle.checked);
+   }
+   const id=document.getElementById('credential-id'),password=document.getElementById('credential-password');
+   const consent=document.getElementById('credential-new-automatic');
+   id.value='SYNTHETIC_ACCOUNT';password.value='SYNTHETIC_PASSWORD';consent.checked=true;
+   refresh();
+   const preserved=!!id.value&&!!password.value&&consent.checked;
+   toggle.click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   const cleared=!id.value&&!password.value&&!consent.checked&&id.disabled&&password.disabled&&consent.disabled&&
+    document.getElementById('credential-form').hidden;
+   document.getElementById('credential-close').click();openCredential('docple');
+   const notice=document.getElementById('credential-saved');
+   const retry=toggle.checked&&!toggle.disabled&&notice.textContent.includes('이전 설정')&&
+    document.getElementById('credential-save').disabled&&document.getElementById('credential-recover').disabled;
+   toggle.click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   return {writes,values,retry,preserved,cleared,revoked:!toggle.checked&&toggle.disabled&&!notice.textContent.includes('이전 설정')};
+  })()`);
+  check('the saved account toggle sends the newly selected consent both ways',JSON.stringify(result.writes.slice(0,2))==='[["docple",false],["docple",true]]');
+  check('the busy redraw leaves the account toggle on the confirmed choice',JSON.stringify(result.values)==='[false,true]');
+  check('replacement credentials survive an ordinary redraw but are cleared immediately if protection fails',result.preserved&&result.cleared);
+  check('failed opt-out remains visible on reopen while protected account reads stay disabled',result.retry);
+  check('retry only revokes the previous choice and cannot re-enable automatic login',result.revoked&&
+   JSON.stringify(result.writes.slice(2))==='[["docple",false],["docple",false]]');
+ }finally{controls.destroy();}
+ // A new WebContents can report no URL and no main-frame load before navigation starts.
+ const initialPartition='uncommitted-'+randomUUID(),login='https://www.dtalks.kr/login.do';
+ await session.fromPartition(initialPartition).protocol.handle('https',()=>new Response(shell(inputs.dtalks),{headers:{'content-type':'text/html; charset=utf-8'}}));
+ const initial=new AutomationPage('dtalks',new AbortController().signal,{...remotePreferences('dtalks'),partition:initialPartition});
+ try{
+  const [first]=await Promise.all([initial.ready(),initial.load(login)]);
+  check('a read scheduled before the first navigation waits for the loaded login document',first.url===login&&first.version===initial.version&&!initial.current.webContents.isLoadingMainFrame());
+ }finally{initial.close();}
  for(const scenario of ['cached','restore','post','expired-open','stuck','wrong_callback','candidate']){
   const partition='doctorville-settle-'+randomUUID(),profile=session.fromPartition(partition),file=join(root,'settle-'+scenario+'.json'),a=new CredentialAttempts(file),entry=CREDENTIAL_SITES.find(p=>p.id==='doctorville').entry,headers={'content-type':'text/html; charset=utf-8'};let sent=0,decrypted=0;
   const direct='/login/direct?ot=SYNTHETIC_PRIVATE_TOKEN';
@@ -82,6 +143,51 @@ async function run(){
   }finally{candidate.id='';candidate.password='';page.close();}
  }
 
+
+ // Remove authorization while the real Chromium call waits for its document.
+ // The submit button stays disabled until the first pending response.
+ for(const revoke of ['fill','submit','after']){
+  const partition='consent-'+randomUUID(),profile=session.fromPartition(partition);
+  const file=join(root,'consent-'+revoke+'.json'),a=new CredentialAttempts(file);
+  let allowed=true,phase='',sent=0,observed=false;
+  const form=inputs.keymedi+`<script>
+   const f=document.querySelector('form');
+   Object.defineProperty(f,'__reactProps$synthetic',{value:{onSubmit(){}}});
+   f.addEventListener('submit',event=>{event.preventDefault();fetch('/synthetic-login',{method:'POST'});});
+  </script>`;
+  await profile.protocol.handle('https',request=>{
+   if(request.method==='POST'){assert.equal(JSON.parse(readFileSync(file)).sites.keymedi.status,'submitted');sent++;}
+   return new Response(shell(form),{headers:{'content-type':'text/html; charset=utf-8'}});
+  });
+  const page=new AutomationPage('keymedi',new AbortController().signal,{...remotePreferences('keymedi'),partition});
+  const ready=page.ready.bind(page),call=page.call.bind(page);
+  page.ready=async(...args)=>{
+   const document=await ready(...args);
+   if(phase===revoke){observed=true;allowed=false;}
+   return document;
+  };
+  page.call=async(name,args,options)=>{
+   phase=args[0].mode;
+   try{return await call(name,args,options);}finally{phase='';}
+  };
+  try{
+   const runner=new CredentialRunner({attempts:a}),sleep=runner.sleep;
+   runner.sleep=async(ms,signal)=>{
+    if(ms===200)await page.root.webContents.executeJavaScript("document.querySelector('button').disabled=false");
+    await sleep(ms,signal);
+    if(ms===400&&revoke==='after'){observed=true;allowed=false;}
+   };
+   const result=await runner.run('keymedi',page,{automatic:true,signal:page.signal,allowed:()=>allowed,
+    readCredentials:()=>({id:'SYNTHETIC_USER',password:'SYNTHETIC_PASSWORD'})});
+   const filled=await page.root.webContents.executeJavaScript("!!document.querySelector('[type=password]').value");
+   const submitted=revoke==='after';
+   check('revocation at '+revoke+' controls credential input and actual POST',
+    observed&&filled===(revoke!=='fill')&&sent===Number(submitted)&&result.status==='cancelled'&&result.submitted===submitted);
+   const restored=new CredentialAttempts(file);
+   check('revocation at '+revoke+' retains a single durable attempt after restart',
+    restored.decision('keymedi',Date.now()+60001,false,true)==='disabled'&&restored.data.sites.keymedi.attempts.length===1);
+  }finally{page.close();}
+ }
 
  // Reproduce an in-page provider route change: network navigation guards
  // observe no blocked navigation, but the old generic credential read refuses it.
@@ -307,13 +413,23 @@ async function run(){
  const formatResult=await new CredentialRunner({attempts:new CredentialAttempts(join(root,'format-attempts.json'))}).run('doctorville',formatPage,{candidate:{id:'SYNTHETIC_FORMAT_USER',password:'xxxx'},validation:true,signal:formatPage.signal});
  check('a provider client-format error is reported without waiting for a nonexistent auth request',formatResult.status==='manual'&&formatResult.detail==='input_format'&&formatPosts===0&&formatResult.elapsedMs<5000&&formatResult.trace.some(row=>row.clientValidationError));
  check('client-format telemetry contains no auth request, field value or page text',formatPage.diagnostics().credentialNetworkEnabled&&formatPage.diagnostics().credentialRequests===0&&!/SYNTHETIC_FORMAT_USER|xxxx|8~20/.test(JSON.stringify(formatResult)));formatPage.close();
- const failedPartition='provider-http-'+randomUUID(),failedSession=session.fromPartition(failedPartition);let failedPosts=0;
+ const failedPartition='provider-http-'+randomUUID(),failedSession=session.fromPartition(failedPartition);
+ const failedController=new AbortController();
+ let failedPosts=0,responseTimeout;
  await failedSession.protocol.handle('https',request=>{
-  if(request.method==='POST'){failedPosts++;return new Response('{}',{status:503,headers:{'content-type':'application/json'}});}
+  if(request.method==='POST'){
+   // Measure the response after the provider actually receives the first POST.
+   if(++failedPosts===1)responseTimeout=setTimeout(()=>failedController.abort(),2200);
+   return new Response('{}',{status:503,headers:{'content-type':'application/json'}});
+  }
   return new Response(shell(inputs.doctorville+`<script>const form=document.querySelector('form');Object.defineProperty(form,'__reactProps$synthetic',{value:{onSubmit(){}}});form.onsubmit=event=>{event.preventDefault();fetch('/apis/auth/login',{method:'POST',body:new URLSearchParams(new FormData(form))});};</script>`),{headers:{'content-type':'text/html; charset=utf-8'}});
  });
- const failedController=new AbortController(),failedPage=new AutomationPage('doctorville',failedController.signal,{...remotePreferences('doctorville'),partition:failedPartition}),cancelFailed=setTimeout(()=>failedController.abort(),2200);
- const failedResult=await new CredentialRunner({attempts:new CredentialAttempts(join(root,'http-attempts.json'))}).run('doctorville',failedPage,{candidate:{id:'SYNTHETIC_HTTP_USER',password:'SYNTHETIC_HTTP_PASSWORD'},validation:true,signal:failedController.signal});clearTimeout(cancelFailed);
+ const failedPage=new AutomationPage('doctorville',failedController.signal,{...remotePreferences('doctorville'),partition:failedPartition});
+ const totalTimeout=setTimeout(()=>failedController.abort(),12000);
+ let failedResult;
+ try{
+  failedResult=await new CredentialRunner({attempts:new CredentialAttempts(join(root,'http-attempts.json'))}).run('doctorville',failedPage,{candidate:{id:'SYNTHETIC_HTTP_USER',password:'SYNTHETIC_HTTP_PASSWORD'},validation:true,signal:failedController.signal});
+ }finally{clearTimeout(totalTimeout);clearTimeout(responseTimeout);}
  const httpTrace=failedResult.trace.find(row=>row.credentialHttpStatus===503);
  check('the fixed auth endpoint records HTTP failure without treating a POST or HTTP response as authentication',failedResult.status==='network_error'&&failedPosts===1&&httpTrace?.credentialRequests===1&&httpTrace?.credentialResponses===1&&!/SYNTHETIC_HTTP_|https:/.test(JSON.stringify(failedResult)));failedPage.close();
 

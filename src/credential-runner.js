@@ -124,7 +124,7 @@ export class CredentialRunner{
      if(status!=='authenticated'){if(terminal.has(status)||['manual','network_error','login_required'].includes(status))break;await this.sleep(350,signal);continue;}
     }
     if(status==='authenticated'&&site==='ckd'&&freshCollection&&!submitted&&!freshLogout){
-     freshLogout=true;const logout=await page.call('credential-login.js',[request('ckd_logout')],{navigation:true});
+     freshLogout=true;const logout=await page.call('credential-login.js',[request('ckd_logout')],{navigation:true,authorize:live});
      if(!live()||logout.status!=='pending'){status='probe_unready';break;}
      ready=0;lastVersion=-1;await this.sleep(400,signal);continue;
     }
@@ -192,16 +192,25 @@ export class CredentialRunner{
      const permit=this.attempts.reserve(site,this.now(),{validation,automatic,userInitiated});if(permit!=='ready'){status=permit;break;}
      page.waitingForLoginForm=false;attempted=true;at=this.now();submittedVersion=page.version;onChange('submitted');
      page.allowPopups?.(true);
+     // call() waits for Chromium before it injects the form action. The
+     // original document and consent must still be current at that boundary.
+     const dispatch={navigation:true,authorize:live,expectedDocument:{url:lastUrl,version:lastVersion}};
      // Secrets are decrypted only after a current ready probe and durable lease.
      let credentials=null;
      try{
+      if(!live()){status='cancelled';break;}
+      if(page.version!==lastVersion||page.url!==lastUrl){status='stale';break;}
       credentials=candidate??readCredentials();if(!credentials||!live()){status='cancelled';break;}
       page.setValidationPhase?.('dispatch');
-      reply=await page.call('credential-login.js',[{...request('fill'),id:credentials.id,password:credentials.password}],{navigation:true});
+      reply=await page.call('credential-login.js',[{...request('fill'),id:credentials.id,password:credentials.password}],dispatch);
       submitted=reply.submitted===true;observe('fill',reply);
      }finally{if(credentials&&credentials!==candidate){credentials.id='';credentials.password='';}credentials=null;}
      if(reply.status==='pending')for(let i=0;i<3&&live()&&!submitted;i++){
-      await this.sleep(200,signal);reply=await page.call('credential-login.js',[request('submit')],{navigation:true});submitted=reply.submitted===true;observe('submit',reply);if(reply.status!=='pending')break;
+      await this.sleep(200,signal);
+      if(!live())break;
+      if(page.version!==lastVersion||page.url!==lastUrl){reply={status:'stale'};break;}
+      reply=await page.call('credential-login.js',[request('submit')],dispatch);
+      submitted=reply.submitted===true;observe('submit',reply);if(reply.status!=='pending')break;
      }
      if(terminal.has(reply.status)||['manual','pending'].includes(reply.status)){status=safeCredentialStatus(reply.status);break;}
      await this.sleep(400,signal);continue;
@@ -212,7 +221,11 @@ export class CredentialRunner{
     await this.sleep(350,signal);
    }
    if(!live())status=signal.aborted||!allowed()?'cancelled':'time_limit';
-  }catch(error){failureCode=signal.aborted?'cancelled':error.code??error.message;status=!attempted&&failureCode==='policy_rejected'?'blocked':safeCredentialStatus(failureCode);}
+  }catch(error){
+   failureCode=signal.aborted?'cancelled':error.code??error.message;
+   if(failureCode==='scope_changed')status=allowed()?'time_limit':'cancelled';
+   else status=!attempted&&failureCode==='policy_rejected'?'blocked':safeCredentialStatus(failureCode);
+  }
   finally{
    page.waitingForLoginForm=false;page.credentialDialog=false;
    // Candidate authentication cannot unlock an older saved account. Only the

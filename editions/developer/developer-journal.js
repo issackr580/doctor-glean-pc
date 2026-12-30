@@ -46,15 +46,23 @@ function persist(file,data){
  finally{if(fd!==undefined)try{closeSync(fd);}catch{}try{unlinkSync(temporary);}catch{}}
 }
 export class DeveloperJournal{
- #file;#data={schemaVersion:1,startedAt:0,until:0,events:[]};#commit;#unavailable=false;#writeFailures=0;
+ #file;#data={schemaVersion:1,startedAt:0,until:0,events:[]};#commit;#storageError='';#writeFailures=0;
+ #prunedRevision=0;
  constructor(file,{commit=persist}={}){
   this.#file=file;this.#commit=commit;
+  try{
+   const marker=file+'.pending';
+   if(statSync(marker).size>128)throw Error();
+   const {action}=JSON.parse(readFileSync(marker,'utf8'));
+   this.#storageError=['disable','clear'].includes(action)?action:'read';
+   return;
+  }catch(error){if(error.code!=='ENOENT'){this.#storageError='read';return;}}
   try{
    if(statSync(file).size>MAX_BYTES)throw Error();
    const raw=JSON.parse(readFileSync(file,'utf8'));
    if(raw.schemaVersion!==1||!number(raw.startedAt)||!number(raw.until)||raw.until>raw.startedAt+WINDOW||!Array.isArray(raw.events)||raw.events.length>7*MAX_EVENTS)throw Error();
    this.#data={schemaVersion:1,startedAt:raw.startedAt,until:raw.until,events:raw.events};
-  }catch(error){if(error.code!=='ENOENT')this.#unavailable=true;}
+  }catch(error){if(error.code!=='ENOENT')this.#storageError='read';}
  }
  #pruned(now){
   const first=kstDay(Math.max(0,now-6*DAY)),last=kstDay(now),events=[];const count=new Map();
@@ -65,17 +73,36 @@ export class DeveloperJournal{
   }
   return {...this.#data,events};
  }
- #save(next){try{this.#commit(this.#file,next);this.#data=next;return true;}catch{this.#unavailable=true;this.#writeFailures++;return false;}}
+ #save(next,action='write'){
+  const marker=this.#file+'.pending',stopping=action!=='write';
+  if(stopping){
+   // Both actions erase the journal. Do not expose old events on a failed write.
+   this.#data=next;
+   try{persist(marker,{action});}catch{} // The journal itself might still be writable.
+  }
+  try{
+   this.#commit(this.#file,next);
+   if(stopping)try{unlinkSync(marker);}catch(error){if(error.code!=='ENOENT')throw error;}
+   this.#storageError='';this.#data=next;return true;
+  }catch{this.#storageError=action;this.#writeFailures++;return false;}
+ }
  status(now=Date.now()){
   const next=this.#pruned(now);
-  if(!this.#unavailable&&JSON.stringify(next.events)!==JSON.stringify(this.#data.events))this.#save(next);
-  return {enabled:!this.#unavailable&&now>=this.#data.startedAt&&now<this.#data.until,startedAt:this.#data.startedAt,until:this.#data.until,eventCount:next.events.length,dailyLimitReached:next.events.filter(row=>kstDay(row.at)===kstDay(now)).length>=MAX_EVENTS,writeFailures:this.#writeFailures,unavailable:this.#unavailable};
+  if(next.events.length<this.#data.events.length)this.#prunedRevision++;
+  if(!this.#storageError&&JSON.stringify(next.events)!==JSON.stringify(this.#data.events))this.#save(next);
+  return {enabled:!this.#storageError&&now>=this.#data.startedAt&&now<this.#data.until,startedAt:this.#data.startedAt,until:this.#data.until,eventCount:next.events.length,dailyLimitReached:next.events.filter(row=>kstDay(row.at)===kstDay(now)).length>=MAX_EVENTS,writeFailures:this.#writeFailures,unavailable:!!this.#storageError,storageError:this.#storageError};
+ }
+ reportGuard(){
+  const {enabled}=this.status(),revision=this.#prunedRevision;
+  // New events may arrive while the picker is open. Removing old events
+  // at Korea midnight must also retire reports that still contain them.
+  return ()=>!enabled||(this.status().enabled&&this.#prunedRevision===revision);
  }
  setEnabled(value,now=Date.now()){
   if(typeof value!=='boolean'||!number(now))return false;
-  if(this.#unavailable)return false;
+  if(this.#storageError&&(value||this.#storageError!=='disable'))return false;
   const next=this.#pruned(now);next.startedAt=value?now:next.startedAt;next.until=value?now+WINDOW:0;if(!value)next.events=[];
-  return this.#save(next);
+  return this.#save(next,value?'write':'disable');
  }
  event(input,now=Date.now()){
   if(!this.status(now).enabled)return;
@@ -105,7 +132,6 @@ export class DeveloperJournal{
   this.event({area:'entry',...row},now);return executionId;
  }
  clear(){
-  try{this.#commit(this.#file,{schemaVersion:1,startedAt:0,until:0,events:[]});this.#data={schemaVersion:1,startedAt:0,until:0,events:[]};this.#unavailable=false;return true;}
-  catch{this.#unavailable=true;this.#writeFailures++;return false;}
+  return this.#save({schemaVersion:1,startedAt:0,until:0,events:[]},'clear');
  }
 }

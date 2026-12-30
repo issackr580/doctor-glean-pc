@@ -226,10 +226,15 @@ export class AutomationPage{
  }
  allowPopups(focus=false){this.popupAllowed=true;this.focusPopup=focus;}
  async ready(){
-  this.#alive();const until=Date.now()+10000;
-  while((this.current.webContents.isLoadingMainFrame()||this.url==='about:blank')&&Date.now()<until){await waitFor(80,this.signal);this.#alive();}
-  if(this.current.webContents.isLoadingMainFrame()||this.url==='about:blank')throw failure('time_limit');
-  return {url:this.url,version:this.version};
+  const until=Date.now()+10000;
+  for(;;){
+   this.#alive();
+   // A focused popup can have an empty URL before its first navigation starts.
+   const url=this.url;
+   if(url&&url!=='about:blank'&&!this.current.webContents.isLoadingMainFrame())return {url,version:this.version};
+   if(Date.now()>=until)throw failure('time_limit');
+   await waitFor(80,this.signal);
+  }
  }
  entryBinding(){return this.lastEntryBinding?{...this.lastEntryBinding}:undefined;}
  async hasDocpleReceipt(date){

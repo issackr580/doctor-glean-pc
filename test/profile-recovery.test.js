@@ -9,10 +9,12 @@ import {CredentialAttempts} from '../src/credential-attempts.js';
 import {CredentialManager} from '../src/credential-manager.js';
 import {credentialSite,isCredentialRequest} from '../src/credential-policy.js';
 import {inspectDocpleSession} from '../src/credential-session.js';
+import {kstInstant} from '../src/schedule.js';
 
 function setup(t){
  const directory=mkdtempSync(join(tmpdir(),'pc-profile-recovery-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
- let now=Date.now();return {directory,now:()=>now,sleep:async ms=>{now+=ms;}};
+ let now=kstInstant('2026-12-29','12:00');
+ return {directory,now:()=>now,sleep:async ms=>{now+=ms;}};
 }
 const observed={observed:true,loginShown:true,passwordShown:true,logoutShown:false};
 // Test-only encryption; production continues to require Windows DPAPI.
@@ -89,7 +91,7 @@ test('Docple requires a current protected calendar response after its SPA logout
 test('a still-authenticated Docple task does not start another recovery during cooldown',async t=>{
  const clock=setup(t);let recoveries=0;
  const manager=new CredentialManager({directory:clock.directory,applicationId:'developer',protect:protector(),automaticAllowed:()=>true,isManualOpen:()=>false,now:clock.now,createPage:async()=>{recoveries++;throw Error('unexpected_recovery');}});
- manager.vault.save('docple',{id:'SYNTHETIC',password:'SYNTHETIC'},true);
+ manager.vault.save('docple',{id:'SYNTHETIC',password:'SYNTHETIC'},true,clock.now());
  manager.attempts.reserve('docple',clock.now());manager.attempts.finish('docple','authenticated',clock.now());
  const page={version:1,closed:false,signal:new AbortController().signal,url:'',async load(url){this.url=url;this.version++;},
   async call(name){return name==='credential-docple-session.js'?{status:'authenticated',evidence:{authEvidenceSource:'docple_server_calendar'}}:{status:'login_required',evidence:{passwordShown:false}};}};

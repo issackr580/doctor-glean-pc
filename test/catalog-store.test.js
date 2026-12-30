@@ -4,6 +4,12 @@ import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {CatalogStore,sanitiseResult} from '../src/catalog-store.js';
+import {CatalogRunner} from '../src/catalog-runner.js';
+import {formatPcSchedule} from '../src/catalog-format.js';
+import {siteLabel} from '../src/catalog-presentation.js';
+import {EntryRunner} from '../src/entry-runner.js';
+import {LocalState} from '../src/local-state.js';
+import {WorkflowStore} from '../src/workflow-store.js';
 import {kstInstant} from '../src/schedule.js';
 const date='2026-10-26',now=kstInstant(date,'12:00');
 const event={site:'doctorville',date,time:'13:00',title:'검증용 강의',id:'1',url:'https://www.doctorville.co.kr/seminar/seminarDetail?seminarId=1'};
@@ -24,6 +30,51 @@ test('failed refresh retains only same-day cached rows and marks them stale',t=>
  const after=store.record('doctorville',date,{status:'login',events:[]},now+1000);
  assert.equal(after.events.length,1);assert.equal(after.stale,true);assert.equal(after.status,'login');
  assert.deepEqual(store.view('2026-10-27').results,{});
+});
+test('login evidence for a different agenda date omits lecture data and reflects the latest challenge',t=>{
+ const {store}=setup(t);
+ store.record('doctorville',date,{status:'ok',coverage:true,events:[event]},now);
+ const prior=store.siteStatuses(date);
+ assert.deepEqual(prior,{doctorville:{status:'ok',checkedAt:now}});
+ prior.doctorville.status='login';
+ assert.equal(store.view(date).results.doctorville.status,'ok');
+ store.record('doctorville',date,{status:'login',events:[]},now+1);
+ assert.deepEqual(store.siteStatuses(date),{doctorville:{status:'login',checkedAt:now+1}});
+ assert.deepEqual(store.siteStatuses('2026-10-27'),{});
+});
+for(const failure of ['action_rejected','invalid_response','date_mismatch']){
+ test('interrupted pagination keeps unseen lectures for display only after '+failure,async t=>{
+  const {store,file}=setup(t);
+  let clock=failure==='date_mismatch'?kstInstant(date,'00:00')-500:now,reads=0,actions=0;
+  const evening={...event,id:'2',time:'18:00',title:'저녁 강의',url:event.url.replace('seminarId=1','seminarId=2')};
+  store.record('doctorville',date,{status:'ok',coverage:true,events:[event,evening]},clock-1000);
+  const runner=new CatalogRunner({store,now:()=>clock,sleep:async ms=>{clock+=ms;},createPage:()=>({
+   open(){},close(){},
+   read(){return ++reads===1?{status:'loading',events:[{...event,title:'새 제목'}],action:{kind:'click'}}:null;},
+   act(){actions++;return failure!=='action_rejected';},
+  })});
+  await runner.start(date,['doctorville']);
+  assert.equal(reads,failure==='invalid_response'?2:1);assert.equal(actions,1);
+  const results=new CatalogStore(file).view(date).results,row=results.doctorville;
+  assert.equal(row.reason,failure);
+  assert.deepEqual(row.events.map(e=>e.title),['새 제목','저녁 강의']);
+  assert.equal(row.stale,true);assert.equal(row.coverage,false);
+  assert.match(formatPcSchedule(date,['doctorville'],results),/1800 닥빌[\s\S]*저장된 목록: 닥터빌/);
+  const workflows=new WorkflowStore(file+'.workflows',{now:()=>clock});
+  workflows.setFeature('entry',true);workflows.setEntrySites(['doctorville']);
+  new EntryRunner({store:workflows,now:()=>clock}).reserveCatalog(date,results);
+  assert.deepEqual(workflows.entries(date),[]);
+ });
+}
+test('a rejected Bluepharm row cannot turn a checked list into an authoritative empty result',t=>{
+ const {store}=setup(t),lecture={site:'bluepharm',date,time:'13:00',title:'점심 강의'};
+ const checked={status:'review',diagnostics:{stopReason:'bluepharm_active_lists_read',listStatus:'checked'}};
+ const first=store.record('bluepharm',date,{...checked,events:[{...lecture,time:'invalid'}]},now-1);
+ assert.match(siteLabel(first),/강의 정보를 읽지 못했어요/);
+ store.record('bluepharm',date,{status:'ok',coverage:true,events:[lecture]},now);
+ const failed=store.record('bluepharm',date,{...checked,events:[{...lecture,time:'invalid'}]},now+1);
+ assert.equal(failed.reason,'invalid_response');assert.equal(failed.stale,true);assert.equal(failed.events.length,1);
+ assert.deepEqual(store.record('bluepharm',date,{...checked,events:[]},now+2).events,[]);
 });
 test('a verified empty list replaces old rows but an unverified empty page does not',t=>{
  const {store}=setup(t);store.record('doctorville',date,{status:'ok',coverage:true,events:[event]},now);
@@ -51,6 +102,41 @@ test('invalid selection is rejected and failed writes do not become saved result
  const broken=new CatalogStore(file,{commit:()=>{throw Error('disk full');}});
  assert.throws(()=>broken.record('doctorville',date,{status:'ok',events:[event]},now));
  assert.deepEqual(broken.view(date).results,{});
+});
+test('a failed catalog write retires only the affected saved result until a fresh read succeeds',t=>{
+ const {file,store}=setup(t);
+ const before={status:'ok',coverage:true,events:[event]},next={...before,events:[{...event,time:'17:00'}]};
+ store.record('doctorville',date,before,now);
+ store.record('hmp',date,{...before,events:[]},now);
+ const tomorrow='2026-10-27';
+ store.record('doctorville',tomorrow,{...before,events:[{...event,date:tomorrow}]},now);
+ const original=readFileSync(file,'utf8');
+ let fail=true;
+ const current=new CatalogStore(file,{commit(path,contents){
+  if(fail)throw Error('disk full');
+  writeFileSync(path,JSON.stringify(contents));
+ }});
+ assert.throws(()=>current.record('doctorville',date,next,now+1),/catalog_unavailable/);
+ const results=current.view(date).results;
+ assert.match(siteLabel(results.doctorville),/저장된 목록.*저장하지 못했어요/);
+ assert.equal(results.doctorville.events[0].time,'13:00');
+ assert.equal(current.view(tomorrow).results.doctorville.stale,false);
+ assert.equal(results.hmp.stale,false);
+ assert.equal(readFileSync(file,'utf8'),original);
+ const workflows=new WorkflowStore(file+'.workflows',{now:()=>now});
+ workflows.setFeature('entry',true);workflows.setEntrySites(['doctorville']);
+ const runner=new EntryRunner({store:workflows,ledger:new LocalState(file+'.ledger'),now:()=>now});
+ runner.reserveCatalog(date,results);
+ assert.equal(workflows.entries(date).length,0);
+ fail=false;
+ current.select(['doctorville']);
+ assert.equal(new CatalogStore(file).view(date).results.doctorville.stale,true);
+ current.record('doctorville',date,next,now+2);
+ const fresh=new CatalogStore(file).view(date).results;
+ assert.equal(fresh.doctorville.stale,false);
+ runner.reserveCatalog(date,fresh);
+ assert.equal(workflows.entries(date).length,1);
+ assert.equal(workflows.entries(date)[0].time,'17:00');
 });
 test('review status preserves bounded list evidence without promoting unknown coverage',t=>{
  const {file,store}=setup(t);

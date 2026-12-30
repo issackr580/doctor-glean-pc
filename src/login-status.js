@@ -19,6 +19,8 @@ export function inspectLoginPage(){
 
 export function safeLoginState(value){return ['authenticated','login_required','not_confirmed','loading'].includes(value)?value:'not_confirmed';}
 export function loginFinishMessage(reason){
+ if(reason==='login_context_changed')return '작업이 중지되었거나 조회 설정이 바뀌었어요. 다시 확인한 뒤 「로그인 마침」을 눌러 주세요.';
+ if(reason==='data_blocked')return '앱 데이터 사용이 차단됐어요. 관리 창에서 설정을 확인해 주세요.';
  if(reason==='login_required')return '로그인 화면이 열려 있어요. 사이트에서 로그인한 뒤 「로그인 마침」을 눌러 주세요.';
  if(reason==='login_unconfirmed')return '사이트 화면이 준비되면 로그인 상태를 확인해 주세요.';
  if(reason==='site_wait')return '사이트가 요청을 제한했어요. 관리 화면에서 대기 기한을 확인해 주세요.';

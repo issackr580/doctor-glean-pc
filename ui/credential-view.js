@@ -2,8 +2,18 @@ const labels={saved:'로그인 검증 후 계정을 암호화 저장했어요.',
 labels.stale='로그인 화면이 바뀌어 입력·제출을 중단했어요. 계정은 저장하지 않았어요.';
 labels.login_required='로그인 화면이 남아 성공을 확인하지 못했어요. 사이트 화면과 추가 안내를 직접 확인해 주세요.';
 const koreaTime=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
-let currentSite='',state=null,api,refresh,busy=false,waitTimer;
+let currentSite='',state=null,api,refresh,busy=false,waitTimer,dialogGeneration=0,verification;
 const dialog=()=>document.getElementById('credential-dialog');
+function clearCandidate(){
+ document.getElementById('credential-id').value='';
+ document.getElementById('credential-password').value='';
+ document.getElementById('credential-new-automatic').checked=false;
+}
+export function credentialAccessNotice(state){
+ if(!state.dataAccess.allowed)return '앱 데이터 접속이 차단돼 있어요. 설정·도움말에서 앱 데이터 사용을 확인해 주세요.';
+ if(state.siteWaitUntrusted)return 'PC 시계나 사이트 대기 기록을 확인할 수 없어 로그인 검증을 보류했어요.';
+ return '';
+}
 export function siteWaitLabel(wait,now=Date.now()){
  const timed=wait?.until>now;
  if(!wait?.manual&&!timed)return '';
@@ -11,7 +21,18 @@ export function siteWaitLabel(wait,now=Date.now()){
  const status=wait.manual?'서버 403 · 직접 확인 필요':wait.status===429?'서버 429 · '+request+'요청 제한':'사이트 응답 대기';
  return timed?status+' · '+(wait.until>8640000000000000?'장기 대기':koreaTime.format(wait.until)+'까지 대기'):status;
 }
+function settingErrorLabel(error){
+ const operation={disable:'자동 복구 해제를',enable:'자동 복구 허용을',remove:'계정 삭제를'}[error.action];
+ return operation+' 저장하지 못했어요.';
+}
+function settingRecovery(error){
+ const risk=error.reason==='pause_not_saved'?' 중지를 저장하기 전에 다시 시작하면 이전 작업이 실행될 수 있어요.':
+  error.reason==='state_unavailable'?' 재개 목록을 비웠지만 중지 기록을 저장하지 못했어요.':'';
+ return settingErrorLabel(error)+' 계정 파일에 이전 설정이 남아 있을 수 있어요.'+risk+
+  ' 저장 공간과 폴더 권한을 확인한 뒤 '+(risk?'전체 중지를 누르고 ':'')+(error.action==='enable'?'앱을 다시 열어 주세요.':'다시 시도해 주세요.');
+}
 export function resultLabel(result){
+ if(result?.status==='storage_error'&&result.action)return settingErrorLabel(result);
  if(result?.catalogSessionConfirmed===true)return '후다닥 강의 목록에서 현재 작업 계정의 로그인을 확인했어요.';
  if(result?.detail==='post_login_password_form')return '후다닥 로그인 제출 뒤 다른 화면에 비밀번호 칸이 남아 있어요. 「로그인 화면」에서 사이트 안내를 확인해 주세요.';
  if(result?.detail==='post_login_password_change')return '후다닥이 로그인 뒤 비밀번호 변경을 안내했어요. 「로그인 화면」에서 직접 확인해 주세요.';
@@ -29,9 +50,12 @@ export function resultLabel(result){
  return ['cooldown','daily_limit'].includes(result?.status)&&result.retryAt>Date.now()?text+(result.automatic?' 자동 복구 재개 가능 ':' 직접 재시도 가능 ')+koreaTime.format(result.retryAt):text;
 }
 export function credentialLabel(site,snapshot,wait){
+ const error=snapshot?.settingErrors?.find(row=>row.site===site);
+ if(error)return settingErrorLabel(error)+' 계정 저장·복구에서 확인해 주세요.';
  const saved=snapshot?.vault.sites.find(row=>row.site===site),result=snapshot?.results.find(row=>row.site===site),attempt=snapshot?.attempts.sites.find(row=>row.site===site);
  if(snapshot?.active?.site===site)return snapshot.active.kind==='save'?'계정 로그인 검증 중':'저장 계정으로 로그인 복구 중';
  if(!saved)return result?resultLabel(result):'';
+ if(snapshot.vault.available===false)return '계정 암호화 저장됨 · 저장소 사용 불가로 자동 복구 중단';
  return '계정 암호화 저장됨 · 자동 복구 '+(saved.automatic?'허용':'꺼짐')+(siteWaitLabel(wait)?' · 사이트 접속 대기':attempt?.disabled?' · 비밀번호 오류로 복구 중단':result?.detail?.startsWith('post_login_password_')?' · '+resultLabel(result):attempt&&['unknown','time_limit','network_error','manual','challenge','login_required'].includes(attempt.status)?' · 이전 로그인 실패·미확인으로 자동 재시도 중단 · 저장 계정으로 로그인에서 직접 확인':result&&['challenge','manual','storage_error','storage_unavailable'].includes(result.status)?' · '+(labels[result.status]??'직접 확인 필요'):'');
 }
 function display(){
@@ -43,7 +67,8 @@ function display(){
  const manual=document.getElementById('credential-manual-login');
  const todayStart=Date.parse(state.today+'T00:00:00+09:00');
  const recentLimit=wait?.status===429&&wait.at>=todayStart&&wait.at<=now;
- const offerDirectLogin=site.id==='docple'&&(!saved||site.open||waitLabel||lastResult?.status==='site_wait'||recentLimit);
+ const available=snapshot?.vault.available===true,accessNotice=credentialAccessNotice(state);
+ const offerDirectLogin=site.id==='docple'&&(!available||!saved||site.open||waitLabel||lastResult?.status==='site_wait'||recentLimit);
  info.textContent=waitLabel||(lastResult?.status==='site_wait'?'이전 계정 작업이 사이트 요청 제한으로 보류됐어요.':'');
  const limit=site.id==='docple'&&state.docpleValidationLimit;
  if(limit&&lastResult?.kind==='save'&&lastResult.status==='site_wait'&&limit.at>=todayStart){
@@ -56,46 +81,90 @@ function display(){
   manual.textContent=site.open?'열린 닥플 창 이어서 사용':'PC 앱에서 직접 로그인';
   info.textContent+= (info.textContent?' ':'')+'직접 로그인한 뒤 사이트 창의 「로그인 마침」을 누르면 PC판에서 세션을 이어서 사용할 수 있어요.';
  }
+ if(accessNotice)info.textContent=[accessNotice,waitLabel].filter(Boolean).join(' ');
  info.hidden=!info.textContent;
  manual.hidden=!offerDirectLogin;
- manual.disabled=busy||wait?.until>now||!state.dataAccess.allowed||state.siteWaitUntrusted;
+ manual.disabled=busy||wait?.until>now||!!accessNotice;
  if(wait?.until>now)waitTimer=setTimeout(()=>{if(dialog().open)display();},Math.min(wait.until-now,2147483647));
  document.getElementById('credential-title').textContent=site.name+' 계정 저장·복구';
  document.getElementById('credential-storage').textContent=snapshot?.vault.available?'Windows 계정 보호로 암호화해 이 PC에 저장해요. 로그인 검증을 통과한 계정만 저장해요.':'Windows 계정 보호 저장소를 사용할 수 없어요. 계정·비밀번호를 저장하거나 복구하지 않아요.';
- document.getElementById('credential-saved').textContent=(saved?'검증된 계정이 저장되어 있어요. 아래 입력은 기존 계정을 바꿀 때만 필요해요.':'저장된 계정이 없어요.')+(snapshot?.attempts.policy?' 직접 재시도 간격 '+snapshot.attempts.policy.manualGapMs/1000+'초 · 사이트별 하루 '+snapshot.attempts.policy.dailyLimit+'회. 대기 중에도 현재 로그인 상태는 확인할 수 있어요.':'');
- document.getElementById('credential-save').disabled=busy||!!waitLabel||!snapshot?.vault.available;
- document.getElementById('credential-recover').disabled=busy||!!waitLabel||!saved||!snapshot?.vault.available;
+ document.getElementById('credential-saved').textContent=(saved?'검증된 계정이 저장되어 있어요.'+(available?' 아래 입력은 기존 계정을 바꿀 때만 필요해요.':''):'저장된 계정이 없어요.')+(available&&snapshot.attempts.policy?' 직접 재시도 간격 '+snapshot.attempts.policy.manualGapMs/1000+'초 · 사이트별 하루 '+snapshot.attempts.policy.dailyLimit+'회. 대기 중에도 현재 로그인 상태는 확인할 수 있어요.':'');
+ const error=snapshot?.settingErrors?.find(row=>row.site===currentSite);
+ if(error)document.getElementById('credential-saved').textContent=settingRecovery(error);
+ if(!available)clearCandidate();
+ document.getElementById('credential-form').hidden=!available;
+ for(const id of ['credential-id','credential-password','credential-new-automatic'])document.getElementById(id).disabled=!available;
+ const blocked=busy||!!snapshot?.active||!!waitLabel||!!accessNotice||!available;
+ document.getElementById('credential-save').disabled=blocked;
+ document.getElementById('credential-recover').disabled=blocked||!saved;
  document.getElementById('credential-remove').disabled=busy||!saved;
- document.getElementById('credential-enable').disabled=busy||!saved||!snapshot?.vault.available;
+ // Revocation needs no decryption. A new opt-in still needs protected storage.
+ document.getElementById('credential-enable').disabled=busy||!saved||(!snapshot?.vault.available&&!saved.automatic);
  document.getElementById('credential-enable').checked=saved?.automatic===true;
 }
-export function renderCredentials(value){state=value;if(dialog().open)display();}
-export function openCredential(site){currentSite=site;document.getElementById('credential-result').textContent='';document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';document.getElementById('credential-new-automatic').checked=false;display();dialog().showModal();}
+export function renderCredentials(value){
+ state=value;
+ // A save reply can wait for profile refresh after validation has already ended.
+ const active=value.credentials?.active;
+ if(verification){
+  if(active?.site===verification.site&&active.kind===verification.kind)verification.started=true;
+  else if(active||verification.started)verification=null;
+ }
+ if(dialog().open)display();
+}
+export function openCredential(site){dialogGeneration++;currentSite=site;document.getElementById('credential-result').textContent='';clearCandidate();display();dialog().showModal();}
 export function setupCredentials(bridge,refreshState){
  api=bridge;refresh=refreshState;
- const clear=()=>{document.getElementById('credential-id').value='';document.getElementById('credential-password').value='';};
- const hide=()=>{clearTimeout(waitTimer);clear();dialog().close();};
- const close=()=>{if(currentSite)api.cancelCredential(currentSite);hide();};
+ const hide=()=>{clearTimeout(waitTimer);clearCandidate();dialog().close();};
+ const close=()=>{
+  const task=verification;
+  verification=null;hide();
+  if(task?.generation===dialogGeneration)api.cancelCredential(task.site,task.requestId);
+ };
  document.getElementById('credential-close').onclick=close;dialog().addEventListener('cancel',event=>{event.preventDefault();close();});
- const perform=async(action,label=resultLabel)=>{busy=true;display();document.getElementById('credential-result').textContent='로그인 확인 중…';try{const r=await action();document.getElementById('credential-result').textContent=label(r);}catch{document.getElementById('credential-result').textContent='계정 작업을 완료하지 못했어요.';}finally{busy=false;await refresh();if(dialog().open)display();}};
+ const perform=async(action,label=resultLabel,kind)=>{
+  if(busy||!dialog().open)return;
+  const generation=dialogGeneration,result=document.getElementById('credential-result');
+  const current=()=>dialog().open&&generation===dialogGeneration;
+  if(kind)verification={site:currentSite,generation,kind,requestId:crypto.randomUUID()};
+  busy=true;display();result.textContent='로그인 확인 중…';
+  try{
+   const reply=await action(verification?.requestId);
+   if(current())result.textContent=label(reply);
+  }catch{
+   if(current())result.textContent='계정 작업을 완료하지 못했어요.';
+  }finally{
+   verification=null;busy=false;await refresh();if(dialog().open)display();
+  }
+ };
  const manual=document.getElementById('credential-manual-login');
  manual.onclick=()=>{
   if(manual.hidden||manual.disabled)return;
-  const site=currentSite;clear();
+  const site=currentSite;clearCandidate();
   const alreadyOpen=state.sites.find(row=>row.id===site)?.open===true;
   return perform(()=>alreadyOpen?api.openSite(site):api.openLogin(site),result=>{
-   if(result?.ok){if(currentSite===site&&dialog().open)hide();return '';}
+   if(result?.ok){hide();return '';}
    if(result?.reason==='site_wait')return '사이트 대기 기한이 끝나면 로그인 화면을 열 수 있어요.';
    if(result?.reason==='data_blocked')return '앱 데이터 사용 설정으로 로그인 화면을 보류했어요.';
    return '로그인 화면을 열지 못했어요.';
   });
  };
  document.getElementById('credential-form').onsubmit=event=>{
-  event.preventDefault();if(document.getElementById('credential-save').disabled)return;
+  event.preventDefault();if(busy||!dialog().open||document.getElementById('credential-save').disabled)return;
   let id=document.getElementById('credential-id').value,password=document.getElementById('credential-password').value;const automatic=document.getElementById('credential-new-automatic').checked,site=currentSite;
-  clear();const request=api.saveCredential(site,id,password,automatic);id='';password='';perform(()=>request);
+  // The opt-in belongs to this submission. A new draft can start before the reply.
+  clearCandidate();
+  return perform(requestId=>{
+   try{return api.saveCredential(site,id,password,automatic,requestId);}
+   finally{id='';password='';}
+  },resultLabel,'save');
  };
- document.getElementById('credential-recover').onclick=()=>perform(()=>api.recoverCredential(currentSite));
- document.getElementById('credential-remove').onclick=()=>perform(()=>api.removeCredential(currentSite));
- document.getElementById('credential-enable').onchange=event=>perform(()=>api.setCredentialAutomatic(currentSite,event.target.checked));
+ const recover=document.getElementById('credential-recover');
+ recover.onclick=()=>{if(!recover.disabled)return perform(requestId=>api.recoverCredential(currentSite,requestId),resultLabel,'recover');};
+ document.getElementById('credential-remove').onclick=()=>perform(()=>api.removeCredential(currentSite),result=>
+  result?.ok?labels.removed:resultLabel(result));
+ document.getElementById('credential-enable').onchange=event=>{
+  const site=currentSite,automatic=event.target.checked;
+  return perform(()=>api.setCredentialAutomatic(site,automatic));
+ };
 }

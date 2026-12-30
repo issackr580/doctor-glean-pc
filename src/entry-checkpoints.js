@@ -10,7 +10,7 @@ export function attachCheckpoints(job,corrected,now){
  const chosen=available[0];return {...chosen,slot:chosen.slot,scheduleSlot:chosen.slot,schedulePairSchema:1,schedulePlan:plans,scheduleConsumed:done,nextAt:Math.max(chosen.due,now),status:'reserved',entryAttempted:false,retries:0};
 }
 export function nextCheckpoint(job,receipt,now){
- if(job.date!==kstDate(now)||job.schedulePairSchema!==1||STOP.has(receipt.status)||receipt.status==='unknown'&&receipt.attempted)return null;
+ if(job.date!==kstDate(now)||job.schedulePairSchema!==1||STOP.has(receipt.status)||receipt.status==='unknown'&&receipt.attempted!==false)return null;
  const done=[...new Set([...(job.scheduleConsumed??[]),job.slot])];
  const next=job.schedulePlan.filter(p=>!done.includes(p.slot)&&p.deadline>=now).sort((a,b)=>Math.max(a.due,now)-Math.max(b.due,now))[0];
  return next?{...next,slot:next.slot,scheduleSlot:next.slot,scheduleConsumed:done,nextAt:Math.max(next.due,now),status:'reserved',entryAttempted:false,retries:0}:null;

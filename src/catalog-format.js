@@ -1,4 +1,4 @@
-import {SITES,validDate,dedupe,timeGroups,hmpTime,hmpSlotStatus,registrationStatus,registrationLabel,endedSlot} from '../vendor/engine/core.js';
+import {SITES,validDate,dedupe,hmpSlotStatus,registrationStatus,registrationLabel,endedSlot} from '../vendor/engine/core.js';
 import {collectionSummary,resultGroup,siteLabel} from './catalog-presentation.js';
 
 import {kstDate} from './schedule.js';
@@ -11,10 +11,15 @@ export function formatPcSchedule(date,selected,results,quiz,now=Date.now()){
     Array.isArray(quiz.answers)&&quiz.answers.length>0&&quiz.answers.length<=20&&Array.from(quiz.answers).every(n=>Number.isInteger(n)&&n>=1&&n<=10)){
   lines.unshift('닥터빌 퀴즈 정답 '+quiz.answers.join(', '),'');
  }
- const events=dedupe(selected.flatMap(id=>results[id]?.events??[])).filter(event=>event.date===date&&selected.includes(event.site));
- const buckets=new Map(),add=(time,rows)=>buckets.set(time,[...(buckets.get(time)??[]),...rows]);
- for(const event of events)if(event.site!=='hmp')add(event.time,[event]);
- for(const group of timeGroups(events.filter(event=>event.site==='hmp')))add(hmpTime(group),group);
+ const events=selected.flatMap(id=>results[id]?.events??[]).filter(event=>event.date===date&&selected.includes(event.site));
+ const buckets=new Map(),add=event=>{
+  const rows=buckets.get(event.time);
+  if(rows)rows.push(event);else buckets.set(event.time,[event]);
+ };
+ for(const event of dedupe(events.filter(event=>event.site!=='hmp')))add(event);
+ // Match the agenda's exact starts. Distinct Hanmi IDs can share a title and
+ // time, so keep every row until registration is resolved for that start.
+ for(const event of events)if(event.site==='hmp')add(event);
  for(const [time,group] of [...buckets].sort(([a],[b])=>a.localeCompare(b))){
   const labels=[];
   for(const site of SITES.filter(site=>selected.includes(site.id))){

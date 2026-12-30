@@ -21,6 +21,13 @@ export function identityInvalid(row){
  try{const p=new URL(row.url).pathname,official=row.site==='doctorville'?/^\/seminar\/(?:seminarDetail|seminarVodReplayDetail)\/?$/.test(p):row.site==='whodadoc'?p==='/webinar/webi/view':row.site==='keymedi'?/^\/meditv\/live\/[A-Za-z0-9_-]{1,80}\/?$/.test(p):row.site==='medigate'?/^\/symposium\/[1-9]\d{0,15}\/?$/.test(p):row.site==='docple'?/^\/webinar\/[1-9]\d{0,15}\/?$/.test(p):false;return official&&!officialIdentity(row);}catch{return false;}
 }
 export function canonicalIdentity(row){const id=officialIdentity(row);return id?row.site+'|'+id.kind+':'+id.id:'';}
+// Reservation keys can survive a schedule correction or another account.
+// Keep the control and isolated manual observer bound to the same occurrence.
+export function entryActionScope(job,accountEpoch){
+ return hash(JSON.stringify([job.key,job.site,job.date,job.time,job.slot,job.start,job.due,job.deadline,
+  job.scheduleRevision,job.status,job.entryOwner,job.receipt?.checkedAt,job.retries,accountEpoch,
+  norm(job.title),canonicalIdentity(job)]));
+}
 export function sameEntryTarget(a,b){
  if(identityInvalid(a)||identityInvalid(b))return false;
  const x=canonicalIdentity(a),y=canonicalIdentity(b);return x||y?!!x&&x===y:norm(a?.title)===norm(b?.title);
@@ -40,9 +47,9 @@ export function duplicateIdentityKeys(jobs){
  return new Set([...groups.values()].filter(a=>a.length>1).flat());
 }
 export function identityRunnable(job,jobs){return !!job&&automaticEntrySite(job.site)&&validHmpCheckpoint(job)&&job.entryAttempted===false&&!identityInvalid(job)&&!job.identityBlock&&!duplicateIdentityKeys(jobs).has(job.key);}
-export function nextIdentityEntry(jobs,now,{date,readyOnly=false,selected,excludeKey}={}){
+export function nextIdentityEntry(jobs,now,{date,readyOnly=false,selected,excludeKey,available}={}){
  const duplicates=duplicateIdentityKeys(jobs);
- return jobs.filter(j=>automaticEntrySite(j.site)&&validHmpCheckpoint(j)&&j.key!==excludeKey&&(!date||j.date===date)&&(!selected||selected.includes(j.site))&&j.status==='reserved'&&j.entryAttempted===false&&!identityInvalid(j)&&!j.identityBlock&&!duplicates.has(j.key)&&Number.isSafeInteger(j.deadline)&&now<=j.deadline&&(!readyOnly||now>=(j.nextAt??j.due))).sort((a,b)=>a.deadline-b.deadline)[0]??null;
+ return jobs.filter(j=>automaticEntrySite(j.site)&&validHmpCheckpoint(j)&&j.key!==excludeKey&&(!date||j.date===date)&&(!selected||selected.includes(j.site))&&j.status==='reserved'&&j.entryAttempted===false&&!identityInvalid(j)&&!j.identityBlock&&!duplicates.has(j.key)&&Number.isSafeInteger(j.deadline)&&now<=j.deadline&&(!readyOnly||now>=(j.nextAt??j.due))&&(!available||available(j))).sort((a,b)=>a.deadline-b.deadline)[0]??null;
 }
 export function sameWorker(expected,current){
  if(!expected||!current||!sameEntryTarget(expected,current))return false;

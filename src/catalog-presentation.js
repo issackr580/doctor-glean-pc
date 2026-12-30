@@ -13,16 +13,17 @@ export function resultGroup(result){
 }
 export function siteLabel(result){
  if(!result)return '아직 조회하지 않았어요.';
- if(result.reason==='entry_priority')return '자동 입장을 먼저 확인한 뒤 조회를 이어가요.';
- if(result.reason==='network_error'&&result.inspection?.failure)return ({dns_error:'사이트 주소에 연결하지 못했어요.',offline:'인터넷 연결을 확인해 주세요.',time_limit:'사이트 연결 시간이 지났어요.',certificate_error:'사이트 인증서를 확인하지 못했어요.',navigation_cancelled:'사이트가 연결을 전환하다 멈췄어요. 다시 조회해 주세요.',load_failed:'사이트 연결을 마치지 못했어요.'})[result.inspection.failure]??'사이트 연결을 마치지 못했어요.';
+ const saved=result.stale?'저장된 목록 · ':'';
+ if(result.reason==='entry_priority')return saved+'자동 입장을 먼저 확인한 뒤 조회를 이어가요.';
+ if(result.reason==='network_error'&&result.inspection?.failure)return saved+(({dns_error:'사이트 주소에 연결하지 못했어요.',offline:'인터넷 연결을 확인해 주세요.',time_limit:'사이트 연결 시간이 지났어요.',certificate_error:'사이트 인증서를 확인하지 못했어요.',navigation_cancelled:'사이트가 연결을 전환하다 멈췄어요. 다시 조회해 주세요.',load_failed:'사이트 연결을 마치지 못했어요.'})[result.inspection.failure]??'사이트 연결을 마치지 못했어요.');
  const issue=result.inspection?.catalogIssue;
  if(result.status==='review'&&result.reason==='list_unconfirmed'&&issue){
   const message={unexpected_route:'강의 목록과 다른 화면이 열렸어요.',reward_layout:'키메디 P/M 표시를 확인하지 못했어요.',
    unmatched_detail:'닥터빌 목록에 형식이 다른 강의가 있어요.',card_fields:'키메디 강의 날짜·제목·P/M 영역을 확인하지 못했어요.'}[issue];
-  if(message)return (result.stale?'저장된 목록 · ':'')+message+' 사이트에서 직접 확인해 주세요.';
+  if(message)return saved+message+' 사이트에서 직접 확인해 주세요.';
  }
  const label=reasonLabels[result.reason];
- if(result.stale)return '저장된 목록 · '+(label??'최신 조회 미완료');
+ if(result.stale)return saved+(label??'최신 조회 미완료');
  if(result.scope==='ongoing_recruiting')return '진행 중·모집 중 목록 확인 · '+result.events.length+'개 · 종료 강의 제외';
  if(resultGroup(result)==='complete')return result.events.length?'강의 '+result.events.length+'개':'강의 없음';
  if(resultGroup(result)==='read')return (result.events.length?'강의 '+result.events.length+'개 조회됨':'선택일 강의 없음')+' · '+({list_checked:'현재 목록 끝 확인',date_range_checked:'선택일 날짜 범위 확인',calendar_checked:'월·일정 목록 대조 완료'})[result.scope];
@@ -35,6 +36,28 @@ export function collectionSummary(results,ids){
  for(const id of ids)counts[resultGroup(results[id])]++;
  const labels={complete:'조회 완료',read:'목록·날짜 확인',current:'현재 목록만 확인',login:'계정 확인 필요',open:'사이트 창 열림',blocked:'접근 확인 필요',partial:'전체 범위 미확인',failed:'조회 실패',unread:'미조회'};
  return Object.entries(counts).filter(([,count])=>count).map(([key,count])=>labels[key]+' '+count+'곳').join(' · ');
+}
+// Collection is global. The agenda and its empty state describe the visible date and sites.
+export function catalogProgress({date,sites,results,collection,pendingQueries=[]}){
+ const ids=sites.filter(site=>site.selected).map(site=>site.id);
+ const visible=job=>job.date===date&&ids.includes(job.site);
+ const running=collection.running&&visible(collection),pending=pendingQueries.filter(visible).length;
+ const site=sites.find(row=>row.id===collection.site),parts=[];
+ if(!running&&!pending)parts.push('선택한 사이트 · '+collectionSummary(results,ids));
+ if(collection.running){
+  const day=collection.date===date?'':collection.date+' ';
+  parts.push(day+'조회 '+collection.completed+'/'+collection.total+(site?' · '+site.name:''));
+ }else if(visible(collection)&&reasonLabels[collection.reason]){
+  parts.push(site.name+' · '+reasonLabels[collection.reason]);
+ }
+ if(pending)parts.push('강의 조회 대기 '+pending+'곳');
+ const other=new Map();
+ for(const job of pendingQueries)if(!visible(job)){
+  const label=job.date===date?'다른 사이트':job.date;
+  other.set(label,(other.get(label)??0)+1);
+ }
+ for(const [label,count] of other)parts.push(label+' 조회 대기 '+count+'곳');
+ return {running,pending,text:parts.join(' · ')};
 }
 function continuationLabel(inspection){
  if(inspection?.continuationAmbiguous)return ' · 추가 목록 구분 필요';

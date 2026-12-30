@@ -1,6 +1,6 @@
-import {app,BrowserWindow,session,shell,dialog} from 'electron';
+import {app,BrowserWindow,session,shell,dialog,clipboard} from 'electron';
 import {createServer} from 'node:http';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -24,7 +24,7 @@ const report={version:metadata.version,network:{},runtime:{platform:process.plat
 let checks=0;
 function equal(value,expected,label){assert.deepEqual(value,expected,label);checks++;}
 const sleep=ms=>new Promise(ok=>setTimeout(ok,ms));
-async function until(fn){for(let i=0;i<100;i++){const value=await fn();if(value)return value;await sleep(50);}throw Error('fixture timeout');}
+async function until(fn,attempts=100){for(let i=0;i<attempts;i++){const value=await fn();if(value)return value;await sleep(50);}throw Error('fixture timeout');}
 const html=body=>new Response(body,{headers:{'Content-Type':'text/html; charset=utf-8'}});
 async function attendance(){
  const {AutomationPage}=await load('automation-page'),{DailyRunner}=await load('daily-runner'),{WorkflowStore}=await load('workflow-store'),{LocalState}=await load('local-state'),{kstInstant}=await load('schedule');
@@ -159,6 +159,15 @@ async function sharedWait(){
 }
 async function mainIpc(){
  writeFileSync(join(data,'data-access-v1.json'),JSON.stringify({mode:'off'}));
+ if(!baseline){
+  const {CatalogStore}=await load('catalog-store'),{WorkflowStore}=await load('workflow-store'),{kstDate}=await load('schedule');
+  const tasks=new WorkflowStore(join(data,'workflows-v1.json')),catalog=new CatalogStore(join(data,'catalog-v1.json'));
+  const now=Date.now(),today=kstDate(now),tomorrow=kstDate(now+86400000);
+  for(const key of ['keymedi:attendance','hmp:capsule'])tasks.record(today,key,{status:'complete',reason:'confirmed'},now-1000);
+  // The most recent login challenge counts only for the day it was read.
+  catalog.record('hmp',today,{status:'login',events:[]},now);
+  catalog.record('keymedi',tomorrow,{status:'login',events:[]},now);
+ }
  const {remotePreferences}=await load('security'),pref=remotePreferences('doctorville',metadata.doctorGleanEdition);
  let requests=0,external=0;
  const profile=session.fromPartition(pref.partition);
@@ -184,7 +193,8 @@ async function mainIpc(){
  const {SiteWait}=await load('site-wait');
  const gate=new SiteWait(join(data,'site-wait-v1.json'));
  gate.observe('doctorville',{url:'https://www.doctorville.co.kr/seminar/main',status:429,document:true,retryAfter:'120'});
- gate.observe('docple',{url:'https://docple-plus.com/auth/login',status:429,document:true,retryAfter:'4'});
+ // The persisted wait must cover control startup and the preceding offline cases.
+ gate.observe('docple',{url:'https://docple-plus.com/auth/login',status:429,document:true,retryAfter:'10'});
  await load('main');
  const control=await until(()=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/ui/index.html')));
  const call=expr=>control.webContents.executeJavaScript('window.doctorGlean.'+expr);
@@ -198,6 +208,15 @@ async function mainIpc(){
   equal((await call("checkUpdate()")).reason,'terms_required');
   equal((await call('acceptTerms('+JSON.stringify(start.terms.revision)+')')).ok,true);
   equal((await call('state()')).dataAccess.mode,'off');
+  const future=(await call('setDate('+JSON.stringify((await load('schedule')).kstDate(Date.now()+86400000))+')')).state;
+  equal(future.results.keymedi.status,'login');
+  equal(future.results.hmp,undefined);
+  equal(future.sites.find(site=>site.id==='keymedi').session.authSource,'daily_receipt');
+  equal(future.sites.find(site=>site.id==='hmp').session.authSource==='daily_receipt',false);
+  const current=(await call('setDate('+JSON.stringify(start.today)+')')).state;
+  equal(current.results.hmp.status,'login');
+  equal(current.results.keymedi,undefined);
+  equal(current.sites.find(site=>site.id==='keymedi').session.authSource,'daily_receipt');
   equal(requests,0);
  }
  const open=await call("openSite('doctorville')");
@@ -207,7 +226,7 @@ async function mainIpc(){
  if(!baseline){
   for(const mode of ['off','wifi']){
    if(mode==='wifi')await call("setDataMode('wifi')");
-   for(const action of ["openLogin('doctorville')","collectSite('doctorville')","recoverCredential('intermd')","checkDaily(true)","quickRun()","preflightUpcoming()","checkUpdate()","installUpdate()","openUpdatePage()"])equal((await call(action)).reason,'data_blocked',action);
+   for(const action of ["openLogin('doctorville')","collectSite('doctorville',"+JSON.stringify(start.today)+")","recoverCredential('intermd')","checkDaily(true)","quickRun()","preflightUpcoming()","checkUpdate()","installUpdate()","openUpdatePage()"])equal((await call(action)).reason,'data_blocked',action);
    equal((await call('state()')).dataAccess.mode,mode);
    equal(external,0);equal(requests,0);
   }
@@ -215,7 +234,7 @@ async function mainIpc(){
   equal((await call('state()')).sites.find(s=>s.id==='doctorville').serverWait?.status,429);
   const after429=requests;
   equal((await call("openLogin('doctorville')")).reason,'site_wait');
-  await call("collectSite('doctorville')");await sleep(300);
+  await call("collectSite('doctorville',"+JSON.stringify(start.today)+")");await sleep(300);
   equal(requests,after429);report.network.persisted429={additionalReads:requests-after429,status:429};
   const evaluate=code=>control.webContents.executeJavaScript(code);
   await until(()=>evaluate('document.querySelectorAll("#sites .site-name").length===10'));
@@ -223,9 +242,11 @@ async function mainIpc(){
    const row=[...document.querySelectorAll('#sites .site')].find(el=>el.querySelector('.site-name').textContent.includes('닥플 플러스'));
    [...row.querySelectorAll('button')].find(button=>button.textContent==='계정 저장·복구').click();})()`);
   await openDocpleAccount();
-  equal(await evaluate(`(()=>{const button=document.getElementById('credential-manual-login');button.click();return [button.hidden,button.disabled];})()`),[false,true]);
+  // Check before clicking: a successful click can also disable a busy form.
+  equal(await evaluate(`(()=>{const button=document.getElementById('credential-manual-login');
+   const initial=[button.hidden,button.disabled];button.click();return initial;})()`),[false,true]);
   equal(docpleRequests.length,0);
-  await until(()=>evaluate(`!document.getElementById('credential-manual-login').disabled`));
+  await until(()=>evaluate(`document.getElementById('credential-dialog').open&&!document.getElementById('credential-manual-login').disabled`),300);
   equal(docpleRequests.length,0);
   await evaluate("document.getElementById('credential-manual-login').click()");
   await until(()=>docpleRequests.length>0);
@@ -369,7 +390,420 @@ async function mainIpc(){
   }finally{vault.enabled=enabled;dialog.showMessageBox=prompt;proto.save=save;proto.recover=recover;await call('setPaused(true)');}
   equal((await evaluate("window.doctorGleanDeveloper.setEnabled(true)")).ok,true);
   await validationLimitReport(call);
+  await revokedDiagnosticReports(call,evaluate,'usage');
+  await revokedDiagnosticReports(call,evaluate);
+  await rejectedCredential(call,remotePreferences);
+  await credentialCancellation(call);
+  await credentialConsent(call,evaluate);
+  await pendingResumeChoices(call,evaluate);
+  await failedDataRestriction(call,evaluate,remotePreferences);
+  await failedSurveyOptout(call,evaluate);
+  await usageRecovery(call,evaluate);
+  await reportPreviewCases(call,evaluate);
+  await diagnosticRecovery(evaluate);
  }
+}
+
+async function revokedDiagnosticReports(call,evaluate,scope='diagnostics'){
+ const show=dialog.showSaveDialog,write=clipboard.writeText,files=[join(temp,scope+'.txt'),join(temp,scope+'.json')];
+ const dev=action=>evaluate('window.doctorGleanDeveloper.'+action);
+ const opened=Promise.withResolvers(),choice=Promise.withResolvers();
+ let dialogs=0,copies=0;
+ try{
+  if(scope==='usage'){
+   equal((await call('usage("start")')).ok,true);
+   (await load('resource-use')).resourceCount('apiBodyBytes',123);
+  }
+  const preview=await call('previewReport()'),token=JSON.stringify(preview.token);
+  const traffic=JSON.parse(preview.text).docpleValidationTraffic;
+  equal(traffic.initiatorCandidates.length>0,true);
+  clipboard.writeText=()=>{copies++;};
+  dialog.showSaveDialog=async()=>{
+   const filePath=files[dialogs++];
+   if(dialogs===2)opened.resolve();
+   await choice.promise;
+   return {canceled:false,filePath};
+  };
+  const saving=call('exportReport('+token+')'),exporting=dev('export()');
+  await opened.promise;
+  if(scope==='usage'){
+   equal(JSON.parse(preview.text).resourceUse.apiBodyBytes,123);
+   equal((await call('usage("delete")')).ok,true);
+  }else{
+   equal((await dev('clear()')).ok,true);
+   equal((await dev('setEnabled(true)')).ok,true);
+  }
+  choice.resolve();
+  equal((await saving).reason,'preview_expired');
+  equal((await exporting).ok,false);
+  equal((await call('copyReport('+token+')')).reason,'preview_expired');
+  equal(copies,0);
+  equal(files.some(file=>existsSync(file)),false);
+  const snapshot=JSON.parse((await call('previewReport()')).text),fresh=snapshot.docpleValidationTraffic;
+  if(scope==='usage'){
+   equal(snapshot.resourceUse.apiBodyBytes,0);
+   equal(fresh.initiatorCandidates,traffic.initiatorCandidates);
+  }else{
+   equal(fresh.initiatorCandidates,undefined);
+   equal(fresh.firstConfirmedInitiator,undefined);
+  }
+  equal(fresh.firstSite429,traffic.firstSite429);
+  equal(fresh.lastResponses,traffic.lastResponses);
+ }finally{choice.resolve();dialog.showSaveDialog=show;clipboard.writeText=write;}
+}
+
+async function usageRecovery(call,evaluate){
+ const {UsageMeter,resourceCount,flushUsage}=await load('resource-use');
+ const file=join(data,'usage-v1.json');
+ const click=id=>evaluate(`document.getElementById('usage-${id}').click();void 0`);
+ const label=(id,word)=>until(()=>evaluate(`document.getElementById('usage-${id}').textContent.includes('${word}')`));
+ for(const action of ['stop','delete']){
+  const button=action==='stop'?'toggle':'delete';
+  await click('toggle');await label('status','KST');
+  resourceCount('apiBodyBytes',4751);flushUsage();
+  equal((await call('state()')).usage.apiBodyBytes,4751);
+  renameSync(file,file+'.old');mkdirSync(file);
+  try{
+   await click(button);await label(button,'다시');
+   equal((await call('state()')).usage.storageError,action);
+   equal(await evaluate('document.getElementById("usage-toggle").disabled'),action==='delete');
+   equal((await call('usage("start")')).ok,false);
+  }finally{rmdirSync(file);renameSync(file+'.old',file);}
+  const restored=new UsageMeter(file).view();
+  equal(restored.enabled,false);
+  equal(restored.storageError,action);
+  await click(button);await label('status','기록 꺼짐');
+  const current=new UsageMeter(file).view();
+  equal(current.storageError,'');equal(current.enabled,false);
+  equal(current.apiBodyBytes,action==='delete'?0:4751);
+ }
+}
+
+async function diagnosticRecovery(evaluate){
+ const file=join(data,'developer-diagnostics-v1.json');
+ const button=label=>`[...document.querySelectorAll('#panel-settings button')].find(b=>b.textContent===${JSON.stringify(label)})`;
+ const click=label=>evaluate(button(label)+'.click();void 0');
+ const ready=label=>until(()=>evaluate(button(label)+'?.disabled===false'));
+ const status=()=>evaluate('window.doctorGleanDeveloper.status()');
+ await evaluate('document.getElementById("tab-settings").click();void 0');
+ await click('회차 목록 새로고침');
+ for(const [action,label,retry] of [['disable','진단 끄기','진단 끄기 다시 저장'],['clear','진단 삭제','진단 삭제 다시 시도']]){
+  await ready('진단 끄기');
+  equal((await status()).enabled,true);
+  renameSync(file,file+'.old');mkdirSync(file);
+  try{
+   await click(label);await ready(retry);
+   equal((await status()).storageError,action);
+   equal((await status()).enabled,false);
+   equal(await evaluate('!!'+button('7일 진단 켜기')),false);
+  }finally{rmdirSync(file);renameSync(file+'.old',file);}
+  equal(JSON.parse(readFileSync(file)).until>0,true);
+  await click(retry);await ready('7일 진단 켜기');
+  equal((await status()).unavailable,false);
+  equal((await status()).enabled,false);
+  equal(JSON.parse(readFileSync(file)).events,[]);
+  if(action==='disable')await click('7일 진단 켜기');
+ }
+}
+
+async function reportPreviewCases(call,evaluate){
+ const originalSave=dialog.showSaveDialog,originalCopy=clipboard.writeText;
+ const file=join(temp,'preview-synthetic.txt');
+ const click=id=>evaluate('document.getElementById("report'+id+'").click();void 0');
+ const opened=()=>evaluate('document.getElementById("report-dialog").open');
+ const visible=word=>until(()=>evaluate('document.getElementById("report-status").textContent.includes('+JSON.stringify(word)+')'));
+ const preview=()=>evaluate('document.getElementById("report-preview").value');
+ try{
+  const first=await call('previewReport()');
+  const choice=Promise.withResolvers(),started=Promise.withResolvers();
+  dialog.showSaveDialog=()=>{started.resolve();return choice.promise;};
+  const saving=call('exportReport('+JSON.stringify(first.token)+')');
+  await started.promise;
+  await click('');await until(opened);
+  choice.resolve({canceled:false,filePath:file});
+  equal((await saving).reason,'preview_expired');
+  equal(existsSync(file),false);
+  const shown=await preview();
+  equal(shown.length>0,true);
+  clipboard.writeText=async()=>{throw Error('synthetic clipboard refusal');};
+  await click('-copy');await visible('복사하지 못했어요');
+  let copied;
+  clipboard.writeText=async text=>{copied=text;};
+  await click('-copy');await visible('복사했어요');
+  equal(copied===shown,true);
+  dialog.showSaveDialog=async()=>({canceled:true});
+  await click('-save');await visible('취소');
+  dialog.showSaveDialog=async()=>({canceled:false,filePath:temp});
+  await click('-save');await visible('저장하지 못했어요');
+  equal(await opened(),true);
+  dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+  await click('-save');await until(async()=>!await opened());
+  equal(readFileSync(file,'utf8')===shown,true);
+  equal(await preview(),'');
+  await click('');await until(opened);
+  await evaluate('document.getElementById("report-dialog").requestClose();void 0');
+  equal(await opened(),false);
+  equal(await preview(),'');
+ }finally{dialog.showSaveDialog=originalSave;clipboard.writeText=originalCopy;}
+}
+
+async function rejectedCredential(call,remotePreferences){
+ const profile=session.fromPartition(remotePreferences('intermd',metadata.doctorGleanEdition).partition);
+ const release=Promise.withResolvers(),requests=[];
+ await profile.protocol.handle('https',async request=>{
+  requests.push(request.method);await release.promise;
+  return html('<main>합성 강의 목록</main>');
+ });
+ try{
+  equal((await call("collectSite('intermd',"+JSON.stringify((await call('state()')).date)+")")).ok,true);
+  await until(()=>requests.length);
+  equal((await call("recoverCredential('intermd')")).status,'not_saved');
+  equal((await call('state()')).collection.running,true,'a missing account cannot cancel the active catalog');
+  equal((await call("saveCredential('intermd','','',false)")).ok,false);
+  equal((await call('state()')).collection.running,true);
+  equal(requests,['GET']);
+ }finally{
+  await call('cancelCollection()');release.resolve();await profile.protocol.unhandle('https');
+ }
+}
+
+async function credentialCancellation(call){
+ const vault=(await load('credential-vault')).CredentialVault.prototype;
+ const runner=(await load('credential-runner')).CredentialRunner.prototype;
+ const available=vault.available,run=runner.run;
+ const release=Promise.withResolvers();
+ const old='be6ba259-0dc3-446b-9c89-10830240ee99',current='a12e0f4b-884e-4aae-afd2-fde4a015469e';
+ let signal;
+ vault.available=()=>true;
+ runner.run=async(_site,_page,options)=>{
+  signal=options.signal;
+  await release.promise;
+  return {status:signal.aborted?'cancelled':'unknown'};
+ };
+ const saving=call("saveCredential('intermd','synthetic','synthetic',false,'"+current+"')");
+ try{
+  await until(()=>signal);
+  await call("cancelCredential('intermd','"+old+"')");
+  equal(signal.aborted,false,'a previous dialog cannot stop the current request');
+  await call("cancelCredential('intermd')");
+  equal(signal.aborted,false);
+  equal(JSON.stringify(await call('state()')).includes(current),false);
+  equal((await call("cancelCredential('intermd','"+current+"')")).ok,true);
+  equal(signal.aborted,true);
+ }finally{
+  release.resolve();await saving;
+  vault.available=available;runner.run=run;
+ }
+ equal((await saving).status,'cancelled');
+}
+
+async function credentialConsent(call,evaluate){
+ const vault=(await load('credential-vault')).CredentialVault.prototype;
+ const manager=(await load('credential-manager')).CredentialManager.prototype;
+ const available=vault.available,save=manager.save,choices=[],release=Promise.withResolvers();
+ // Exercise the actual dialog and IPC, with no DPAPI operation or login.
+ vault.available=()=>true;
+ manager.save=async(site,_id,_password,automatic)=>{
+  choices.push([site,automatic]);
+  if(choices.length===1)await release.promise;
+  return {status:'saved'};
+ };
+ const ready=()=>evaluate('document.getElementById("credential-dialog").open&&!document.getElementById("credential-save").disabled');
+ try{
+  await call('setPaused(true)');
+  await evaluate(`document.getElementById('tab-sites').click();
+   [...document.querySelector('#sites input[data-site="hmp"]').closest('.site').querySelectorAll('button')]
+    .find(b=>b.textContent==='계정 저장·복구').click();void 0`);
+  await until(ready);
+  await evaluate(`document.getElementById('credential-id').value='synthetic-first';
+   document.getElementById('credential-password').value='synthetic';
+   document.getElementById('credential-new-automatic').click();
+   document.getElementById('credential-form').requestSubmit()`);
+  await until(()=>choices.length===1);
+  equal(await evaluate('document.getElementById("credential-new-automatic").checked'),false);
+  await evaluate(`document.getElementById('credential-id').value='synthetic-next';
+   document.getElementById('credential-password').value='synthetic';void 0`);
+  release.resolve();await until(ready);
+  equal(await evaluate('document.getElementById("credential-id").value==="synthetic-next"'),true);
+  await evaluate('document.getElementById("credential-form").requestSubmit()');
+  await until(()=>choices.length===2);await until(ready);
+  equal(choices,[['hmp',true],['hmp',false]]);
+ }finally{
+  release.resolve();vault.available=available;manager.save=save;
+  await evaluate('document.getElementById("credential-close").click();void 0');
+  await call('setPaused(true)');
+ }
+}
+
+async function pendingResumeChoices(call,evaluate){
+ const before=await call('state()');
+ equal(before.paused,true);
+ const selected=()=>evaluate(`[...document.querySelectorAll('#resume-choices input:checked')].map(input=>input.value)`);
+ const has=key=>evaluate(`!!document.querySelector('#resume-choices input[value="${key}"]')`);
+ try{
+  await call('selectDaily(["hmp:capsule","docple:attendance"])');
+  await call('setFeature("dailyClaim",true)');
+  await until(()=>evaluate(`document.querySelector('#standard-features input').checked&&document.querySelectorAll('#daily-selection input:checked').length===2`));
+  await evaluate(`document.getElementById('tab-automation').click();
+   document.getElementById('resume').click();
+   for(const key of ['hmp:capsule','docple:attendance'])document.querySelector('#resume-choices input[value="'+key+'"]').click();void 0`);
+  equal((await selected()).length,2);
+  // A prior daily edit can reach the control after the dialog was opened.
+  await call('selectDaily(["docple:attendance","doctorville:attendance"])');
+  await until(()=>has('doctorville:attendance'));
+  equal(await has('hmp:capsule'),false);
+  equal(await selected(),['docple:attendance']);
+  await call('selectDaily(["docple:attendance","hmp:capsule"])');
+  await until(()=>has('hmp:capsule'));
+  equal(await selected(),['docple:attendance']);
+  equal(await evaluate('document.getElementById("resume-dialog").open'),true);
+  const after=await call('state()');
+  equal(after.resume.epoch,before.resume.epoch);equal(after.paused,true);equal(after.resume.active,[]);
+ }finally{
+  await evaluate('document.getElementById("resume-cancel").click();void 0');
+  await call('setFeature("dailyClaim",'+JSON.stringify(before.automation.features.dailyClaim)+')');
+  await call('selectDaily('+JSON.stringify(before.options.dailyKeys)+')');
+ }
+}
+
+async function failedDataRestriction(call,evaluate,remotePreferences){
+ const file=join(data,'data-access-v1.json'),pending=file+'.pending';
+ const profile=session.fromPartition(remotePreferences('hmp',metadata.doctorGleanEdition).partition);
+ let reads=0;
+ await profile.protocol.handle('https',()=>{reads++;return html('<input id="draft" value="synthetic">');});
+ equal((await call("selectSites(['hmp'])")).ok,true);
+ const epoch=(await call('state()')).resume.epoch;
+ equal((await call("setPaused(false,['hmp:catalog'],"+epoch+")")).ok,true);
+ let menu;
+ const setMenu=BrowserWindow.prototype.setMenu;
+ BrowserWindow.prototype.setMenu=function(value){
+  if(this.webContents.session===profile)menu=value;
+  return setMenu.call(this,value);
+ };
+ try{equal((await call("openSite('hmp')")).ok,true);}
+ finally{BrowserWindow.prototype.setMenu=setMenu;}
+ const manual=await until(()=>BrowserWindow.getAllWindows().find(w=>w.webContents.session===profile));
+ await until(()=>manual.webContents.executeJavaScript('!!document.getElementById("draft")'));
+ equal(await evaluate(`(()=>{
+  const select=document.getElementById('data-mode');
+  const notice=document.getElementById(select.getAttribute('aria-describedby')).textContent;
+  return select.value==='always'&&['Wi-Fi','모두 끄기','통신을 차단','사이트 창','다시 시작','먼저 저장'].every(word=>notice.includes(word));
+ })()`),true,'both restrictions explain the restart and unsaved work before a selection');
+ const original=reads;
+ const flush=profile.cookies.flushStore,started=Promise.withResolvers(),release=Promise.withResolvers();
+ profile.cookies.flushStore=()=>{started.resolve();return release.promise;};
+ const finishing=call("finishLogin('hmp')");
+ await started.promise;
+ // Reject both atomic replacements. Preserve the exact pre-failure setting
+ // to check what a fresh process would load before and after a local retry.
+ renameSync(file,file+'.old');mkdirSync(file);mkdirSync(pending);
+ let reply;
+ try{reply=await call("setDataMode('off')");}
+ finally{
+  rmdirSync(file);rmdirSync(pending);renameSync(file+'.old',file);
+  profile.cookies.flushStore=flush;release.resolve();
+ }
+ equal((await finishing).reason,'data_blocked','a delayed login finish must retain the offline form');
+ const {DataAccess}=await load('data-access');
+ const current=await call('state()');
+ equal(current.dataAccess.allowed,false);
+ equal(new DataAccess(file).allowed(),true);
+ equal(reply.reason,'data_storage_error');
+ equal(current.paused,true);
+ equal(current.resume.active,[]);
+ equal(JSON.parse(readFileSync(join(data,'state-v1.json'))).paused,true);
+ equal((await call("setPaused(false,['hmp:catalog'],"+current.resume.epoch+")")).reason,'data_storage_error');
+ equal((await call("openSite('hmp')")).reason,'data_blocked');
+ menu.getMenuItemById('finish-login').click();
+ await until(()=>manual.isDestroyed()||manual.getTitle().includes('데이터'));
+ equal(manual.isDestroyed(),false);
+ let loads=0;
+ const loadURL=manual.loadURL;
+ manual.loadURL=function(...args){loads++;return loadURL.apply(this,args);};
+ try{
+  menu.getMenuItemById('open-login').click();
+  menu.items.find(item=>item.label==='다시 열기').click();
+  equal(loads,0);
+ }finally{manual.loadURL=loadURL;}
+ equal(await manual.webContents.executeJavaScript('document.getElementById("draft").value==="synthetic"'),true);
+ equal(await manual.webContents.executeJavaScript("fetch('/blocked').then(()=>true,()=>false)"),false);
+ await until(()=>evaluate('!document.getElementById("data-mode-retry").hidden'));
+ equal(await evaluate('document.getElementById("data-mode-status").textContent.includes("다시 시작")'),true);
+ await evaluate('document.getElementById("data-mode-retry").click()');
+ await until(async()=>(await call('state()')).dataAccess.reason==='data_off');
+ equal(new DataAccess(file).allowed(),false);
+ equal((await call('state()')).paused,true);
+ equal((await call('state()')).pendingQueries,[]);
+ equal(reads,original);
+ equal((await call("setDataMode('always')")).ok,true);
+ equal(await manual.webContents.executeJavaScript("fetch('/restored').then(r=>r.ok,()=>false)"),true);
+ equal((await call('state()')).paused,true);
+ equal(reads,original+1);
+ await lateLoginFinish(call,profile,manual,()=>reads);
+ manual.destroy();
+ await until(()=>evaluate(`document.querySelector('#sites [data-site="hmp"]')?.closest('.site').querySelector('.site-actions button').textContent==='사이트 열기'`));
+}
+
+async function lateLoginFinish(call,profile,manual,reads){
+ const {CredentialManager}=await load('credential-manager');
+ const recover=CredentialManager.prototype.recover,flush=profile.cookies.flushStore;
+ const date=(await call('state()')).date;
+ const changes={
+  stop:()=>call('setPaused(true)'),
+  date:async()=>{
+   const other=(await call('state()')).maxDate;
+   await call('setDate('+JSON.stringify(other)+')');
+   await call('setDate('+JSON.stringify(date)+')');
+  },
+  account:()=>call("removeCredential('hmp')"),
+  document:()=>manual.loadURL(manual.webContents.getURL()),
+ };
+ CredentialManager.prototype.recover=async()=>({status:'authenticated'});
+ try{
+  for(const action of ['finishLogin','recoverCredential']){
+   for(const [name,change] of Object.entries(changes)){
+    if(action==='recoverCredential'&&name==='document')continue;
+    const release=Promise.withResolvers(),started=Promise.withResolvers();
+    profile.cookies.flushStore=()=>{started.resolve();return release.promise;};
+    const result=call(action+"('hmp')");
+    await started.promise;
+    try{await change();}finally{release.resolve();}
+    const requests=reads(),reply=await result;
+    equal(reply.ok,false,'late '+action+' after '+name);
+    if(action==='recoverCredential')equal(reply.status,'cancelled');
+    const snapshot=await call('state()');
+    equal(manual.isDestroyed(),false);
+    equal(snapshot.pendingQueries,[]);
+    equal(snapshot.collection.running,false);
+    equal(reads(),requests);
+   }
+  }
+ }finally{profile.cookies.flushStore=flush;CredentialManager.prototype.recover=recover;}
+}
+
+async function failedSurveyOptout(call,evaluate){
+ const file=join(data,'surveys-v1.json'),prompt=dialog.showMessageBox;
+ const settings={mode:'active',delay:60,reminder:true};
+ equal((await call("surveySettings("+JSON.stringify(settings)+")")).ok,true);
+ const epoch=(await call('state()')).resume.epoch;
+ dialog.showMessageBox=async()=>({response:1});
+ try{equal((await call("setPaused(false,['doctorville:survey'],"+epoch+")")).ok,true);}
+ finally{dialog.showMessageBox=prompt;}
+ renameSync(file,file+'.old');mkdirSync(file);
+ let reply;
+ try{reply=await call("surveySettings({mode:'off',delay:60,reminder:true})");}
+ finally{rmdirSync(file);renameSync(file+'.old',file);}
+ equal(reply.reason,'automation_storage_error');
+ const current=await call('state()');
+ equal(current.paused,true);
+ equal(current.automation.surveySettingsFailed,true);
+ equal(current.resume.active,[]);
+ equal(JSON.parse(readFileSync(file)).settings,settings);
+ equal(JSON.parse(readFileSync(join(data,'state-v1.json'))).paused,true);
+ equal(JSON.parse(readFileSync(join(data,'resume-selection-v1.json'))).keys,[]);
+ equal((await call("setPaused(false,['doctorville:survey'],"+current.resume.epoch+")")).reason,'automation_storage_error');
+ await until(()=>evaluate('document.getElementById("survey-status").textContent.includes("이전 설정")'));
+ equal(await evaluate('["survey-mode","survey-delay","survey-reminder"].every(id=>document.getElementById(id).disabled)'),true);
 }
 
 async function validationLimitReport(call){

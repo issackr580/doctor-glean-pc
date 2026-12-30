@@ -48,7 +48,7 @@ function atomicCommit(file,state){
 
 /** One application process owns this file. External actions are never done here. */
 export class LocalState{
-  #data;#file;#commit;#failed=false;#invalidateSelection;
+  #data;#file;#commit;#failed=false;#invalidateSelection;#pauseSaveError='';
   constructor(file,{commit=atomicCommit}={}){
     this.#file=file;this.#commit=commit;
     let state={schemaVersion:1,paused:true,epoch:0,jobs:{}};
@@ -66,8 +66,14 @@ export class LocalState{
     try{this.#commit(this.#file,next);this.#data=next;}
     catch{this.#failed=true;throw Error('state_unavailable');}
   }
-  get activeEpoch(){return this.#failed||this.#data.paused?null:this.#data.epoch;}
-  snapshot(){const out=copy(this.#data);if(this.#failed)out.paused=true;return out;}
+  // Read permission changes without copying unrelated attempts. Read-only
+  // work also needs to see a new epoch when the app was already paused.
+  get paused(){return this.#failed||this.#data.paused;}
+  get epoch(){return this.#data.epoch;}
+  get activeEpoch(){return this.paused?null:this.epoch;}
+  get storageUnavailable(){return this.#failed;}
+  get pauseSaveError(){return this.#pauseSaveError;}
+  snapshot(){const out=copy(this.#data);out.paused=this.paused;return out;}
   onPause(invalidateSelection){this.#invalidateSelection=invalidateSelection;}
   setPaused(value){
     if(typeof value!=='boolean')throw Error('invalid_setting');
@@ -80,9 +86,13 @@ export class LocalState{
         try{this.#invalidateSelection(next.epoch);invalidated=true;}catch{}
       }
     }
-    try{this.#save(next);this.#failed=false;}
+    try{this.#save(next);this.#failed=false;this.#pauseSaveError='';}
     catch(error){
-      if(value&&this.#invalidateSelection&&!invalidated)throw Error('pause_not_saved');
+      if(value){
+        // Only a failure of both records can leave a prior approval intact.
+        this.#pauseSaveError=this.#invalidateSelection&&!invalidated?'pause_not_saved':'state_unavailable';
+        if(this.#pauseSaveError==='pause_not_saved')throw Error(this.#pauseSaveError);
+      }
       throw error;
     }
   }
@@ -109,6 +119,20 @@ export class LocalState{
     this.#save(next);return true;
   }
   consumed(input){return validInput(input)&&Object.hasOwn(this.#data.jobs,keyOf(input));}
+  // Look up one entry slot without copying the full attempt history.
+  entryRecorded(job,slot,dueAt){
+    const row=this.#data.jobs[keyOf({site:job.site,kind:'entry',date:job.date,target:job.key,slot})];
+    return !!row&&(dueAt===undefined||row.dueAt===dueAt);
+  }
+  // Legacy reservations matched any kind by site, target, slot and due time.
+  // Every valid ledger row uses the Korean date of its due time.
+  recordedAt(site,target,slot,dueAt){
+    const date=kstDate(dueAt);
+    for(const kind of KINDS){
+      if(this.#data.jobs[keyOf({site,kind,date,target,slot})]?.dueAt===dueAt)return true;
+    }
+    return false;
+  }
   releaseUnexecuted(ticket,executed){
     const row=this.#data.jobs[ticket?.key];
     if(this.#failed||executed!==false||!row||row.state!=='attempting'||row.epoch!==ticket.epoch)return false;

@@ -96,6 +96,13 @@ export async function medigateCountCases({root,check}){
     onChange:()=>{if(store.entries(syntheticDay)[0]?.receipt)watch();}});
    runner.reserveCatalog(syntheticDay,rows);const [job]=store.entries(syntheticDay);
    await runner.run(job);
+   if(scenario==='increases'){
+    const [watching]=runner.entriesForDisplay();
+    check('Medigate monthly count stays in progress after the entry worker releases the scheduler',
+     !runner.active&&watching.status==='attempting'&&!watching.interrupted);
+    check('Medigate monthly count cannot be overwritten by a reservation edit after dispatch',
+     !watching.actions&&!runner.cancelJob(job.key)&&!runner.cancelJob(job.key,true));
+   }
    const timer=setTimeout(watch,14000);
    try{await finished;}finally{clearTimeout(timer);}
    const result=new WorkflowStore(file,{now:()=>now}).entries(syntheticDay)[0];

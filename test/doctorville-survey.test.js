@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {AutomationController} from '../src/automation-controller.js';
 import {LocalState} from '../src/local-state.js';
+import {ResumeSelection,resumeChoices} from '../src/resume-selection.js';
 import {UsageMeter} from '../src/resource-use.js';
 import {kstInstant} from '../src/schedule.js';
 import {surveyKey,surveyReadUrl} from '../src/survey-policy.js';
@@ -19,13 +20,16 @@ const openProof=(id,minutesLeft)=>({site:'doctorville',seminarId:id,status:'open
 const eventFor=({site='doctorville',seminarId,date,time='15:00'})=>({site,date,time,title:'합성 설문 '+seminarId,url:'https://www.doctorville.co.kr/seminar/seminarDetail?seminarId='+seminarId});
 const receipt=(id,status)=>status==='open'?openProof(id,9):{site:'doctorville',seminarId:id,status};
 
-function harness(t,{mode='experiment',reminder=false,delay=60,now=start-1,inputs=replay.jobs}={}){
+function harness(t,{mode='experiment',reminder=false,delay=60,now=start-1,inputs=replay.jobs,scoped=false}={}){
  const dir=mkdtempSync(join(tmpdir(),'pc-v176-')),workFile=join(dir,'workflows-v1.json'),file=join(dir,'surveys-v1.json');
  const events=inputs.map(eventFor);
  const context={now,access:true,online:true,manual:false,busy:false,epoch:0,result:'unknown',requests:[],loads:[],notices:[],closes:0,errors:[],events,file};
  const create=()=>{
-  const ledger=new LocalState(join(dir,'state-v1.json'));ledger.setPaused(false);
+  const ledger=new LocalState(join(dir,'state-v1.json'));
+  if(!scoped)ledger.setPaused(false);
+  let scope;
   const controller=new AutomationController({
+   permitted:key=>!scoped||scope?.allows(key)===true,
    file:workFile,ledger,now:()=>context.now,catalog:()=>({doctorville:{status:'ok',stale:false,events}}),
    catalogBusy:()=>context.busy,isManualOpen:()=>context.manual,queueCatalog(){},yieldCatalog(){},
    executionAllowed:()=>context.access,surveyAllowed:()=>context.online,surveyContext:()=>context.epoch,
@@ -47,6 +51,8 @@ function harness(t,{mode='experiment',reminder=false,delay=60,now=start-1,inputs
    },
   });
   clearInterval(controller.timer);
+  if(scoped)context.scope=scope=new ResumeSelection(join(dir,'resume-selection-v1.json'),ledger,
+   ()=>resumeChoices(controller,{selected:()=>[]},{enabled:()=>false}));
   return controller;
  };
  const started=h=>h.entryState==='waiting_room'||h.entryState==='broadcast_room'||h.entryState==='clicked';
@@ -66,6 +72,27 @@ function harness(t,{mode='experiment',reminder=false,delay=60,now=start-1,inputs
  t.after(()=>{context.controller.close();rmSync(dir,{recursive:true,force:true});});
  return context;
 }
+
+for(const reminder of [false,true])test('failed survey '+(reminder?'reminder':'opening')+' opt-out stops the saved grant across restart',async t=>{
+ const settings={mode:reminder?'off':'economy',delay:60,reminder};
+ const s=harness(t,{...settings,scoped:true,now:reminder?observationAt:start-1,inputs:replay.jobs.slice(0,1)});
+ assert.ok((await s.scope.resume(['doctorville:survey'],0,()=>true,()=>true)).ok);
+ if(reminder)s.observe(replay.jobs[0].seminarId);
+ s.controller.survey.commit=()=>{throw Error('disk_full');};
+ assert.throws(()=>s.controller.setSurveySettings({mode:'off',delay:60,reminder:false}),/storage_error/);
+ // The management IPC stops the ledger on storage_error only when this flag is set.
+ const blocked=s.controller.storageUnavailable;
+ assert.throws(()=>s.controller.setSurveySettings(settings),/storage_error/);
+ if(blocked){s.controller.ledger.setPaused(true);s.controller.cancel();}
+ s.restart();
+ assert.deepEqual(s.controller.survey.settings(),settings);
+ s.result='open';
+ await s.tick(reminder?reminderAt:openingStart);
+ assert.equal(s.requests.length,0);
+ assert.equal(s.notices.length,0);
+ assert.equal(blocked,true);
+ assert.deepEqual(s.scope.snapshot().active,[]);
+});
 
 test('v176 opening modes use the real PC scheduler and the per-lecture plan',async t=>{
  for(const [mode,offsets] of Object.entries(fixture.opening.offsetsFromFirstReadMinutes))await t.test(mode,async t=>{
@@ -206,7 +233,11 @@ test('atomic failure opens no page; a canceled or old-account callback cannot no
   reply(openProof(id,8));await s.tick(reminderAt+minute);
   assert.equal(s.requests.length,scenario==='storage'?0:1);
   assert.equal(s.notices.length,0);
-  if(scenario==='storage')assert.deepEqual(s.errors,['storage_error']);
+  if(scenario==='storage'){
+   assert.deepEqual(s.errors,['storage_error']);
+   assert.equal(s.controller.snapshot().surveyStorageUnavailable,true);
+   assert.equal(!!s.controller.storageUnavailable,false);
+  }
   else assert.equal(s.closes,1);
  });
 });

@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {LocalState} from '../src/local-state.js';
 import {ResumeSelection,resumeChoices} from '../src/resume-selection.js';
 import {EntryRunner} from '../src/entry-runner.js';
+import {AutomationController} from '../src/automation-controller.js';
+import {CredentialManager} from '../src/credential-manager.js';
 import {kstInstant} from '../src/schedule.js';
 
 const yes=()=>true;
@@ -22,8 +24,45 @@ function fixture(t){
  const choices=()=>resumeChoices(config,{selected:()=>['doctorville','hmp']},{enabled:id=>id==='keymedi'});
  const restart=()=>new ResumeSelection(file,new LocalState(state),choices);
  const scope=new ResumeSelection(file,ledger,choices);
- return {file,state,ledger,scope,choices,restart};
+ return {dir,file,state,ledger,scope,choices,restart,config};
 }
+
+for(const action of ['remove','disable'])test('failed credential '+action+' retires login grants through restart and keeps independent catalog permission',async t=>{
+ const {config,dir,file,state}=fixture(t),site='hmp';
+ let pages=0,reads=0,dispatches=0;
+ const ready=Promise.withResolvers(),release=Promise.withResolvers();
+ const open=()=>{
+  const ledger=new LocalState(state);
+  const manager=new CredentialManager({directory:dir,applicationId:'synthetic',
+   protect:{available:()=>true,encrypt:()=>Buffer.from('opaque test marker'),decrypt:()=>{reads++;throw Error();}},
+   isManualOpen:()=>false,automaticAllowed:id=>scope.allows(id+':login'),onSettingsChange:()=>scope.reconcile(),
+   createPage:async()=>{pages++;return {
+    version:1,async load(url){this.url=url;},ready(){ready.resolve();return release.promise;},
+    async call(){dispatches++;return {status:'blocked'};},close(){this.closed=true;},
+   };}});
+  const scope=new ResumeSelection(file,ledger,()=>resumeChoices(config,{selected:()=>[site]},manager.vault));
+  return {manager,scope};
+ };
+ const {manager,scope}=open();
+ manager.vault.save(site,{id:'SYNTHETIC',password:'SYNTHETIC'},true);
+ assert.ok((await scope.resume(['hmp:login','hmp:catalog'],0,yes,yes)).ok);
+ const work=manager.recover(site,{automatic:true});
+ await ready.promise;
+ manager.vault.commit=()=>{throw Error('disk_full');};
+ const reply=action==='remove'?manager.remove(site):manager.setAutomatic(site,false);
+ release.resolve();
+ assert.equal((await work).status,'cancelled');
+ assert.deepEqual([pages,reads,dispatches],[1,0,0]);
+ assert.deepEqual(scope.snapshot().active,['hmp:catalog']);
+ assert.equal(reply.status,'storage_error');
+ assert.equal(manager.snapshot().settingErrors[0].action,action);
+ const next=open();
+ assert.ok(next.manager.vault.enabled(site));
+ assert.deepEqual(next.scope.snapshot().active,['hmp:catalog']);
+ assert.equal((await next.manager.recover(site,{automatic:true})).status,'disabled');
+ assert.deepEqual([pages,reads,dispatches],[1,0,0]);
+ assert.deepEqual(next.manager.attempts.snapshot().sites,[]);
+});
 
 test('an HMP entry selection grants only that job, persists on restart and expires on stop',async t=>{
  const {scope,ledger,restart}=fixture(t);
@@ -41,11 +80,63 @@ test('an HMP entry selection grants only that job, persists on restart and expir
 });
 
 test('turning off one feature leaves the other explicit choices intact on restart',async t=>{
- const {scope,ledger,file,choices}=fixture(t);
+ const {scope,state,file,choices,restart}=fixture(t);
  assert.ok((await scope.resume(['hmp:entry','keymedi:entry'],0,yes,yes)).ok);
- const next=new ResumeSelection(file,ledger,()=>choices().filter(r=>r.site!=='keymedi'));
+ const next=new ResumeSelection(file,new LocalState(state),()=>choices().filter(r=>r.site!=='keymedi'));
  assert.deepEqual(next.snapshot().active,['hmp:entry']);
  assert.equal(next.allows('keymedi:entry'),false);
+ // Restoring a setting and restarting again must not resurrect its old grant.
+ const restored=restart(),date='2026-12-28',now=kstInstant(date,'13:10');
+ const job={site:'keymedi',key:'k',date,status:'reserved',start:now,time:'13:10',due:now,deadline:now+5000,entryAttempted:false,slot:0};
+ const store={entries:()=>[job],entrySites:()=>['hmp','keymedi']};
+ const entry=new EntryRunner({ledger:restored.ledger,store,entryAllowed:site=>restored.allows(site+':entry')});
+ assert.equal(entry.due(now),null);
+ assert.deepEqual(restored.snapshot().active,['hmp:entry']);
+ assert.equal(JSON.parse(readFileSync(file,'utf8')).warned,false);
+});
+
+test('quick run cannot visit a disabled daily task even with an older selection',async t=>{
+ const {scope,ledger,file}=fixture(t);
+ assert.ok((await scope.resume(['hmp:capsule'],0,yes,yes)).ok);
+ let opened=0;
+ const controller=new AutomationController({file:file+'.workflows',ledger,permitted:key=>scope.allows(key),
+  catalog:()=>({}),catalogBusy:()=>false,queueCatalog:()=>false,createPage:()=>{opened++;throw Error('unexpected page');}});
+ t.after(()=>controller.close());
+ controller.setFeature('dailyClaim',true);
+ controller.setFeature('dailyClaim',false);
+ assert.deepEqual(controller.quick(),{ok:false,reason:'no_selection'});
+ assert.equal(opened,0);
+ assert.deepEqual(ledger.snapshot().jobs,{});
+ controller.catalogBusy=()=>true;
+ assert.equal(controller.requestDaily({keys:['hmp:capsule'],readOnly:true}).ok,true);
+ assert.deepEqual(controller.snapshot().queuedDaily,['hmp:capsule']);
+});
+
+test('narrowing the active selection does not grant it back on re-enable or restart',async t=>{
+ const {scope,ledger,restart,config}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry','keymedi:entry'],0,yes,yes)).ok);
+ const epoch=ledger.activeEpoch;
+ config.store.entrySites=()=>['hmp'];scope.reconcile();
+ config.store.entrySites=()=>['hmp','keymedi'];scope.reconcile();
+ assert.equal(ledger.activeEpoch,epoch);
+ assert.deepEqual(scope.snapshot().active,['hmp:entry']);
+ assert.deepEqual(restart().snapshot().active,['hmp:entry']);
+ config.store.entrySites=()=>['keymedi'];scope.reconcile();
+ assert.ok(ledger.snapshot().paused);
+ assert.deepEqual(restart().snapshot().active,[]);
+});
+
+test('a failed scope reduction invalidates old grants even if the original file returns',async t=>{
+ const {scope,ledger,file,config,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry','keymedi:entry'],0,yes,yes)).ok);
+ renameSync(file,file+'.old');mkdirSync(file);
+ config.store.entrySites=()=>['hmp'];
+ assert.equal(scope.reconcile().reason,'selection_storage_error');
+ assert.ok(ledger.snapshot().paused);
+ assert.equal(scope.allows('keymedi:entry'),false);
+ rmSync(file,{recursive:true});renameSync(file+'.old',file);
+ config.store.entrySites=()=>['hmp','keymedi'];
+ assert.deepEqual(restart().snapshot().active,[]);
 });
 
 test('unconfigured, duplicate, empty and stale requests cannot unpause',async t=>{
@@ -183,6 +274,24 @@ test('two failed stop writes flag restart risk, stop this session and reject sta
  assert.equal(active.allows('keymedi:entry'),false);
 });
 
+test('a settings retry persists a previous in-memory stop as soon as either record is writable',async t=>{
+ const {state,file,scope,ledger,restart}=fixture(t);
+ assert.ok((await scope.resume(['keymedi:login'],0,yes,yes)).ok);
+ for(const path of [state,file]){renameSync(path,path+'.old');mkdirSync(path);}
+ assert.throws(()=>ledger.setPaused(true),/pause_not_saved/);
+ assert.equal(scope.snapshot().pauseSaveError,'pause_not_saved');
+ assert.deepEqual(scope.snapshot().active,[]);
+ rmSync(file,{recursive:true});renameSync(file+'.old',file);
+ assert.throws(()=>scope.reconcile(),/state_unavailable/);
+ assert.equal(scope.snapshot().pauseSaveError,'state_unavailable');
+ rmSync(state,{recursive:true});renameSync(state+'.old',state);
+ assert.deepEqual(restart().snapshot().active,[]);
+ ledger.setPaused(true);
+ assert.equal(scope.snapshot().pauseSaveError,'');
+ assert.equal(ledger.storageUnavailable,false);
+ assert.deepEqual(restart().snapshot().active,[]);
+});
+
 test('a retried stop clears the previous selection even when the ledger remains unwritable',async t=>{
  const {state,file,scope,choices,restart}=fixture(t);
  assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
@@ -194,4 +303,54 @@ test('a retried stop clears the previous selection even when the ledger remains 
  assert.throws(()=>broken.setPaused(true),/state_unavailable/);
  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).keys,[]);
  assert.equal(restart().allows('hmp:entry'),false);
+});
+
+test('a restart after two locked stop files cannot restore old approvals or erase an attempt',async t=>{
+ const {state,file,scope,ledger,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ const date='2026-12-28',now=kstInstant(date,'13:10');
+ const job={site:'hmp',kind:'entry',date,target:'b'.repeat(64),slot:0,dueAt:now,deadline:now+90000};
+ const ticket=ledger.reserve(job,now);
+ assert.ok(ledger.beginDispatch(ticket,now));assert.ok(ledger.finish(ticket,'unknown',now));
+ const attempts=ledger.snapshot().jobs;
+ for(const path of [state,file]){renameSync(path,path+'.old');mkdirSync(path);}
+ assert.throws(()=>ledger.setPaused(true),/pause_not_saved/);
+ for(const path of [state,file]){rmSync(path,{recursive:true});renameSync(path+'.old',path);}
+ const one=restart();
+ assert.equal(one.ledger.snapshot().paused,true);
+ assert.deepEqual(one.snapshot().active,[]);
+ assert.equal(one.ledger.reserve({...job,slot:1},now),null);
+ const two=restart();
+ assert.equal(two.allows('hmp:entry'),false);
+ assert.deepEqual(two.ledger.snapshot().jobs,attempts);
+ assert.ok((await two.resume(['hmp:catalog'],two.snapshot().epoch,yes,yes)).ok);
+ const fresh=restart();
+ assert.deepEqual(fresh.snapshot().active,['hmp:catalog']);
+ assert.equal(fresh.ledger.reserve(job,now),null);
+});
+
+test('unrecognized stop markers are never erased or treated as permission to resume',async t=>{
+ const {file,scope,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ const marker=file+'.paused';
+ writeFileSync(marker,'unexpected');
+ const stopped=restart();
+ assert.equal(stopped.ledger.snapshot().paused,true);
+ assert.equal((await stopped.resume(['hmp:entry'],stopped.snapshot().epoch,yes,yes)).reason,'stop_marker_error');
+ assert.deepEqual(restart().snapshot().active,[]);
+ assert.equal(readFileSync(marker,'utf8'),'unexpected');
+});
+
+test('a stop marker survives another failed write at startup until the stop can be saved',async t=>{
+ const {state,file,scope,choices,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ writeFileSync(file+'.paused','');
+ renameSync(file,file+'.old');mkdirSync(file);
+ const blocked=new LocalState(state,{commit:()=>{throw Error('locked');}});
+ const restored=new ResumeSelection(file,blocked,choices);
+ assert.ok(blocked.snapshot().paused);
+ assert.equal(restored.snapshot().pauseSaveError,'pause_not_saved');
+ assert.deepEqual(restored.snapshot().active,[]);
+ rmSync(file,{recursive:true});renameSync(file+'.old',file);
+ assert.deepEqual(restart().snapshot().active,[]);
 });
