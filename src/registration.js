@@ -32,22 +32,27 @@ export class RegistrationStore{
  snapshot(){return {storageUnavailable:this.failed,attempts:Object.values(this.data.rows).map(r=>({...r,state:r.state==='attempting'?'unknown':r.state}))};}
 }
 export class RegistrationController{
- constructor({store,resolve,createPage,createInspectionPage,isBusy=()=>false,onConfirmed=()=>{},onChange=()=>{},now=Date.now,sleep=waitFor}){Object.assign(this,{store,resolve,createPage,createInspectionPage,isBusy,onConfirmed,onChange,now,sleep});this.active=null;}
+ constructor({store,resolve,createPage,createInspectionPage,readContext=()=>({current:()=>true}),isBusy=()=>false,onConfirmed=()=>{},onChange=()=>{},now=Date.now,sleep=waitFor}){
+  Object.assign(this,{store,resolve,createPage,createInspectionPage,readContext,isBusy,onConfirmed,onChange,now,sleep});this.active=null;
+ }
  cancel(site){if(this.active&&(!site||this.active.job.site===site))this.active.controller.abort();}
  async request(source,key,{readOnly:requestedReadOnly=false}={}){
   if(!['entry','catalog'].includes(source)||typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))return {ok:false,reason:'invalid_registration'};
   const target=this.resolve(source,key),job=registrationTarget(target,this.now());if(!job)return {ok:false,reason:'registration_unavailable'};
   if(this.active||this.isBusy())return {ok:false,reason:'busy'};if(this.store.failed)return {ok:false,reason:'storage_error'};
+  const context=this.readContext(job.site);
   const controller=new AbortController(),run={job,controller};this.active=run;this.onChange();let page,consumed=false,confirmed=false,visible=false;
   const cancelled=()=>({ok:false,reason:'cancelled',attempted:consumed});
-  const allowed=()=>this.active===run&&!controller.signal.aborted&&this.now()<=job.deadline&&job.date>=kstDate(this.now())&&!this.store.failed;
+  const allowed=()=>this.active===run&&!controller.signal.aborted&&context.current()&&this.now()<=job.deadline&&job.date>=kstDate(this.now())&&!this.store.failed;
   try{
+   if(!allowed())return cancelled();
    const readOnly=requestedReadOnly||!!this.store.status(job);visible=!readOnly;
-   page=await (readOnly?this.createInspectionPage:this.createPage)(job,controller.signal,{check:()=>this.request(source,key,{readOnly:true})});
+   page=await (readOnly?this.createInspectionPage:this.createPage)(job,controller.signal,{context,allowed,check:()=>this.request(source,key,{readOnly:true})});
    if(!allowed())return cancelled();await page.load(siteById(job.site).url);
    let reply={},navigated=false;
    for(let reads=0;reads<21&&allowed();reads++){
-    await page.ready?.();reply=await page.call(job,'inspect');if(!allowed())return cancelled();
+    await page.ready?.();if(!allowed())return cancelled();
+    reply=await page.call(job,'inspect');if(!allowed())return cancelled();
     if(reply.status==='navigate'&&!navigated&&job.site==='doctorville'&&doctorvilleDetailNavigation(page.url,reply.url)){navigated=true;await page.load(reply.url);continue;}
     if(!['not_open','target_missing','button_missing'].includes(reply.status)||reads===20)break;
     await this.sleep(400,controller.signal);
@@ -60,7 +65,11 @@ export class RegistrationController{
    if(!allowed())return cancelled();
    const response=await page.call(job,'click',binding);if(!allowed())return cancelled();
    await this.sleep(700,controller.signal);if(!allowed())return cancelled();
-   try{await page.ready?.();const after=await page.call(job,'inspect');if(allowed()&&after.status==='registered'&&after.targetMatched===true){confirmed=true;this.store.result(job,true,this.now());this.onConfirmed(target);}}catch{}
+   try{
+    await page.ready?.();if(!allowed())return cancelled();
+    const after=await page.call(job,'inspect');if(!allowed())return cancelled();
+    if(after.status==='registered'&&after.targetMatched===true){confirmed=true;this.store.result(job,true,this.now());this.onConfirmed(target);}
+   }catch{}
    return {ok:true,status:confirmed?'confirmed':response.status==='registration_clicked'?'requested':'unconfirmed'};
   }catch(error){return {ok:false,attempted:consumed,reason:error.message==='storage_error'?'storage_error':error.message==='manual_view_open'?'manual_view_open':controller.signal.aborted?'cancelled':'registration_manual_required'};}
   finally{try{if(consumed&&!confirmed)this.store.result(job,false,this.now());}catch{}if(!visible)page?.close();if(this.active===run)this.active=null;this.onChange();}

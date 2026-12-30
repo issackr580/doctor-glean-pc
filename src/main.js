@@ -136,7 +136,7 @@ function usageGuard(){
 }
 const loginVisits=new WeakMap();
 const manualSurveyKeys=new WeakMap();
-const registrationWindows=new Map(),registrationConfirmed=new Map();
+const registrationWindows=new Map();
 const siteWindows=new Map(),remoteWindows=new Set(),configuredSessions=new Set();
 const manualOwners=new Map();
 const siteSessions=new Map(),navigationVersions=new WeakMap(),loadRequests=new WeakMap(),closingWindows=new WeakSet(),flushingSessions=new Map();
@@ -240,32 +240,48 @@ function registrationFinished(target){
  if(dataAccess.allowed()&&validQueryDate(target.date))catalogQueue?.request(target.date,[target.site]);
  notify();
 }
-function createRegistrationPage(job,signal,{check}){
- let window=registrationWindows.get(job.key);
+function createRegistrationPage(job,signal,{check,context,allowed}){
+ const previous=registrationWindows.get(job.key);
+ let window=previous?.window;
  if(window?.isDestroyed()){registrationWindows.delete(job.key);window=null;}
+ if(window&&!previous.context.current())throw Error('manual_view_open');
  if([...manualOwners].some(([other,site])=>site===job.site&&other!==window))throw Error('manual_view_open');
  if(!window){
   window=new BrowserWindow({width:1100,height:820,show:false,parent:control,title:siteById(job.site).name,autoHideMenuBar:false,webPreferences:prepareSession(job.site)});
-  registrationWindows.set(job.key,window);siteWindows.set(job.site,window);hardenSiteWindow(window,job.site);browserEvent(job.site,'window_opened');
+  const owner={window,context};
+  registrationWindows.set(job.key,owner);siteWindows.set(job.site,window);hardenSiteWindow(window,job.site);browserEvent(job.site,'window_opened');
   window.setTitle(siteById(job.site).name+' · 강의 신청 · 완료 후 상단의 신청 마침을 눌러 주세요');
+  const changed=()=>dialog.showMessageBox(window,{type:'info',message:'작업을 중지했거나 조회 설정이 바뀌었어요. 이 창을 닫고 관리 창에서 신청 상태를 다시 확인해 주세요.'});
   window.setMenu(Menu.buildFromTemplate([
    {id:'finish-registration',label:'신청 마침 · 상태 확인',click:async()=>{try{
     if(!dataAccess.allowed()||window.isDestroyed())return;
-    const network=dataAccess.controller.signal,result=await check();
-    if(network.aborted||window.isDestroyed())return;
-    if(result.ok&&result.status==='confirmed')await finishSiteLogin(job.site);
+    if(!context.current())return await changed();
+    const result=await check();
+    if(window.isDestroyed()||context.network.aborted)return;
+    if(!context.current())return await changed();
+    if(result.ok&&result.status==='confirmed'){
+     const saved=await finishSiteLogin(job.site);
+     if(!saved.ok&&!window.isDestroyed()){
+      if(!context.current())return await changed();
+      await dialog.showMessageBox(window,{type:'warning',message:loginFinishMessage(saved.reason)||'신청 완료를 확인했지만 로그인 정보를 저장하지 못했어요. 저장 공간을 확인한 뒤 신청 마침을 다시 눌러 주세요.'});
+     }
+    }
     else await dialog.showMessageBox(window,{type:'info',message:'선택한 강의의 신청 완료 상태를 확인하지 못했어요. 사이트에서 최종 신청을 마친 뒤 다시 확인해 주세요.'});
    }catch{}}},
    {id:'open-login',label:'로그인 화면',click:()=>{registration?.cancel(job.site);navigateSite(window,job.site,siteById(job.site).loginUrl);}},
   ]));
-  const owned=window;
   window.on('closed',()=>{
-   if(registrationWindows.get(job.key)!==owned)return;registrationWindows.delete(job.key);registration?.cancel(job.site);
-   const confirmed=registrationConfirmed.get(job.key);registrationConfirmed.delete(job.key);
-   try{if(confirmed)registrationFinished(confirmed);else if(!quitting&&dataAccess.allowed()&&validQueryDate(job.date))catalogQueue?.request(job.date,[job.site]);}catch(error){operationError(error,'control');}
+   if(registrationWindows.get(job.key)!==owner)return;
+   registrationWindows.delete(job.key);registration?.cancel(job.site);
+   // The session flush can outlive a stop, an account change or a new query date.
+   if(!context.current())return;
+   try{
+    if(owner.confirmed)registrationFinished(owner.confirmed);
+    else if(validQueryDate(job.date))catalogQueue?.request(job.date,[job.site]);
+   }catch(error){operationError(error,'control');}
   });
  }
- const contents=window.webContents,alive=()=>{if(signal.aborted||window.isDestroyed())throw Error('cancelled');};
+ const contents=window.webContents,alive=()=>{if(!allowed()||window.isDestroyed())throw Error('cancelled');};
  const page={
   get url(){return window.isDestroyed()?'':contents.getURL();},get version(){return navigationVersions.get(window)??0;},
   async load(url){alive();if(url!==siteById(job.site).url&&!doctorvilleDetailNavigation(page.url,url))throw Error('policy_rejected');window.show();window.focus();await boundedWork(window.loadURL(url),signal,30000);alive();},
@@ -382,11 +398,14 @@ async function finishSiteLogin(id){
  const obsolete=invalidated();if(obsolete)return {ok:false,reason:obsolete};
  if(!saved)return {ok:false,reason:'session_storage_error'};
  if(id==='docple'){const reason=checkDocple();if(reason)return {ok:false,reason};}
+ // Registration owns its follow-up for the lecture date. The closed event
+ // may run synchronously inside destroy() or after this function returns.
+ const registrationClosing=[...registrationWindows.values()].some(owner=>windows.includes(owner.window)&&owner.context.current());
  for(const window of windows)if(!window.isDestroyed()){closingWindows.add(window);window.destroy();}
  showControl();
- if(catalog.selected().includes(id))catalogQueue.request(context.date,[id]);
+ if(!registrationClosing&&catalog.selected().includes(id))catalogQueue.request(context.date,[id]);
  automation?.requestDaily({readOnly:true,keys:DAILY_TASKS.filter(task=>task.site===id&&pcOptions.snapshot().dailyKeys.includes(task.key)&&automation.store.day().daily[task.key]?.status==='login').map(task=>task.key)});
- return {ok:true,queryStarted:catalog.selected().includes(id)};
+ return {ok:true,queryStarted:registrationClosing||catalog.selected().includes(id)};
 }
 
 function stopAutomation({selectionEmpty=false}={}){
@@ -1044,11 +1063,15 @@ else{
        resolve:(source,key)=>{
         if(source==='entry'){const job=automation.store.entries().find(row=>row.key===key);return canRegisterEntry(job)?job:null;}
         const rows=Object.values(catalog.view(viewDate).results).filter(row=>!row.stale&&['ok','review'].includes(row.status)).flatMap(row=>row.events).filter(event=>event.site==='hmp'&&registrationKey(event)===key&&event.registrationStatus==='not_registered');return rows.length===1?rows[0]:null;
-       },createPage:createRegistrationPage,
+       },createPage:createRegistrationPage,readContext:loginReadContext,
        createInspectionPage:(job,signal)=>{
         const page=new AutomationPage(job.site,signal,prepareSession(job.site),{traffic:workerTraffic(job.site,signal)});return {get url(){return page.url;},get version(){return page.version;},load:url=>page.load(url),ready:()=>page.ready(),call:(target,mode)=>{if(mode!=='inspect')throw Error('policy_rejected');return page.call('pc-registration.js',[target,'inspect']);},close:()=>page.close()};
        },isBusy:()=>automation.busy||credentials.busy||collector.snapshot().running,
-       onConfirmed:target=>{const key=registrationKey(target);if([...manualOwners.values()].includes(target.site))registrationConfirmed.set(key,target);else registrationFinished(target);},onChange:notify});
+       onConfirmed:target=>{
+        const owner=registrationWindows.get(registrationKey(target));
+        if(owner){if(owner.context.current())owner.confirmed=target;}
+        else if(![...manualOwners.values()].includes(target.site))registrationFinished(target);
+       },onChange:notify});
     }
     catch(error){
       const notice=faultNotice(runtimeFaults.record('startup',error),{startup:true});dialog.showErrorBox(notice.title,notice.message);

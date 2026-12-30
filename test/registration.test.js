@@ -42,6 +42,29 @@ test('storage failure before dispatch leaves the original handler untouched',asy
 test('cancellation during durable reservation cannot dispatch or reset the consumed registration',async t=>{
  let s;s=setup(t,{commit(file,data){atomicJson(file,data);s.controller.cancel();}});const result=await s.controller.request('entry',s.target.key);assert.equal(result.reason,'cancelled');assert.equal(s.counts().clicks,0);assert.equal(s.store.status(s.target).attempted,true);
 });
+test('a stale registration cannot navigate again, submit, or use a late confirmation to rearm an entry',async t=>{
+ for(const stage of ['ready','inspect','clicked','readOnly']){
+  let generation=0,reads=0;
+  const s=setup(t,{inspect:()=>{
+   reads++;
+   if(stage==='inspect'||stage==='readOnly'||stage==='clicked'&&reads===2)generation++;
+   if(stage==='readOnly'||reads>1)return {status:'registered',targetMatched:true};
+  }});
+  s.controller.readContext=()=>{
+   const initial=generation;
+   return {current:()=>generation===initial};
+  };
+  if(stage==='ready'){
+   const original=s.controller.createPage;
+   s.controller.createPage=async(...args)=>({...await original(...args),ready:async()=>{generation++;}});
+  }
+  await s.controller.request('entry',s.target.key,{readOnly:stage==='readOnly'});
+  assert.equal(reads,stage==='ready'?0:stage==='clicked'?2:1,stage);
+  assert.equal(s.counts().clicks,stage==='clicked'?1:0,stage);
+  assert.equal(s.counts().confirmed,0,stage);
+  assert.equal(s.store.status(s.target)?.state,stage==='clicked'?'unknown':undefined,stage);
+ }
+});
 test('an interrupted registration file is preserved and corrupt data disables only this feature',t=>{
  const s=setup(t);s.store.reserve(s.target,s.now());const reopened=new RegistrationStore(join(s.root,'registration.json'));assert.equal(reopened.status(s.target).state,'unknown');assert.equal(reopened.reserve(s.target,s.now()),false);
  writeFileSync(join(s.root,'broken.json'),'{broken');const broken=new RegistrationStore(join(s.root,'broken.json'));assert.equal(broken.failed,true);assert.equal(readFileSync(join(s.root,'broken.json'),'utf8'),'{broken');
