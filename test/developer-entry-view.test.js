@@ -33,8 +33,82 @@ async function openView(overrides={}){
  const button=label=>elements.find(el=>el.tag==='button'&&el.textContent===label);
  const click=label=>{const b=button(label);if(!b.disabled)return b.onclick();};
  const select=field('entry-report-select'),choose=id=>{select.value=id;select.onchange();};
- return {select,choose,preview:field('entry-report-preview'),summary:field('entry-report-summary'),result:elements.find(el=>el.role==='status'),button,click,exports};
+ return {select,choose,preview:field('entry-report-preview'),summary:field('entry-report-summary'),result:elements.find(el=>el.role==='status'),button,click,exports,
+  status:elements.find(el=>el.className==='muted'),toggle:elements.find(el=>el.tag==='button')};
 }
+
+for(const fault of ['disable','clear'])test('failed diagnostic '+fault+' offers only a safe retry and clears the preview',async()=>{
+ let error='',enabled=true;
+ const requests=[];
+ function change(action){
+  requests.push(action);enabled=false;
+  error=requests.length===1?fault:'';
+  return {ok:!error};
+ }
+ const view=await openView({
+  status:()=>({enabled,eventCount:2,unavailable:!!error,storageError:error}),
+  setEnabled:value=>change(value),clear:()=>change('clear'),
+ });
+ await view.click('선택 회차 미리보기');
+ await view.click(fault==='disable'?'진단 끄기':'진단 삭제');
+ assert.match(view.status.textContent,/다시 시작.*이전 설정.*기록/);
+ assert.match(view.status.textContent,/저장 공간.*쓰기 권한/);
+ assert.equal(view.button('7일 진단 켜기'),undefined);
+ assert.equal(view.preview.value,'');assert.equal(view.select.options.length,0);
+ assert.ok(view.button('미리본 보고서 저장').disabled&&view.button('미리본 보고서 복사').disabled);
+ if(fault==='disable'){
+  assert.equal(view.toggle.disabled,false);
+  assert.equal(view.button('진단 삭제').disabled,false);
+  await view.click('진단 끄기 다시 저장');
+  assert.deepEqual(requests,[false,false]);
+ }else{
+  assert.equal(view.toggle.disabled,true);await view.toggle.onclick();
+  await view.click('진단 삭제 다시 시도');
+  assert.deepEqual(requests,['clear','clear']);
+ }
+ assert.equal(view.button('7일 진단 켜기').disabled,false);
+ assert.doesNotMatch(view.status.textContent,/다시 시작/);
+});
+
+for(const fault of ['read','write'])test('diagnostic '+fault+' failure blocks activation until explicit deletion',async()=>{
+ let error=fault==='read'?fault:'';
+ const requests=[];
+ const view=await openView({
+  status:()=>({enabled:false,eventCount:0,unavailable:!!error,storageError:error}),
+  setEnabled:value=>{requests.push(value);error='write';return {ok:false};},
+  clear:()=>{requests.push('clear');error='';return {ok:true};},
+ });
+ if(fault==='write')await view.click('7일 진단 켜기');
+ assert.equal(view.toggle.disabled,true);await view.toggle.onclick();
+ assert.equal(view.button('7일 진단 켜기'),undefined);
+ assert.match(view.status.textContent,fault==='read'?/읽지 못/:/저장하지 못/);
+ await view.click('진단 삭제');
+ assert.deepEqual(requests,fault==='read'?['clear']:[true,'clear']);
+ assert.equal(view.button('7일 진단 켜기').disabled,false);
+});
+
+test('refresh after a recording failure discards a cached report and ignores a stale enabled list',async()=>{
+ let failed=false;
+ const view=await openView({status:()=>({enabled:!failed,eventCount:2,unavailable:failed,storageError:failed?'write':''})});
+ await view.click('선택 회차 미리보기');failed=true;
+ await view.click('회차 목록 새로고침');
+ assert.equal(view.toggle.disabled,true);
+ assert.equal(view.preview.value,'');assert.equal(view.select.options.length,0);
+});
+
+test('a delayed status reply cannot unlock recording after a failed deletion',async()=>{
+ const old=Promise.withResolvers();
+ let reads=0;
+ const view=await openView({
+  status:()=>++reads===2?old.promise:{enabled:false,unavailable:reads>2,storageError:reads>2?'clear':'',eventCount:0},
+  clear:()=>({ok:false}),
+ });
+ const refreshing=view.click('회차 목록 새로고침');
+ await view.click('진단 삭제');
+ old.resolve({enabled:false,eventCount:0});await refreshing;
+ assert.equal(view.toggle.disabled,true);
+ assert.equal(view.button('진단 삭제 다시 시도').disabled,false);
+});
 
 for(const selected of ['B','A'])test('a late report cannot follow a selection change ending on '+selected,async()=>{
  const first=Promise.withResolvers();
@@ -115,6 +189,8 @@ for(const label of ['진단 끄기','진단 삭제'])test(label+' prevents old l
   return {ok:true,enabled:reads===1,records:reads===1?rows:[]};
  }});
  const showing=view.click('선택 회차 미리보기'),loading=view.click('회차 목록 새로고침');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reads,2);
  await view.click(label);
  list.resolve({ok:true,enabled:true,records:rows});await loading;
  first.resolve(report('A'));await showing;

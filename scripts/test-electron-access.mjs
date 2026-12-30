@@ -24,7 +24,7 @@ const report={version:metadata.version,network:{},runtime:{platform:process.plat
 let checks=0;
 function equal(value,expected,label){assert.deepEqual(value,expected,label);checks++;}
 const sleep=ms=>new Promise(ok=>setTimeout(ok,ms));
-async function until(fn){for(let i=0;i<100;i++){const value=await fn();if(value)return value;await sleep(50);}throw Error('fixture timeout');}
+async function until(fn,attempts=100){for(let i=0;i<attempts;i++){const value=await fn();if(value)return value;await sleep(50);}throw Error('fixture timeout');}
 const html=body=>new Response(body,{headers:{'Content-Type':'text/html; charset=utf-8'}});
 async function attendance(){
  const {AutomationPage}=await load('automation-page'),{DailyRunner}=await load('daily-runner'),{WorkflowStore}=await load('workflow-store'),{LocalState}=await load('local-state'),{kstInstant}=await load('schedule');
@@ -193,7 +193,8 @@ async function mainIpc(){
  const {SiteWait}=await load('site-wait');
  const gate=new SiteWait(join(data,'site-wait-v1.json'));
  gate.observe('doctorville',{url:'https://www.doctorville.co.kr/seminar/main',status:429,document:true,retryAfter:'120'});
- gate.observe('docple',{url:'https://docple-plus.com/auth/login',status:429,document:true,retryAfter:'4'});
+ // The persisted wait must cover control startup and the preceding offline cases.
+ gate.observe('docple',{url:'https://docple-plus.com/auth/login',status:429,document:true,retryAfter:'10'});
  await load('main');
  const control=await until(()=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/ui/index.html')));
  const call=expr=>control.webContents.executeJavaScript('window.doctorGlean.'+expr);
@@ -241,9 +242,11 @@ async function mainIpc(){
    const row=[...document.querySelectorAll('#sites .site')].find(el=>el.querySelector('.site-name').textContent.includes('닥플 플러스'));
    [...row.querySelectorAll('button')].find(button=>button.textContent==='계정 저장·복구').click();})()`);
   await openDocpleAccount();
-  equal(await evaluate(`(()=>{const button=document.getElementById('credential-manual-login');button.click();return [button.hidden,button.disabled];})()`),[false,true]);
+  // Check before clicking: a successful click can also disable a busy form.
+  equal(await evaluate(`(()=>{const button=document.getElementById('credential-manual-login');
+   const initial=[button.hidden,button.disabled];button.click();return initial;})()`),[false,true]);
   equal(docpleRequests.length,0);
-  await until(()=>evaluate(`!document.getElementById('credential-manual-login').disabled`));
+  await until(()=>evaluate(`document.getElementById('credential-dialog').open&&!document.getElementById('credential-manual-login').disabled`),300);
   equal(docpleRequests.length,0);
   await evaluate("document.getElementById('credential-manual-login').click()");
   await until(()=>docpleRequests.length>0);
@@ -397,6 +400,7 @@ async function mainIpc(){
   await failedSurveyOptout(call,evaluate);
   await usageRecovery(call,evaluate);
   await reportPreviewCases(call,evaluate);
+  await diagnosticRecovery(evaluate);
  }
 }
 
@@ -472,6 +476,33 @@ async function usageRecovery(call,evaluate){
   const current=new UsageMeter(file).view();
   equal(current.storageError,'');equal(current.enabled,false);
   equal(current.apiBodyBytes,action==='delete'?0:4751);
+ }
+}
+
+async function diagnosticRecovery(evaluate){
+ const file=join(data,'developer-diagnostics-v1.json');
+ const button=label=>`[...document.querySelectorAll('#panel-settings button')].find(b=>b.textContent===${JSON.stringify(label)})`;
+ const click=label=>evaluate(button(label)+'.click();void 0');
+ const ready=label=>until(()=>evaluate(button(label)+'?.disabled===false'));
+ const status=()=>evaluate('window.doctorGleanDeveloper.status()');
+ await evaluate('document.getElementById("tab-settings").click();void 0');
+ await click('회차 목록 새로고침');
+ for(const [action,label,retry] of [['disable','진단 끄기','진단 끄기 다시 저장'],['clear','진단 삭제','진단 삭제 다시 시도']]){
+  await ready('진단 끄기');
+  equal((await status()).enabled,true);
+  renameSync(file,file+'.old');mkdirSync(file);
+  try{
+   await click(label);await ready(retry);
+   equal((await status()).storageError,action);
+   equal((await status()).enabled,false);
+   equal(await evaluate('!!'+button('7일 진단 켜기')),false);
+  }finally{rmdirSync(file);renameSync(file+'.old',file);}
+  equal(JSON.parse(readFileSync(file)).until>0,true);
+  await click(retry);await ready('7일 진단 켜기');
+  equal((await status()).unavailable,false);
+  equal((await status()).enabled,false);
+  equal(JSON.parse(readFileSync(file)).events,[]);
+  if(action==='disable')await click('7일 진단 켜기');
  }
 }
 

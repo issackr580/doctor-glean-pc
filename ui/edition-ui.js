@@ -7,24 +7,53 @@
  const status=document.createElement('p');status.className='muted';
  const result=document.createElement('p');result.setAttribute('role','status');
  const actions=document.createElement('div');actions.className='query-controls';
- let enabled=false,changing=false,listRevision=0;
+ let nextEnabled,changing=false,listRevision=0;
  async function update(){
   if(changing)return;
-  const revision=++listRevision,state=await tools.status();
+  const revision=++listRevision,old=select.value;
+  select.replaceChildren();reset();
+  let state;
+  try{state=await tools.status();}catch{}
   if(revision!==listRevision)return;
-  enabled=state.enabled;
-  status.textContent=(state.unavailable?'진단 기록을 확인하지 못했어요.':enabled?'7일 진단 켜짐':'7일 진단 꺼짐')+' · 기록 '+state.eventCount+'개'+(state.dailyLimitReached?' · 오늘 기록 한도 도달 · 이후 이력이 누락될 수 있어요.':'');
-  toggle.textContent=enabled?'진단 끄기':'7일 진단 켜기';
-  await list();
+  const error=state?.storageError||(state?.unavailable?'read':'');
+  // A failed opt-out stops recording in memory. Retrying it must still send false.
+  nextEnabled=error==='disable'?false:error||typeof state?.enabled!=='boolean'?undefined:!state.enabled;
+  toggle.disabled=nextEnabled===undefined;
+  toggle.textContent=toggle.disabled?'진단 설정 불가':error==='disable'?'진단 끄기 다시 저장':nextEnabled?'7일 진단 켜기':'진단 끄기';
+  clear.textContent=error==='clear'?'진단 삭제 다시 시도':'진단 삭제';
+  if(error){
+   const reason={
+    read:'기존 진단 기록을 읽지 못했어요.',
+    write:'진단 설정이나 기록을 저장하지 못했어요.',
+    disable:'진단 끄기 설정을 저장하지 못했어요.',
+    clear:'진단 기록을 삭제하지 못했어요.',
+   }[error];
+   const retry=error==='disable'?'「진단 끄기 다시 저장」을 눌러 주세요.':error==='clear'?'「진단 삭제 다시 시도」를 눌러 주세요.':'기존 기록을 지우려면 「진단 삭제」를 눌러 주세요.';
+   status.textContent=reason+' 지금은 진단을 중지했지만 앱을 다시 시작하면 이전 설정과 기록이 남아 있을 수 있어요. 저장 공간과 폴더 쓰기 권한을 확인해 주세요. '+retry;
+   return;
+  }
+  if(toggle.disabled){status.textContent='진단 상태를 확인하지 못했어요. 「회차 목록 새로고침」을 눌러 다시 확인해 주세요.';return;}
+  status.textContent=(state.enabled?'7일 진단 켜짐':'7일 진단 꺼짐')+' · 기록 '+state.eventCount+'개'+(state.dailyLimitReached?' · 오늘 기록 한도 도달 · 이후 이력이 누락될 수 있어요.':'');
+  if(state.enabled)await list(revision,old);
  }
  async function changeRecording(action){
-  changing=true;listRevision++;select.replaceChildren();reset();
+  changing=true;toggle.disabled=true;listRevision++;select.replaceChildren();reset();
   try{return await action();}finally{changing=false;}
  }
- function button(label,fn){const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=async()=>{if(b.disabled||changing)return;b.disabled=true;try{await fn();await update();}catch{result.textContent='진단 도구를 실행하지 못했어요.';}finally{b.disabled=false;}};actions.append(b);return b;}
- const toggle=button('7일 진단 켜기',async()=>{const r=await changeRecording(()=>tools.setEnabled(!enabled));result.textContent=r.ok?'진단 설정을 저장했어요.':'진단 설정을 저장하지 못했어요.';});
+ function button(label,fn){
+  const b=document.createElement('button');b.type='button';b.textContent=label;
+  b.onclick=async()=>{
+   if(b.disabled||changing)return;
+   b.disabled=true;
+   try{await fn();}catch{result.textContent='진단 도구를 실행하지 못했어요.';}
+   try{await update();}finally{if(b!==toggle)b.disabled=false;}
+  };
+  actions.append(b);return b;
+ }
+ const toggle=button('진단 상태 확인 중',async()=>{const r=await changeRecording(()=>tools.setEnabled(nextEnabled));result.textContent=r.ok?'진단 설정을 저장했어요.':'진단 설정을 저장하지 못했어요.';});
+ toggle.disabled=true;
  button('진단 파일 저장',async()=>{const r=await tools.export();result.textContent=r.ok?r.cancelled?'저장을 취소했어요.':'진단 파일을 저장했어요.':'진단 파일을 저장하지 못했어요.';});
- button('진단 삭제',async()=>{const r=await changeRecording(()=>tools.clear());result.textContent=r.ok?'진단을 끄고 기록을 삭제했어요.':'진단 기록을 삭제하지 못했어요.';});
+ const clear=button('진단 삭제',async()=>{const r=await changeRecording(()=>tools.clear());result.textContent=r.ok?'진단을 끄고 기록을 삭제했어요.':'진단 기록을 삭제하지 못했어요.';});
  button('연결 정책 점검',async()=>{const r=await tools.policyCheck();const passed=r.checks?.filter(row=>row.passed).length??0;result.textContent='연결 정책 점검 '+passed+'/'+(r.checks?.length??0)+' 통과 · 실제 사이트 접속 검사는 아니에요.';});
  const focus=document.createElement('div'),heading=document.createElement('h3');heading.textContent='입장 회차별 경과·보고';
  const info=document.createElement('p');info.textContent='진단을 켠 뒤 관찰한 회차만 표시해요. 종료 기록이 없으면 원인은 미확인이에요. 버튼 요청·응답·화면 이동은 실제 입장·출석 성공과 달라요.';
@@ -40,10 +69,7 @@
   show.disabled=!select.value;save.disabled=copy.disabled=true;
  }
  const labels={doctorville:'닥터빌',keymedi:'키메디',hmp:'한미',intermd:'인터엠디',medigate:'메디게이트',bluepharm:'블루팜'};
- async function list(){
-  if(changing)return;
-  const revision=++listRevision,old=select.value;
-  select.replaceChildren();reset();
+ async function list(revision,old){
   let r;
   try{r=await tools.entryList();}
   catch{if(revision===listRevision)result.textContent='회차 목록을 불러오지 못했어요.';return;}
@@ -60,7 +86,7 @@
  reload.onclick=async()=>{
   if(reload.disabled||changing)return;
   reload.disabled=true;
-  try{await list();}finally{reload.disabled=false;}
+  try{await update();}finally{reload.disabled=false;}
  };
  function action(text,send,apply){
   const b=document.createElement('button');b.type='button';b.textContent=text;
