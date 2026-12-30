@@ -259,12 +259,30 @@ try{
  check('clearing one date segment survives unrelated refreshes without changing the agenda or starting a request',
   (await state()).date===today&&requests.length===beforeToggle&&await evaluate(`
    document.activeElement.id==='query-date'&&!document.activeElement.value&&document.querySelector('#copy').disabled&&
-   document.querySelector('#collect').disabled&&!document.querySelector('#today').disabled`));
+   document.querySelector('#collect').disabled&&!document.querySelector('#today').disabled&&
+   document.querySelector('#previous-day').disabled&&document.querySelector('#next-day').disabled`));
  for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Escape'});
  await until(()=>evaluate(`document.getElementById('query-date-feedback').hidden`));
  check('Escape restores the displayed date and its actions',await evaluate(`
   document.getElementById('query-date').value===${JSON.stringify(today)}&&
   !document.querySelector('#copy').disabled&&!document.querySelector('#collect').disabled`));
+ const steps=direction=>evaluate(`(()=>{
+  const step=document.getElementById(${JSON.stringify(direction+'-day')});
+  for(let i=0;i<9;i++)step.click();
+  return step.disabled&&document.getElementById('copy').disabled&&document.getElementById('collect').disabled;
+ })()`);
+ const dateReady=date=>until(()=>evaluate(`
+  document.getElementById('query-date').value===${JSON.stringify(date)}&&
+  document.getElementById('memo-date').dateTime===${JSON.stringify(date)}&&
+  !document.getElementById('collect').disabled&&!document.getElementById('copy').disabled`));
+ const atEnd=await steps('next');
+ await dateReady(initial.maxDate);
+ check('rapid next-day clicks stop at the last date and never run a query',
+  atEnd&&(await state()).date===initial.maxDate&&requests.length===beforeToggle);
+ const atStart=await steps('previous');
+ await dateReady(today);
+ check('rapid previous-day clicks stop at today without a site request',
+  atStart&&(await state()).date===today&&requests.length===beforeToggle);
  await evaluate(`document.getElementById('tab-settings').click();void 0`);
  check('settings exposes update and reporting controls and edition-specific diagnostics',await evaluate(`
   ['#report','#update-check'].every(id=>document.querySelector(id).getClientRects().length>0) &&
@@ -503,6 +521,12 @@ try{
   firstLectureBottom:document.querySelector('#lectures .agenda-row').getBoundingClientRect().bottom})`);
  check('minimum viewport has no horizontal overflow and keeps a lecture in view '+JSON.stringify(narrow),
   narrow.contentWidth===narrow.width&&narrow.firstLectureBottom<narrow.height);
+ check('both day buttons flank the native date picker at minimum width',await evaluate(`(()=>{
+  const [prev,input,next]=['previous-day','query-date','next-day'].map(id=>document.getElementById(id).getBoundingClientRect());
+  return prev.width>=32&&next.width>=32&&prev.right<=input.left&&next.left>=input.right&&
+   Math.abs(prev.top-input.top)<1&&Math.abs(next.top-input.top)<1;
+ })()`));
+ writeFileSync(new URL('../verification/agenda-narrow-'+edition.id+'.png',import.meta.url),(await control.webContents.capturePage()).toPNG());
  control.setContentSize(780,760);
  await evaluate(`window.doctorGlean.setDate(${JSON.stringify(tomorrow)})`);
  await until(()=>evaluate(`document.querySelector('#schedule-title').textContent==='선택일 강의'`));

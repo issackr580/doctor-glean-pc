@@ -38,7 +38,11 @@
       <div class="agenda-toolbar">
         <div class="query-controls">
           <button id="today" type="button">오늘</button>
-          <input id="query-date" type="date" aria-label="조회 날짜" aria-describedby="query-date-feedback">
+          <div class="date-selector" role="group" aria-label="일정 날짜 선택">
+            <button id="previous-day" type="button" aria-label="이전 날짜" disabled></button>
+            <input id="query-date" type="date" aria-label="조회 날짜" aria-describedby="query-date-feedback">
+            <button id="next-day" type="button" aria-label="다음 날짜" disabled></button>
+          </div>
           <button id="collect" class="primary" type="button">강의 조회</button>
           <button id="cancel" type="button" hidden>조회 중지</button>
         </div>
