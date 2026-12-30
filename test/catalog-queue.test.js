@@ -10,6 +10,18 @@ test('stop and date invalidation remove queued work before it runs',()=>{
  q.request('2026-10-26',['doctorville']);valid=false;busy=false;q.pump();assert.equal(calls,0);
  valid=true;busy=true;q.request('2026-10-26',['doctorville']);q.clear();busy=false;q.pump();assert.equal(calls,0);
 });
+test('dropping the last queued site publishes an empty queue once, even if pumped again',()=>{
+ const date='2026-12-29',snapshots=[],starts=[];
+ let busy=true,account=1;
+ const queue=new CatalogQueue({busy:()=>busy,validDate:()=>true,accountContext:()=>account,
+  onChange:()=>snapshots.push(queue.snapshot()),start:(_day,sites)=>starts.push(...sites)});
+ queue.request(date,['doctorville'],{fullDoctorvilleApplications:true});
+ account++;busy=false;queue.pump();
+ assert.deepEqual(snapshots,[[{site:'doctorville',date}],[]]);
+ queue.pump();queue.pump();
+ assert.equal(snapshots.length,2);
+ assert.deepEqual(starts,[]);
+});
 test('a rejected catalog launch resumes only the read batch unless ownership changed',async()=>{
  for(const cancelled of [false,true]){
   let reject;const calls=[];

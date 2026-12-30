@@ -45,7 +45,9 @@ export class CatalogQueue {
    }
    if(userBatch)item.scope=scope;
   }
-  const date=this.pending.values().next().value?.date;if(!date)return;
+  const date=this.pending.values().next().value?.date;
+  // If every request expired, no batch will start to announce the empty queue.
+  if(!date){this.onChange();return;}
   const batch=[...this.pending].filter(([,item])=>item.date===date),generation=this.generation,automaticGeneration=this.automaticGeneration;
   this.starting=true;
   for(const [id,item] of batch){this.pending.delete(id);this.running.set(id,item);this.recent.delete(id);}
