@@ -235,6 +235,29 @@ try{
  check('current month still requires an official Medigate URL and accepts an explicit clear',
   !(await setCounter(counterUrl+'?invalid=1',month)).ok && (await state()).medigateCounterPage===counterUrl &&
   (await setCounter('',month)).ok && (await state()).medigateCounterPage==='');
+ {
+  const file=join(dataDirectory,'medigate-counter-pages-v1.json'),before=requests.length;
+  const broken=JSON.stringify({[previousMonth]:'invalid'});
+  writeFileSync(file,broken);
+  check('a damaged month prevents replacing the other stored pages',
+   !(await setCounter(counterUrl,month)).ok&&readFileSync(file,'utf8')===broken);
+  const nextYear=Number(month.slice(0,4))+1;
+  const laterPages=JSON.stringify(Object.fromEntries(Array.from({length:12},(_,i)=>[nextYear+'-'+String(i+1).padStart(2,'0'),counterUrl])));
+  writeFileSync(file,laterPages);
+  await evaluate(`(()=>{
+   const input=document.getElementById('medigate-counter-page');
+   input.value=${JSON.stringify(counterUrl)};input.dispatchEvent(new Event('input'));
+   document.getElementById('save-medigate-counter-page').click();
+  })()`);
+  await until(()=>evaluate(`document.getElementById('medigate-counter-feedback').textContent.includes('12개월')`));
+  check('an out-of-window month retains the unsaved address, the file and the retry action',
+   readFileSync(file,'utf8')===laterPages&&await evaluate(`document.getElementById('medigate-counter-page').value===${JSON.stringify(counterUrl)}&&!document.getElementById('save-medigate-counter-page').disabled`));
+  writeFileSync(file,JSON.stringify({[previousMonth]:counterUrl}));
+  await evaluate(`document.getElementById('save-medigate-counter-page').click();void 0`);
+  await until(async()=>(await state()).medigateCounterPage===counterUrl);
+  check('retry merges the recovered month without refreshing sites',
+   JSON.parse(readFileSync(file,'utf8'))[previousMonth]===counterUrl&&(await setCounter('',month)).ok&&requests.length===before);
+ }
  await evaluate(`document.querySelector('#medigate-counter-page').closest('details').open=false;void 0`);
  await until(()=>evaluate(`document.getElementById('windows-startup-status').textContent.includes('Windows 실행판')`));
  check('Windows startup setting is disabled and does not write on the Linux control',await evaluate(`(async()=>{

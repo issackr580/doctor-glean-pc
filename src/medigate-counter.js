@@ -14,20 +14,27 @@ export function medigateCountUrl(raw){
 export const initialMedigatePage=month=>month==='2026-11'?november:'';
 
 const validMonth=month=>typeof month==='string'&&/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month);
+function readPages(file){
+ return readJson(file,{},value=>value&&typeof value==='object'&&!Array.isArray(value)&&
+  Object.keys(value).length<=12&&Object.entries(value).every(([month,url])=>validMonth(month)&&medigateCountUrl(url)),8192);
+}
 export class MedigateCountPages{
  constructor(file){
   this.file=file;
-  try{this.rows=readJson(file,{},value=>value&&typeof value==='object'&&!Array.isArray(value)&&
-   Object.keys(value).length<=12&&Object.entries(value).every(([month,url])=>validMonth(month)&&medigateCountUrl(url)),8192);}
+  try{this.rows=readPages(file);}
   catch{this.rows={};}
  }
  get(month){return this.rows[month]??'';}
  set(month,raw){
   const url=medigateCountUrl(raw);
   if(!validMonth(month)||raw!==''&&!url)throw Error('invalid_setting');
-  const next={...this.rows};if(url)next[month]=url;else delete next[month];
+  // The startup fallback may hide a temporarily unreadable file.
+  const next=readPages(this.file);
+  if(url)next[month]=url;else delete next[month];
   for(const key of Object.keys(next).sort().slice(0,-12))delete next[key];
-  atomicJson(this.file,next);this.rows=next;
+  if(url&&!Object.hasOwn(next,month))throw Error('retention_limit');
+  try{atomicJson(this.file,next);}catch{throw Error('storage_error');}
+  this.rows=next;
  }
 }
 

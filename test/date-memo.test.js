@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {MedigateCountPages} from '../src/medigate-counter.js';
+import {PcOptions} from '../src/pc-options.js';
 import {setupPortOptions} from '../ui/port-options.js';
 
 const today='2026-12-31',tomorrow='2027-01-01';
@@ -61,6 +66,21 @@ test('a KST rollover keeps the expired draft available to copy without writing i
 
 const december='https://www.medigate.net/event/20261205092020307';
 const january='https://www.medigate.net/event/20270108092020307';
+test('the control keeps both drafts and explains when later dates fill the retention window',async t=>{
+ const limit=()=>({ok:false,reason:'retention_limit'});
+ const {memo,edit,save,field,show}=editor(t,limit,limit);
+ const page=field('medigate-counter-page'),savePage=field('save-medigate-counter-page');
+ edit('새 초안');page.value=december;page.oninput();
+ await save.onclick();await savePage.onclick();show(today);
+ assert.equal(memo.value,'새 초안');assert.equal(page.value,december);
+ assert.match(field('memo-feedback').textContent,/31일.*PC 날짜/);
+ assert.match(field('medigate-counter-feedback').textContent,/12개월.*PC 날짜/);
+ assert.equal(save.disabled,false);assert.equal(savePage.disabled,false);
+ edit('수정 중');page.value=january;page.oninput();
+ assert.doesNotMatch(field('memo-feedback').textContent,/31일/);
+ assert.doesNotMatch(field('medigate-counter-feedback').textContent,/12개월/);
+});
+
 function counterEditor(t,write){
  const {field,show}=editor(t,undefined,write);
  const input=field('medigate-counter-page'),save=field('save-medigate-counter-page');
@@ -106,4 +126,64 @@ test('a monthly address acknowledgement preserves a newer edit until the user ex
  await save.onclick();
  assert.deepEqual(writes,[[december,'2026-12'],['','2026-12']]);
  assert.equal(save.disabled,true);
+});
+
+function optionsFile(t){
+ const dir=mkdtempSync(join(tmpdir(),'pc-date-options-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ return join(dir,'options.json');
+}
+
+test('monthly address edits merge a recovered file and clears keep other months written since startup',t=>{
+ const file=optionsFile(t);
+ writeFileSync(file,'{');
+ const editor=new MedigateCountPages(file);
+ writeFileSync(file,JSON.stringify({'2026-12':december}));
+ const second=new MedigateCountPages(file);
+ editor.set('2027-01',january);
+ assert.equal(new MedigateCountPages(file).get('2026-12'),december);
+ second.set('2026-12','');
+ const restored=new MedigateCountPages(file);
+ assert.equal(restored.get('2026-12'),'');
+ assert.equal(restored.get('2027-01'),january);
+});
+
+test('invalid monthly address files are preserved on both save and clear without replacing the last good value',t=>{
+ const file=optionsFile(t),pages=new MedigateCountPages(file);
+ pages.set('2026-12',december);
+ const invalid=JSON.stringify({'2026-12':december,'2027-01':january+'?invalid'});
+ writeFileSync(file,invalid);
+ assert.throws(()=>pages.set('2027-01',january+'?invalid'),{message:'invalid_setting'});
+ for(const url of [january,'']){
+  assert.throws(()=>pages.set('2026-12',url),{message:'storage_error'});
+  assert.equal(readFileSync(file,'utf8'),invalid);
+  assert.equal(pages.get('2026-12'),december);
+ }
+});
+
+test('an address older than all 12 stored months is rejected without rewriting, while a newer one replaces the oldest',t=>{
+ const file=optionsFile(t);
+ const rows=Object.fromEntries(Array.from({length:12},(_,i)=>['2027-'+String(i+1).padStart(2,'0'),january]));
+ const original=JSON.stringify(rows);
+ writeFileSync(file,original);
+ const pages=new MedigateCountPages(file);
+ assert.throws(()=>pages.set('2026-12',december),{message:'retention_limit'});
+ assert.equal(readFileSync(file,'utf8'),original);
+ pages.set('2028-01',december);
+ delete rows['2027-01'];
+ assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{...rows,'2028-01':december});
+});
+
+test('a date memo outside the 31 stored days cannot report success and later dates still rotate normally',t=>{
+ const file=optionsFile(t);
+ const memos=Object.fromEntries(Array.from({length:31},(_,i)=>['2027-01-'+String(i+1).padStart(2,'0'),'기록']));
+ const original=JSON.stringify({...new PcOptions(file).snapshot(),memos});
+ writeFileSync(file,original);
+ const options=new PcOptions(file);
+ assert.throws(()=>options.memo(today,'새 메모'),{message:'retention_limit'});
+ assert.equal(options.failed,false);
+ assert.equal(readFileSync(file,'utf8'),original);
+ options.memo('2027-02-01','다음 기록');
+ delete memos[tomorrow];
+ assert.deepEqual(new PcOptions(file).snapshot().memos,{...memos,'2027-02-01':'다음 기록'});
 });

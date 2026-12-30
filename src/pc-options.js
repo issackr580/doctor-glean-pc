@@ -14,7 +14,13 @@ export class PcOptions{
  snapshot(){return structuredClone(this.data);}
  save(change){const next={...structuredClone(this.data),...structuredClone(change)};if(!valid(next))throw Error('invalid_setting');try{this.commit(this.file,next);this.data=next;}catch{this.failed=true;throw Error('storage_error');}}
  selectDaily(keys){this.save({dailyKeys:keys});}
- memo(date,text){if(!validDate(date)||typeof text!=='string')throw Error('invalid_setting');const memos={...this.data.memos,[date]:text};for(const day of Object.keys(memos).sort().slice(0,-31))delete memos[day];this.save({memos});}
+ memo(date,text){
+  if(!validDate(date)||typeof text!=='string')throw Error('invalid_setting');
+  const memos={...this.data.memos,[date]:text};
+  for(const day of Object.keys(memos).sort().slice(0,-31))delete memos[day];
+  if(!Object.hasOwn(memos,date))throw Error('retention_limit');
+  this.save({memos});
+ }
  hosts(rows){this.save({entryHosts:rows});}
  excludeSurvey(key,value){if(!/^[a-f0-9]{64}$/.test(key)||typeof value!=='boolean')throw Error('invalid_setting');this.save({surveyExcluded:value?[...new Set([...this.data.surveyExcluded,key])]:this.data.surveyExcluded.filter(k=>k!==key)});}
  allowsEntry(site,raw){

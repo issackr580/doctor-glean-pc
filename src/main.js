@@ -646,7 +646,7 @@ function registerIPC(channel,handler){
         const stopped=stopAutomation();
         return stopped.ok?{ok:false,reason:'automation_storage_error'}:stopped;
       }
-      return {ok:false,reason:['invalid_selection','invalid_date','collection_busy','window_unavailable','data_blocked','site_wait'].includes(error.message)?error.message:'operation_unavailable'};
+      return {ok:false,reason:['invalid_selection','invalid_date','retention_limit','collection_busy','window_unavailable','data_blocked','site_wait'].includes(error.message)?error.message:'operation_unavailable'};
     }
   });
 }

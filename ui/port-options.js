@@ -25,7 +25,9 @@ function setupMemo(api,perform){
  function paint(){
   const draft=drafts.get(date);
   save.disabled=!draft||!!saving;
-  const message=!draft?'':draft===saving?'저장 중…':draft.failed?'저장하지 못했어요. 다시 시도해 주세요.':'아직 저장하지 않았어요.';
+  const message=!draft?'':draft===saving?'저장 중…':
+   draft.failure==='retention_limit'?'더 늦은 날짜의 메모가 31일분 있어 저장하지 못했어요. 입력한 내용을 복사하고 PC 날짜를 확인해 주세요.':
+   draft.failure?'저장하지 못했어요. 다시 시도해 주세요.':'아직 저장하지 않았어요.';
   if(feedback.textContent!==message)feedback.textContent=message;
   // Yesterday is no longer selectable. Keep the latest expired draft for copying only.
   const past=[...drafts.keys()].filter(day=>day<today).sort(),last=past.pop();
@@ -45,7 +47,7 @@ function setupMemo(api,perform){
   try{
    const result=await perform(()=>api.saveMemo(day,draft.text),day+' 메모를 저장했어요.');
    if(result?.ok&&drafts.get(day)===draft)drafts.delete(day);
-   else if(!result?.ok)draft.failed=true;
+   else if(!result?.ok)draft.failure=result?.reason||'failed';
   }finally{saving=null;paint();}
  };
  return state=>{
@@ -65,7 +67,9 @@ function setupMedigateCounter(api,perform){
  let month,draft,saving,notice='';
  function paint(){
   save.disabled=!draft||!!saving;
-  const message=!draft?notice:draft===saving?'저장 중…':draft.failed?'저장하지 못했어요. 행사 주소와 저장 공간을 확인해 주세요.':'아직 저장하지 않았어요.';
+  const message=!draft?notice:draft===saving?'저장 중…':
+   draft.failure==='retention_limit'?'더 늦은 달의 행사 주소가 12개월분 있어 저장하지 못했어요. 입력한 주소를 복사하고 PC 날짜를 확인해 주세요.':
+   draft.failure?'저장하지 못했어요. 행사 주소와 저장 공간을 확인해 주세요.':'아직 저장하지 않았어요.';
   if(feedback.textContent!==message)feedback.textContent=message;
  }
  input.oninput=()=>{
@@ -80,7 +84,7 @@ function setupMedigateCounter(api,perform){
     edit.month+(edit.url?' 집계 주소를 저장했어요.':' 집계 주소를 자동으로 확인해요.'));
    if(draft!==edit)return;
    if(reply?.ok){input.value=edit.url;draft=null;}
-   else edit.failed=true;
+   else edit.failure=reply?.reason||'failed';
   }finally{saving=null;paint();}
  };
  return state=>{
