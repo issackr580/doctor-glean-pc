@@ -759,8 +759,8 @@ function ipc(){
   registerIPC('pc:select-sites',ids=>{
     catalogSelectionEpoch++;catalogQueue.clear();collector.cancel();catalog.select(ids);syncResume();notify();return {ok:true,state:buildState()};
   });
-  registerIPC('pc:collect',()=>{
-    if(!validQueryDate(viewDate))return {ok:false,reason:'invalid_date'};
+  registerIPC('pc:collect',date=>{
+    if(date!==viewDate||!validQueryDate(date))return {ok:false,reason:'invalid_date'};
     if(collector.snapshot().running)return {ok:false,reason:'collection_busy'};
     catalogQueue.request(viewDate,catalog.selected());
     return {ok:true};
@@ -773,9 +773,9 @@ function ipc(){
    return {ok};
   });
   registerIPC('pc:confirm-site-wait',(id,at,revision)=>{const ok=siteWait.acknowledge(id,at,revision);notify();return {ok};});
-  registerIPC('pc:collect-site',id=>{
+  registerIPC('pc:collect-site',(id,date)=>{
     if(!SITES.some(site=>site.id===id))return {ok:false,reason:'invalid_site'};
-    if(!validQueryDate(viewDate))return {ok:false,reason:'invalid_date'};
+    if(date!==viewDate||!validQueryDate(date))return {ok:false,reason:'invalid_date'};
     catalogQueue.request(viewDate,[id],{joinRunning:true});return {ok:true};
   });
   registerIPC('pc:cancel-collection',()=>{catalogQueue.clear();collector.cancel();return {ok:true};});

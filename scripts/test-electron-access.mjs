@@ -226,7 +226,7 @@ async function mainIpc(){
  if(!baseline){
   for(const mode of ['off','wifi']){
    if(mode==='wifi')await call("setDataMode('wifi')");
-   for(const action of ["openLogin('doctorville')","collectSite('doctorville')","recoverCredential('intermd')","checkDaily(true)","quickRun()","preflightUpcoming()","checkUpdate()","installUpdate()","openUpdatePage()"])equal((await call(action)).reason,'data_blocked',action);
+   for(const action of ["openLogin('doctorville')","collectSite('doctorville',"+JSON.stringify(start.today)+")","recoverCredential('intermd')","checkDaily(true)","quickRun()","preflightUpcoming()","checkUpdate()","installUpdate()","openUpdatePage()"])equal((await call(action)).reason,'data_blocked',action);
    equal((await call('state()')).dataAccess.mode,mode);
    equal(external,0);equal(requests,0);
   }
@@ -234,7 +234,7 @@ async function mainIpc(){
   equal((await call('state()')).sites.find(s=>s.id==='doctorville').serverWait?.status,429);
   const after429=requests;
   equal((await call("openLogin('doctorville')")).reason,'site_wait');
-  await call("collectSite('doctorville')");await sleep(300);
+  await call("collectSite('doctorville',"+JSON.stringify(start.today)+")");await sleep(300);
   equal(requests,after429);report.network.persisted429={additionalReads:requests-after429,status:429};
   const evaluate=code=>control.webContents.executeJavaScript(code);
   await until(()=>evaluate('document.querySelectorAll("#sites .site-name").length===10'));
@@ -555,7 +555,7 @@ async function rejectedCredential(call,remotePreferences){
   return html('<main>합성 강의 목록</main>');
  });
  try{
-  equal((await call("collectSite('intermd')")).ok,true);
+  equal((await call("collectSite('intermd',"+JSON.stringify((await call('state()')).date)+")")).ok,true);
   await until(()=>requests.length);
   equal((await call("recoverCredential('intermd')")).status,'not_saved');
   equal((await call('state()')).collection.running,true,'a missing account cannot cancel the active catalog');

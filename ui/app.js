@@ -79,6 +79,8 @@ cancelButton.title='모든 날짜와 사이트에서 진행 중이거나 대기 
 cancelButton.setAttribute('aria-description',cancelButton.title);
 const dateFeedback=document.getElementById('query-date-feedback'),collectButton=document.getElementById('collect');
 let agendaDate,editingDate=false,collectionRunning=false,scheduleUpdating=false,changingDate;
+const agendaApplications=new Set();
+const selectedDate=()=>changingDate?.date??agendaDate;
 const copyWait='선택한 사이트의 강의 조회가 끝나면 간략 목록을 복사할 수 있어요.';
 function dateControls(){
  const unavailable=!agendaDate||editingDate||!!changingDate;
@@ -87,31 +89,33 @@ function dateControls(){
  if(copyButton.textContent!==label)copyButton.textContent=label;
  copyButton.title=scheduleUpdating?copyWait:'';
  collectButton.disabled=collectionRunning||unavailable;
- document.getElementById('today').disabled=!agendaDate||!editingDate&&agendaDate===datePicker.min;
- dateFeedback.hidden=!editingDate;
+ for(const button of agendaApplications)button.disabled=unavailable;
+ document.getElementById('today').disabled=!agendaDate||!editingDate&&selectedDate()===datePicker.min;
+ dateFeedback.hidden=!editingDate&&!changingDate;
  datePicker.setAttribute('aria-invalid',String(editingDate));
  if(editingDate){
-  const hint=datePicker.min+'부터 '+datePicker.max+'까지의 날짜를 입력해 주세요. Esc를 누르면 '+agendaDate+' 일정으로 돌아가요.';
+  const hint=datePicker.min+'부터 '+datePicker.max+'까지의 날짜를 입력해 주세요. Esc를 누르면 '+selectedDate()+' 일정으로 돌아가요.';
   if(dateFeedback.textContent!==hint)dateFeedback.textContent=hint;
- }
+ }else if(changingDate)dateFeedback.textContent=changingDate.date+' 일정을 불러오고 있어요.';
 }
 dateControls();
 function restoreDate(){
- editingDate=false;datePicker.value=agendaDate;dateControls();
+ editingDate=false;datePicker.value=selectedDate();dateControls();
 }
-function selectDate(date,notice){
+async function selectDate(date,notice){
  // Chromium emits change even for the first digit or an empty date segment.
  // Do not send those edits to the main process or cancel an active query.
  if(!date||date<datePicker.min||date>datePicker.max){
   editingDate=true;dateControls();return;
  }
- if(date===agendaDate&&!changingDate){restoreDate();return;}
- editingDate=false;
- const request=changingDate={date};dateControls();
- return perform(async()=>{
-  try{return await api.setDate(date);}
-  finally{if(changingDate===request)changingDate=null;}
- },notice);
+ if(date===selectedDate()){restoreDate();if(changingDate?.settled)await refresh();return;}
+ editingDate=false;datePicker.value=date;
+ const request=changingDate={date,notice,previous:messageRevision};dateControls();
+ try{request.ok=(await api.setDate(date))?.ok;}
+ catch{request.ok=false;}
+ if(changingDate!==request)return;
+ request.settled=true;
+ try{await refresh();}catch{say('날짜를 확인하지 못했어요. 일정 화면을 다시 확인해 주세요.');}
 }
 const applicationCheckTime=new Intl.DateTimeFormat('ko-KR',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'});
 function renderDoctorvilleApplications(state){
@@ -132,6 +136,7 @@ function renderDoctorvilleApplications(state){
  }));
 }
 function renderAgenda(state,events,{running,pending}){
+ agendaApplications.clear();
  const isToday=state.date===state.today;
  document.getElementById('schedule-title').textContent=isToday?'오늘 강의':'선택일 강의';
  document.getElementById('date').textContent=dateLabel.format(new Date(state.date+'T00:00:00Z'))+' · 한국 시간';
@@ -161,7 +166,11 @@ function renderAgenda(state,events,{running,pending}){
      const label=registrationButtonLabel(state.registration?.lectures[event.id]);
      const apply=listButton(label,state.date,event.id,state.registration?.lectureKeys[event.id],label);
      apply.disabled=event.stale||!!state.registration?.active||!!state.automation?.active||state.collection.running||!!state.credentials?.active||state.registration?.storageUnavailable===true;
-     apply.onclick=()=>perform(()=>api.requestRegistration('catalog',state.registration?.lectureKeys[event.id]),registrationReplyLabel);
+     if(!apply.disabled){agendaApplications.add(apply);apply.disabled=editingDate||!!changingDate;}
+     apply.onclick=()=>{
+      if(apply.disabled||!agendaApplications.has(apply)||state.date!==datePicker.value)return;
+      return perform(()=>api.requestRegistration('catalog',state.registration?.lectureKeys[event.id]),registrationReplyLabel);
+     };
      meta.append(apply);
     }
     if(meta.childElementCount)detail.append(meta);
@@ -255,7 +264,12 @@ async function refresh(){
  if(refreshing){repeat=true;return;}refreshing=true;
  try{
   if(!api){say('프로그램에서 이 화면을 열어 주세요.');return;}
-  const state=await api.state();if(!state?.sites){say('프로그램 상태를 확인하지 못했어요.');return;}
+  // Only a snapshot requested after the most recent date change settled can
+  // re-enable date-bound actions. A second edit may already be in progress.
+  const change=changingDate,waiting=change&&!change.settled;
+  const state=await api.state();
+  if(change!==changingDate||waiting)return;
+  if(!state?.sites){say('프로그램 상태를 확인하지 못했어요.');return;}
   renderTerms(state.terms);
   renderQuizAnswer(state);
   renderUpdate(state.update);
@@ -277,7 +291,10 @@ async function refresh(){
   document.title=state.appName;document.getElementById('app-name').textContent=state.appName;
   document.getElementById('edition').textContent=state.edition==='developer'?'PC 개발자용 · 검증판':'PC 배포용 · 검증판';
   document.getElementById('version').textContent='PC '+state.version;
-  if(agendaDate!==state.date)editingDate=false;
+  if(change){
+   changingDate=null;
+   if(!editingDate&&change.previous===messageRevision)say(change.ok&&change.date===state.date?change.notice:'조회 날짜를 바꾸지 못했어요. 표시된 날짜를 확인해 주세요.');
+  }else if(agendaDate!==state.date)editingDate=false;
   agendaDate=state.date;
   if(datePicker.min!==state.today)datePicker.min=state.today;
   if(datePicker.max!==state.maxDate)datePicker.max=state.maxDate;
@@ -322,7 +339,7 @@ async function refresh(){
    const occupied=!!state.automation?.active||!!state.credentials?.active||state.collection.running||site.open;
    if(site.catalog){
     const retry=listButton('이 사이트만 조회',site.id,'retry');retry.disabled=occupied;
-    retry.addEventListener('click',()=>perform(()=>api.collectSite(site.id),progressMessages.collect));actions.append(retry);
+    retry.addEventListener('click',()=>perform(()=>api.collectSite(site.id,state.date),progressMessages.collect));actions.append(retry);
     if(state.results[site.id]?.status==='login'&&state.credentials?.vault.sites.some(row=>row.site===site.id)){
      const recover=listButton('저장 계정으로 로그인',site.id,'recover');
      recover.disabled=occupied||!!waitLabel||!state.credentials.vault.available||!!credentialAccessNotice(state);
@@ -351,7 +368,7 @@ datePicker.addEventListener('change',event=>selectDate(event.target.value,'조�
 datePicker.addEventListener('keydown',event=>{
  if(event.key==='Escape'&&editingDate){event.preventDefault();restoreDate();}
 });
-collectButton.addEventListener('click',()=>{if(!collectButton.disabled)return perform(()=>api.collect(),progressMessages.collect);});
+collectButton.addEventListener('click',()=>{if(!collectButton.disabled&&agendaDate===datePicker.value)return perform(()=>api.collect(agendaDate),progressMessages.collect);});
 cancelButton.addEventListener('click',()=>perform(()=>api.cancelCollection(),'강의 조회를 모두 중지했어요.'));
 document.getElementById('stop').addEventListener('click',()=>perform(()=>api.setPaused(true),'전체 작업을 중지했어요.'));
 document.getElementById('quick').addEventListener('click',()=>perform(()=>api.quickRun(),progressMessages.quick));
