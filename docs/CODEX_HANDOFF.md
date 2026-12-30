@@ -2,7 +2,7 @@
 
 현재 공개 배포용과 협업자용 Draft는 **0.1.0-preview.67**입니다. 실행 소스는 `2f967202216a3ffcc07d7b644d777eddf9b97f92`입니다. [일반판](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.67) · [개발자용 Draft](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-5884fe2228facec1d1fd) · [검증 및 게시 기록](releases/0.1.0-preview.67.md)
 
-preview.67은 GitHub 수동 설치판입니다. 서명 피드는 preview.65로 유지합니다. 같은 에디션 preview.66에서 작은 패치를 쓰려면 ZIP의 패치안내.txt를 따르세요. 그 외에는 전체 ZIP을 새 폴더에 풉니다.
+[서명 피드](../updates/preview.json)는 일반판과 개발자판 모두 preview.67입니다. Windows x64용 preview.66에서 **설정·도움말 → PC 업데이트 확인**을 누르세요. 일반판은 **다운로드·업데이트**, 개발자판은 **GitHub에서 설치**를 선택합니다. 에디션을 바꾸거나 preview.65 이하에서 설치할 때는 [전체 ZIP](releases/0.1.0-preview.67.md#설치)을 새 폴더에 풉니다.
 
 [자동화 사용 중단 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 계속 유효합니다.
 

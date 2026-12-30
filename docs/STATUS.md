@@ -2,7 +2,7 @@
 
 ## [preview.67](releases/0.1.0-preview.67.md) · 실행 권한과 관리 창
 
-[일반 배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.67)은 공개 사전 릴리스, [개발자용](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-5884fe2228facec1d1fd)은 협업자 전용 Draft다. 같은 에디션 preview.66에서 수동 패치를 적용하거나 Windows x64 전체 ZIP을 사용한다. 서명 피드는 preview.65로 유지한다. [자동화 사용 중단 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 계속 유효하다.
+[일반 배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.67)은 공개 사전 릴리스, [개발자용](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-5884fe2228facec1d1fd)은 협업자 전용 Draft다. 두 에디션 모두 [서명 피드](../updates/preview.json)에서 preview.67을 제공한다. Windows x64용 preview.66에서 같은 에디션으로 업데이트할 수 있다. preview.65 이하 또는 실행 환경이 다른 경우 전체 ZIP을 사용한다. [자동화 사용 중단 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 계속 유효하다.
 
 ### 자동 실행과 직접 조회
 
