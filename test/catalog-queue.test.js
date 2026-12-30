@@ -5,6 +5,25 @@ test('finishing another login cannot interrupt an active site query',async()=>{
  assert.equal(calls.length,0);assert.equal(q.snapshot().length,2);busy=false;q.pump();await new Promise(r=>setImmediate(r));
  assert.deepEqual(calls,[['doctorville','whodadoc']]);assert.equal(q.snapshot().length,0);
 });
+test('a copied schedule waits for queued and running sites only on the selected date',async()=>{
+ let busy=true;
+ const hold=Promise.withResolvers(),date='2026-12-29',next='2026-12-30';
+ const queue=new CatalogQueue({busy:()=>busy,validDate:()=>true,start:()=>hold.promise});
+ queue.request(date,['doctorville','hmp']);
+ assert.ok(queue.updating(date,['hmp']));
+ assert.equal(queue.updating(next,['hmp']),false);
+ busy=false;queue.pump();
+ assert.ok(queue.updating(date,new Set(['hmp'])));
+ assert.equal(queue.updating(date,['keymedi']),false);
+ queue.request(next,['hmp']);
+ assert.ok(queue.updating(next,['hmp']));
+ assert.ok(queue.updating(date,['hmp']));
+ hold.resolve();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(queue.updating(date,['hmp']),false);
+ assert.ok(queue.updating(next,['hmp']));
+ queue.clear();assert.equal(queue.updating(next,['hmp']),false);
+ queue.close();
+});
 test('stop and date invalidation remove queued work before it runs',()=>{
  let busy=true;let valid=true;let calls=0;const q=new CatalogQueue({busy:()=>busy,start:()=>{calls++;},validDate:()=>valid});
  q.request('2026-10-26',['doctorville']);valid=false;busy=false;q.pump();assert.equal(calls,0);

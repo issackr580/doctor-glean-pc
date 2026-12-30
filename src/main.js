@@ -199,7 +199,7 @@ function buildState(){
   version:VERSION,processStartedAt:PROCESS_STARTED_AT,appName:EDITION.name,applicationId:EDITION.appId,edition:EDITION.id,date:viewDate,today,
   maxDate:kstDate(kstInstant(today,'00:00')+7*86_400_000),paused:state.paused,
   sites:SITES.map(({id,name,loginUrl})=>({id,name,serverWait:siteWait?.status(id),open:[...manualOwners.values()].includes(id),loginEntry:!!loginUrl,session:effectiveSession(id,todayResults,tasks?.today.daily),catalog:true,selected:selected.has(id)})),
-  collection:collector.snapshot(),results,
+  collection:collector.snapshot(),results,scheduleUpdating:catalogQueue.updating(viewDate,selected),
   doctorvilleApplications:doctorvilleApplicationOffers().map(({id,date,time,title})=>({id,date,time,title})),
   doctorvilleApplicationsCheckedAt:doctorvilleOffersOwner===doctorvilleCatalogOwner()?doctorvilleApplicationsCheckedAt:0,
   pendingQueries:catalogQueue?.snapshot()??[],docpleValidationLimit:docpleValidationTraffic?.firstSite429??null,
@@ -792,8 +792,10 @@ function ipc(){
   registerIPC('pc:survey-settings',settings=>{automation.setSurveySettings(settings);syncResume();return {ok:true};});
   registerIPC('pc:copy-schedule',async date=>{
     if(date!==viewDate||!validQueryDate(date))return {ok:false,reason:'invalid_date'};
+    const sites=catalog.selected();
+    if(catalogQueue.updating(date,sites))return {ok:false,reason:'catalog_busy'};
     const memo=pcOptions.snapshot().memos[date];
-    const schedule=formatPcSchedule(date,catalog.selected(),catalog.view(date).results,automation.store.day(date).quizAuto);
+    const schedule=formatPcSchedule(date,sites,catalog.view(date).results,automation.store.day(date).quizAuto);
     await clipboard.writeText(schedule+(memo?'\n\n메모: '+memo:''));
     return {ok:true};
   });

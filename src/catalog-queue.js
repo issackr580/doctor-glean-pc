@@ -90,5 +90,10 @@ export class CatalogQueue {
   this.onChange();
  }
  snapshot(){return [...this.pending].map(([site,{date}])=>({site,date}));}
+ // A batch owns every requested site, including the ones after the current page.
+ updating(date,sites){
+  for(const site of sites)if(this.pending.get(site)?.date===date||this.running.get(site)?.date===date)return true;
+  return false;
+ }
  close(){this.disposed=true;this.clear();}
 }

@@ -78,10 +78,14 @@ cancelButton.textContent='조회 모두 중지';
 cancelButton.title='모든 날짜와 사이트에서 진행 중이거나 대기 중인 강의 조회를 중지해요.';
 cancelButton.setAttribute('aria-description',cancelButton.title);
 const dateFeedback=document.getElementById('query-date-feedback'),collectButton=document.getElementById('collect');
-let agendaDate,editingDate=false,collectionRunning=false,changingDate;
+let agendaDate,editingDate=false,collectionRunning=false,scheduleUpdating=false,changingDate;
+const copyWait='선택한 사이트의 강의 조회가 끝나면 간략 목록을 복사할 수 있어요.';
 function dateControls(){
  const unavailable=!agendaDate||editingDate||!!changingDate;
- copyButton.disabled=unavailable;
+ copyButton.disabled=unavailable||scheduleUpdating;
+ const label=scheduleUpdating?'조회 후 복사 가능':'간략 목록 복사';
+ if(copyButton.textContent!==label)copyButton.textContent=label;
+ copyButton.title=scheduleUpdating?copyWait:'';
  collectButton.disabled=collectionRunning||unavailable;
  document.getElementById('today').disabled=!agendaDate||!editingDate&&agendaDate===datePicker.min;
  dateFeedback.hidden=!editingDate;
@@ -188,6 +192,7 @@ function renderAgenda(state,events,{running,pending}){
   if(copyButton.disabled)return;
   if(datePicker.value!==date){say('조회 날짜를 확인한 뒤 다시 눌러 주세요.');return;}
   return perform(()=>api.copySchedule(date),reply=>reply?.ok?date+' 간략 목록을 복사했어요.':
+   reply?.reason==='catalog_busy'?copyWait:
    reply?.reason==='invalid_date'?'날짜가 바뀌어 복사하지 않았어요. 일정을 확인한 뒤 다시 눌러 주세요.':'간략 목록을 복사하지 못했어요.');
  };
 }
@@ -277,7 +282,7 @@ async function refresh(){
   if(datePicker.min!==state.today)datePicker.min=state.today;
   if(datePicker.max!==state.maxDate)datePicker.max=state.maxDate;
   if(!editingDate&&!changingDate&&datePicker.value!==agendaDate)datePicker.value=agendaDate;
-  collectionRunning=state.collection.running;dateControls();
+  collectionRunning=state.collection.running;scheduleUpdating=state.scheduleUpdating===true;dateControls();
   // Cancel clears the entire queue, including sites and dates outside this agenda.
   const collecting=state.collection.running||!!state.pendingQueries?.length;
   cancelButton.hidden=!collecting;

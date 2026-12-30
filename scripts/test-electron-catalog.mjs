@@ -87,6 +87,10 @@ for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
    await delayedApplication.promise;
   }
   if(id==='hmp'&&modes.hmp==='registration')return new Response(shell(`<div class="area"><div class="top"><span class="date">${today}</span><span class="time">23:59 ~ 23:59</span></div><div class="subject"><strong>합성 한미 신청 강의</strong></div>${hmpRegistered?'<span>신청완료</span>':`<button onclick="event.preventDefault();event.stopPropagation();fetch('/synthetic-hmp-registration',{method:'POST'}).then(()=>this.outerHTML='<span>신청완료</span>')">신청하기</button>`}</div><a href="/logout">로그아웃</a>`),{headers:{'content-type':'text/html; charset=utf-8'}});
+  if(id==='hmp'&&modes.hmp==='agenda'){
+   const cards=['12:40','13:40'].map(time=>`<div class="area"><div class="top"><span class="date">${today}</span><span class="time">${time} ~ 14:00</span></div><div class="subject"><strong>합성 점심 강의 ${time}</strong></div><button>신청하기</button></div>`);
+   return new Response(shell(cards.join('')+'<a href="/logout">로그아웃</a>'),{headers:{'content-type':'text/html; charset=utf-8'}});
+  }
   if(id==='dtalks'&&(modes.dtalks==='all-error'||modes.dtalks==='entry-error'&&new URL(request.url).pathname!=='/login.do'))return Response.error();
   if(id==='dtalks'&&modes.dtalks==='calendar')return new Response(shell(`<div class="calendar_wrap"><div class="btn_month_wrap active"><span class="date_txt">${today.slice(0,7).replace('-','.')}</span></div><div class="calendar_box active"><div class="calendar_grid"><div class="day" data-date="${today}"><div class="day_txt">${Number(today.slice(8))}</div><div class="day_box"><div class="time">13:00</div><div class="memo">합성 디톡스 강의</div></div></div></div></div></div>`),{headers:{'content-type':'text/html; charset=utf-8'}});
   const applications=address.searchParams.get('page')==='2'?laterApplications:
@@ -199,6 +203,15 @@ try{
   document.querySelector('#schedule-title').textContent==='오늘 강의'`));
  // Hold the real queue without starting a collector or a second worker.
  const beforePending=requests.length;
+ const checkCopyHeld=async phase=>{
+  const marker='SYNTHETIC_UNCHANGED_'+phase;
+  await clipboard.writeText(marker);
+  await until(()=>evaluate('document.getElementById("copy").disabled'));
+  const direct=await evaluate('window.doctorGlean.copySchedule('+JSON.stringify(today)+')');
+  check('the '+phase+' query keeps old results out of the system clipboard',
+   !direct.ok&&direct.reason==='catalog_busy'&&(await clipboard.readText())===marker&&
+   await evaluate('document.getElementById("copy").textContent.includes("조회 후")'));
+ };
  powerMonitor.emit('suspend');
  try{
   await evaluate("document.querySelector('#collect').click()");
@@ -207,12 +220,14 @@ try{
   check('pending-only queries expose the stop-all control before any traffic',
    !(await state()).collection.running&&requests.length===beforePending&&
    await evaluate("document.querySelector('#cancel').getAttribute('aria-description').includes('모든 날짜와 사이트')"));
+  await checkCopyHeld('queued');
   await evaluate("document.querySelector('#cancel').click()");
   await until(async()=>!(await state()).pendingQueries.length&&await evaluate("document.querySelector('#cancel').hidden"));
  }finally{powerMonitor.emit('resume');}
  const resumed=await state();
  check('resuming after cancelling the entire queue starts no query',
   !resumed.pendingQueries.length&&!resumed.collection.running&&!Object.keys(resumed.results).length&&requests.length===beforePending);
+ check('cancelling the queued read restores schedule copy',await evaluate('!document.getElementById("copy").disabled'));
  await loungeSettingsCases({control,evaluate,state,check,until,requests});
  await evaluate(`document.getElementById('tab-agenda').focus();
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
@@ -512,6 +527,8 @@ try{
  try{
   await evaluate('window.doctorGlean.collect()');
   await until(()=>delayedCatalog.waiting);
+  await checkCopyHeld('running');
+  await clipboard.writeText(copyMarker);
   check('the second account changes while the first site still owns the catalog',
    (await state()).collection.site==='doctorville'&&(await evaluate('window.doctorGlean.removeCredential("keymedi")')).ok);
  }finally{delayedCatalog.resolve();delayedCatalog=undefined;}
@@ -708,7 +725,14 @@ try{
  await until(async()=>{const s=await state();return BrowserWindow.getAllWindows().length===1&&!s.collection.running&&!s.pendingQueries.length;});
  check('finishing a confirmed application preserves its reservation',registrationPostCount===1&&(await state()).automation.entries.find(r=>r.key===seededKey).status===entryBefore.status);
  check('registration state is scoped to this edition',existsSync(join(dataDirectory,'registration-attempts-v1.json')));
- modes.hmp='registration';await evaluate('window.doctorGlean.setDate('+JSON.stringify(today)+')');await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');await evaluate('window.doctorGlean.collectSite("hmp")');
+ modes.hmp='agenda';await evaluate('window.doctorGlean.setDate('+JSON.stringify(today)+')');await evaluate('window.doctorGlean.selectSites(["doctorville","keymedi","hmp"])');await evaluate('window.doctorGlean.collectSite("hmp")');
+ await until(async()=>{const s=await state();return !s.scheduleUpdating&&s.results.hmp?.events.length===2;},40000);
+ await until(()=>evaluate('!document.getElementById("copy").disabled&&document.getElementById("lectures").textContent.includes("13:40")'));
+ await evaluate('document.getElementById("copy").click()');
+ const copiedStarts=await until(async()=>{const text=await clipboard.readText();return text.includes('한미(')?text:null;});
+ check('the clipboard preserves both exact Hanmi starts from the rendered agenda',
+  copiedStarts.includes('1240 한미(미신청)')&&copiedStarts.includes('1340 한미(미신청)')&&!copiedStarts.includes('1310 한미'));
+ modes.hmp='registration';await evaluate('window.doctorGlean.collectSite("hmp")');
  const hmpCatalog=await until(async()=>{const s=await state();return !s.collection.running&&s.results.hmp?.events.some(e=>e.registrationStatus==='not_registered')?s:null;},40000);
  const originalKey=hmpCatalog.registration.lectureKeys[hmpCatalog.results.hmp.events.find(e=>e.registrationStatus==='not_registered').id];
  const catalogFile=join(dataDirectory,'catalog-v1.json');

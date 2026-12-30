@@ -24,6 +24,27 @@ test('Hanmi registration wins for same-title lectures in the same slot in either
   assert.match(formatPcSchedule(date,['hmp'],{hmp}),/^1310 한미$/m);
  }
 });
+test('a single Hanmi lecture keeps its listed start in the copied schedule',()=>{
+ const hmp=sanitiseResult('hmp',date,{status:'ok',coverage:true,events:[
+  {site:'hmp',date,time:'12:40',title:'점심 강의',registrationStatus:'not_registered'},
+ ]});
+ assert.equal(formatPcSchedule(date,['hmp'],{hmp}),'$ 10/26 월 $\n\n1240 한미(미신청)\n\n확인 완료 1/1\n조회 완료 1곳');
+});
+test('Hanmi registration and ended status apply only to the exact start shown on the agenda',()=>{
+ const lecture=(time,registrationStatus,lectureEnded=false)=>({site:'hmp',date,time,title:'합성 강의',registrationStatus,lectureEnded});
+ const hmp=sanitiseResult('hmp',date,{status:'ok',coverage:true,events:[
+  lecture('12:40','registered',true),lecture('13:40','not_registered'),
+  lecture('15:00','registered'),lecture('15:01','closed'),
+  lecture('17:50','not_registered',true),lecture('18:20','unknown'),
+ ]});
+ const doctorville=sanitiseResult('doctorville',date,{status:'ok',coverage:true,events:[
+  {site:'doctorville',date,time:'13:40',title:'같은 시각 강의'},
+ ]});
+ assert.equal(formatPcSchedule(date,['hmp','doctorville'],{hmp,doctorville}),[
+  '$ 10/26 월 $','','1240 한미','1340 닥빌 한미(미신청)','1500 한미','1501 한미(신청마감)',
+  '1750 한미','1820 한미(신청 상태 미확인)','','확인 완료 2/2','조회 완료 2곳',
+ ].join('\n'));
+});
 test('stale lecture rows remain visible with an explicit saved-list warning',()=>{
  const result={doctorville:{status:'login',coverage:false,stale:true,events:[{site:'doctorville',date,time:'13:00',title:'저장 강의'}]}};
  const text=formatPcSchedule(date,['doctorville'],result);assert.match(text,/1300 닥빌/);assert.match(text,/저장된 목록: 닥터빌/);assert.match(text,/확인 완료 0\/1/);
