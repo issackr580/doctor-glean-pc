@@ -19,6 +19,13 @@ const navigable=(site,raw)=>{try{const u=new URL(raw);return allowedNavigation(s
 function hasDispatch(site,row){
  return !!row&&(row.attempted===true||row.entryAttempted===true||['clicked','manual_clicked'].includes(row.status)||medigateCountConfirmed(site,row));
 }
+function dispatchedSlot(job){
+ // A later checkpoint shares the key and carries the earlier receipts.
+ // The old Hanmi +10 and current +25 checkpoints even share a slot number.
+ const sent=r=>(hasDispatch(job.site,r)||r?.status==='attempting'||r?.status==='unknown'&&r.attempted!==false&&r.entryAttempted!==false)&&
+  (r.slot===undefined||r.slot===job.slot)&&(job.site!=='hmp'||r.due===undefined||r.due===job.due);
+ return sent(job.receipt)||job.attempts?.some(sent)||job.hmpAttempts?.some(sent);
+}
 function attemptHistory(job,receipt){
  // Older files can have only the last receipt. Carry that proof forward
  // when the next checkpoint replaces it, without counting it twice.
@@ -58,12 +65,13 @@ export class EntryRunner{
  }
  emit(phase,job,detail={}){executionEvent(this.onEvent,{area:'automation',phase,kind:'entry',site:job.site,key:job.key,slot:job.slot,due:job.due,...detail});}
  get busy(){return !!this.active;}
- entriesForDisplay(){
+ entriesForDisplay(date){
   // A change of account, permission or owner invalidates late writes. Only a
   // current entry worker (including the detached Medigate watch) is still live.
-  return this.store.entries().map(job=>{
+  return this.store.entries(date).map(job=>{
    const actions=this.#actions(job);
    if(actions)job.actions=actions;
+   else if(this.#conflict(job))job.attemptConflict=true;
    if(!['running','attempting'].includes(job.status))return job;
    const live=run=>run?.kind==='entry'&&sameWorker(run.job,job);
    return live(this.active)||live(this.medigateWatch)?job:{...job,interrupted:true};
@@ -77,8 +85,7 @@ export class EntryRunner{
  }
  #revision(job,results=this.catalog(job?.date)){
   if(!job||!this.entryAllowed(job.site)||!identityRunnable(job.site==='doctorville'&&job.identityBlock==='identity_conflict'?{...job,identityBlock:undefined}:job,this.store.entries(job.date))||!this.store.features().entry||!this.store.entrySites().includes(job.site))return null;
-  const input={site:job.site,kind:'entry',date:job.date,target:job.key,slot:hmpLedgerSlot(job),dueAt:job.due,deadline:job.deadline};
-  const proposal=this.ledger.consumed(input)?null:catalogScheduleRevision(job,results,this.now());return proposal?{...proposal,selectionEpoch:this.store.selectionEpoch,accountEpoch:this.contextEpoch(job.site),ledgerEpoch:this.ledger.epoch}:null;
+  const proposal=this.#attempted(job)?null:catalogScheduleRevision(job,results,this.now());return proposal?{...proposal,selectionEpoch:this.store.selectionEpoch,accountEpoch:this.contextEpoch(job.site),ledgerEpoch:this.ledger.epoch}:null;
  }
  #currentRevision(proposal){
   const job=this.store.entries().find(row=>row.key===proposal.key);
@@ -180,6 +187,7 @@ export class EntryRunner{
   const hmp=results.hmp;
   if(hmp?.stale===false&&hmp.pending!==true&&['ok','review'].includes(hmp.status)&&Number.isSafeInteger(hmp.checkedAt)&&hmp.checkedAt<=this.now()&&kstDate(hmp.checkedAt)===date){
    for(const old of this.store.entries(date).filter(j=>j.site==='hmp'&&j.hmpRepeatSchema===2&&j.status==='reserved')){
+    if(this.#attempted(old))continue;
     const rows=hmp.events??[],matches=rows.filter(e=>sameEntryTarget(old,e)),eligible=rows.filter(e=>entrySchedule(e,kstInstant(date,'00:00'))&&e.time===old.time);
     const gone=hmp.coverage===true&&!matches.length,changed=matches.some(e=>e.time!==old.time||e.lectureEnded===true||['not_registered','closed'].includes(e.registrationStatus)),ambiguous=new Set(eligible.map(e=>this.store.entryKey(e))).size>1;
     if(gone||changed||ambiguous)this.store.updateEntry(old.key,{status:ambiguous?'ambiguous':changed&&matches.some(e=>e.lectureEnded)?'lecture_ended':'cancelled',nextAt:0,policyClosed:gone?'hmp_target_removed':ambiguous?'hmp_target_ambiguous':'hmp_target_changed'});
@@ -195,6 +203,7 @@ export class EntryRunner{
      result.events.filter(row=>sameEntryTarget(row,event)).length===1;
     const unavailable=registrationKnown&&['not_registered','closed'].includes(event.registrationStatus);
     if(prior){
+     if(this.#conflict(prior)){this.revisions.delete(key);continue;}
      if(unavailable){
       if(prior.status==='reserved'&&prior.entryAttempted===false&&!this.#consumed(prior)){
        this.store.updateEntry(key,{status:event.registrationStatus==='closed'?'stopped':'not_registered',nextAt:0});
@@ -221,30 +230,34 @@ export class EntryRunner{
   }this.onChange();
  }
  recover(){
-  for(const job of this.store.entries())if(['attempting','running'].includes(job.status))this.#finish(job,{status:'unknown',reason:'unknown_result',attempted:job.entryAttempted===true});
+  for(const job of this.store.entries())if(['attempting','running'].includes(job.status)&&!dispatchedSlot(job))this.#finish(job,{status:'unknown',reason:'unknown_result',attempted:job.entryAttempted===true});
  }
  due(now=this.now(),excludeKey){
   if(this.medigateWatch&&!this.medigateWatch.current())this.#cancelMedigate();
   this.store.migrateEntryPolicies?.();
   const selected=this.store.entrySites().filter(this.entryAllowed);
   const all=this.store.entries(kstDate(now)),jobs=all.filter(job=>identityRunnable(job,all)&&selected.includes(job.site)&&job.status==='reserved');
-  for(const job of jobs)if(now>job.deadline&&!this.revisions.has(job.key)&&!(this.active?.kind==='schedule'&&this.active.job.key===job.key)){this.#finish(job,{status:'expired',reason:'expired',attempted:false});}
-  return nextIdentityEntry(this.store.entries(kstDate(now)),now,{date:kstDate(now),readyOnly:true,selected:selected.filter(site=>site!=='medigate'||!this.medigateWatch),excludeKey});
+  for(const job of jobs)if(now>job.deadline&&!this.revisions.has(job.key)&&!(this.active?.kind==='schedule'&&this.active.job.key===job.key)){
+   // Only the native Hanmi ledger alone has a defined expiry path. #finish
+   // records it as unknown, never as proof of a missed +25 click.
+   if(dispatchedSlot(job)||legacyHmpOverlap(this.ledger,job)||job.site!=='hmp'&&this.#consumed(job))continue;
+   this.#finish(job,{status:'expired',reason:'expired',attempted:false});
+  }
+  return nextIdentityEntry(this.store.entries(kstDate(now)),now,{date:kstDate(now),readyOnly:true,selected:selected.filter(site=>site!=='medigate'||!this.medigateWatch),excludeKey,available:job=>!this.#attempted(job)});
  }
  prepareDue(now=this.now()){
   if(!this.entryAllowed('hmp')||!this.store.entrySites().includes('hmp')||this.isManualOpen('hmp'))return null;
   const jobs=this.store.entries(kstDate(now));
   return jobs.find(job=>job.site==='hmp'&&job.status==='reserved'&&job.slot===0&&job.entryAttempted===false&&
-   now>=job.prepAt&&now<job.start&&(job.prepNextAt??0)<=now&&validHmpCheckpoint(job)&&identityRunnable(job,jobs))??null;
+   now>=job.prepAt&&now<job.start&&(job.prepNextAt??0)<=now&&validHmpCheckpoint(job)&&identityRunnable(job,jobs)&&!this.#attempted(job))??null;
  }
- #attempted(job){
+ #attempted(job,ticket){
   if(job.entryAttempted!==false||['attempting','clicked','complete','manual_clicked'].includes(job.status))return true;
-  // A later checkpoint shares the key and carries the earlier receipts.
-  // The old Hanmi +10 and current +25 checkpoints even share a slot number.
-  const sent=r=>hasDispatch(job.site,r)&&
-   (r.slot===undefined||r.slot===job.slot)&&(job.site!=='hmp'||r.due===undefined||r.due===job.due);
-  return sent(job.receipt)||job.attempts?.some(sent)||job.hmpAttempts?.some(sent)||
-   this.ledger.entryRecorded(job,hmpLedgerSlot(job))||legacyHmpOverlap(this.ledger,job);
+  // The dispatcher's own synchronous reservation precedes beginDispatch.
+  return dispatchedSlot(job)||!ticket&&this.ledger.entryRecorded(job,hmpLedgerSlot(job))||legacyHmpOverlap(this.ledger,job);
+ }
+ #conflict(job){
+  return (job.status==='reserved'||job.entryAttempted===false&&!['attempting','clicked','complete','manual_clicked','cancelled','lecture_ended','stopped'].includes(job.status))&&this.#attempted(job);
  }
  #actions(job){
   if(!job||['cancelled','expired','lecture_ended'].includes(job.status)||this.#attempted(job))return;
@@ -310,12 +323,12 @@ export class EntryRunner{
  async preflight(key,target){
   const job=target?.job??this.store.entryByKey(key,kstDate(this.now()));
   if(!job||job.key!==key||!automaticEntrySite(job.site)||!validHmpCheckpoint(job)||!this.createInspectionPage||this.active||this.isManualOpen(job.site))return {ok:false,reason:'busy'};
-  if(!canPreflightEntry(job))return {ok:false,reason:'duplicate_prevented'};
+  if(!canPreflightEntry(job)||this.#attempted(job))return {ok:false,reason:'duplicate_prevented'};
   const {selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site),ledgerEpoch=this.ledger.epoch}=target??{};
   const readOwner=()=>{
    if(job.date!==kstDate(this.now())||this.store.selectionEpoch!==selectionEpoch||this.contextEpoch(job.site)!==accountEpoch||this.ledger.epoch!==ledgerEpoch)return false;
    const current=this.store.entryByKey(key,job.date);
-   return sameWorker(job,current)&&current.status===job.status&&canPreflightEntry(current);
+   return sameWorker(job,current)&&current.status===job.status&&canPreflightEntry(current)&&!this.#attempted(current);
   };
   const controller=new AbortController(),run={job,controller,page:null};
   const deadline=target?Math.min(target.deadline,job.start):Infinity;
@@ -414,7 +427,7 @@ export class EntryRunner{
   const ownerEpoch=this.ledger.epoch,selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site);
   const sameScope=()=>{
    const rows=this.store.entries(job.date),current=rows.find(j=>j.key===job.key),{paused,epoch}=this.ledger;
-   const markers=current&&(current.entryAttempted===false||dispatched&&current.entryAttempted===true&&current.status==='attempting');
+   const markers=current&&(dispatched?current.entryAttempted===true&&current.status==='attempting':!this.#attempted(current,ticket));
    return automaticEntrySite(job.site)&&this.entryAllowed(job.site)&&validHmpCheckpoint(job)&&!legacyHmpOverlap(this.ledger,job)&&!!markers&&sameWorker(job,current)&&!current.identityBlock&&!duplicateIdentityKeys(rows).has(job.key)&&!controller.signal.aborted&&!paused&&epoch===ownerEpoch&&this.store.selectionEpoch===selectionEpoch&&this.contextEpoch(job.site)===accountEpoch&&this.store.features().entry&&this.store.entrySites().includes(job.site)&&!['cancelled','manual_clicked','clicked','unknown','not_registered','stopped'].includes(current.status)&&job.date===kstDate(this.now())&&!this.store.failed;
   };
   const allowed=()=>sameScope()&&!this.isManualOpen(job.site);

@@ -120,6 +120,35 @@ test('a received click or consumed slot protects a stale unattempted reservation
   assert.deepEqual(s.store.entries(),before);
  }
 });
+test('contradictory attempt evidence excludes only the affected occurrence from scheduled and direct work',async t=>{
+ for(const proof of ['receipt','unknown','history','ledger']){
+  const s=setup(t);let pages=0;
+  const open=async()=>{pages++;return page(async()=>({status:'ready',targetMatched:true}));};
+  const runner=reserve(s,{createPage:open,createInspectionPage:open}),[job]=s.store.entries();
+  s.ledger.setPaused(false);s.clock.set(job.due);
+  if(proof==='ledger'){
+   const ticket=s.ledger.reserve({site:job.site,kind:'entry',target:job.key,date,slot:job.slot,dueAt:job.due,deadline:job.deadline},job.due);
+   assert.ok(s.ledger.beginDispatch(ticket,job.due));
+  }else{
+   const receipt=cleanReceipt({status:proof==='unknown'?'unknown':'clicked',attempted:true,slot:job.slot,due:job.due},job.due);
+   s.store.updateEntry(job.key,proof==='history'?{attempts:[receipt]}:{receipt});
+  }
+  const [before]=s.store.entries(),ledger=s.ledger.snapshot();
+  assert.equal(runner.due(),null,proof);
+  assert.equal((await runner.preflight(job.key)).reason,'duplicate_prevented');
+  await runner.run(job);
+  assert.equal(pages,0);
+  const [visible]=runner.entriesForDisplay();
+  assert.equal(visible.attemptConflict,true);
+  assert.equal(entrySummary([visible]).needsAttention,1);
+  assert.equal(entrySummary([visible]).waiting,0);
+  runner.reserveCatalog(date,{medigate:{status:'review',events:[{...s.event,time:'13:20'},{...s.event,title:'별도 합성 강의'}]}});
+  assert.equal(runner.due()?.title,'별도 합성 강의');
+  s.clock.set(job.deadline+1);runner.due();
+  assert.deepEqual(s.store.entryByKey(job.key,date),before);
+  assert.deepEqual(s.ledger.snapshot(),ledger);
+ }
+});
 test('an old control action cannot edit another account, worker or time slot with the same reservation key',t=>{
  for(const change of ['account','owner','time']){
   const s=setup(t);let epoch=0;

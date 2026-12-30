@@ -5,8 +5,8 @@ export function dailyEvidenceLabel(receipt){
  if(receipt.attempted===true)return 'PC 시도 이력 있음 · 사이트 완료 상태 확인';
  return receipt.attempted===false?'기존 완료 상태 확인 · PC 새 제출 없음':'사이트 완료 상태 확인 · PC 제출 여부 미기록';
 }
-export function canRegisterEntry(job){return !!job&&automaticEntrySite(job.site)&&!['docple','whodadoc','dtalks'].includes(job.site)&&!job.entryAttempted&&['reserved','not_registered','login','busy','network','target_missing','button_missing','not_open','unknown','ambiguous','blocked'].includes(job.status);}
-export function canPreflightEntry(job){return !!job&&automaticEntrySite(job.site)&&!job.entryAttempted&&!['clicked','manual_clicked','cancelled','expired','lecture_ended','attempting','running'].includes(job.status);}
+export function canRegisterEntry(job){return !!job&&!job.attemptConflict&&automaticEntrySite(job.site)&&!['docple','whodadoc','dtalks'].includes(job.site)&&!job.entryAttempted&&['reserved','not_registered','login','busy','network','target_missing','button_missing','not_open','unknown','ambiguous','blocked'].includes(job.status);}
+export function canPreflightEntry(job){return !!job&&!job.attemptConflict&&automaticEntrySite(job.site)&&!job.entryAttempted&&!['clicked','manual_clicked','cancelled','expired','lecture_ended','attempting','running'].includes(job.status);}
 export function upcomingPreflight(job,sites,now){
  return canPreflightEntry(job)&&job.status==='reserved'&&job.start>now&&sites.includes(job.site);
 }
@@ -22,9 +22,9 @@ export function entrySummary(entries){
   const attempts=job.attempts?.length?job.attempts:job.receipt?[job.receipt]:[];
   const clicks=attempts.filter(row=>row.status==='clicked'||medigateCountConfirmed(job.site,row)).length;
   summary.pcClicks+=clicks;if(clicks)summary.pcClickedJobs++;
-  if(job.status==='reserved'&&automaticEntrySite(job.site))summary.waiting++;
+  if(!job.attemptConflict&&job.status==='reserved'&&automaticEntrySite(job.site))summary.waiting++;
   if(job.status==='manual_clicked')summary.manual++;
-  if(job.interrupted||['login','unknown','blocked','ambiguous','network','target_missing','button_missing','not_registered','expired','not_open'].includes(job.status))summary.needsAttention++;
+  if(job.attemptConflict||job.interrupted||['login','unknown','blocked','ambiguous','network','target_missing','button_missing','not_registered','expired','not_open'].includes(job.status))summary.needsAttention++;
  }return summary;
 }
 export function entryFailureLabel(job){

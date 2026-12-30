@@ -73,7 +73,7 @@ export class AutomationController{
   const selectionEpoch=this.store.selectionEpoch,ledgerEpoch=this.ledger.epoch;
   // A queued reservation belongs to the account and schedule seen when the user
   // requested the batch. A later page must not adopt a replacement account.
-  const targets=this.store.entries(date).filter(job=>upcomingPreflight(job,sites,now))
+  const targets=this.entry.entriesForDisplay(date).filter(job=>upcomingPreflight(job,sites,now))
    .sort((a,b)=>a.start-b.start).slice(0,40).map(job=>({job,accountEpoch:this.entry.contextEpoch(job.site),selectionEpoch,ledgerEpoch,deadline}));
   const controller=new AbortController();this.preflightBatch=controller;this.active='preflight';
   const current=()=>!this.closed&&!controller.signal.aborted&&kstDate(this.now())===date&&this.now()<deadline&&this.store.selectionEpoch===selectionEpoch&&this.ledger.epoch===ledgerEpoch;

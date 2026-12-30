@@ -15,7 +15,7 @@ import {nov06Cases} from './electron-nov06-cases.mjs';
 import {v156Cases} from './electron-v156-cases.mjs';
 import {AutomationPage} from '../src/automation-page.js';
 import {EntryRunner} from '../src/entry-runner.js';
-import {WorkflowStore} from '../src/workflow-store.js';
+import {WorkflowStore,cleanReceipt} from '../src/workflow-store.js';
 import {LocalState} from '../src/local-state.js';
 import {remotePreferences} from '../src/security.js';
 import {kstDate,kstInstant} from '../src/schedule.js';
@@ -125,7 +125,7 @@ async function run(){
  const detailUrl='https://www.doctorville.co.kr/seminar/seminarDetail?seminarId=17',detailWeekday='일월화수목금토'[new Date(date+'T00:00:00Z').getUTCDay()];
  const detailHeader=(action='<button>입장하기</button>',schedule=date+'('+detailWeekday+') '+clock+' ~ 23:59',heading=title,extra='')=>`<main><section><figure>합성 이미지</figure><div><strong>${heading}</strong><div>${schedule}</div><p>합성 강연자</p><span>100 / 200명</span>${extra}${action}</div></section><section><h3>세미나 소개</h3><p>자료 안내 2020-01-01</p></section></main>`;
  // The protocol callback runs while the original list navigation is outstanding.
- for(const scenario of ['normal','withdrawn','expired','late_read']){
+ for(const scenario of ['normal','withdrawn','expired','late_read','attempt_during_read']){
   const dir=join(root,'entry-scope-'+scenario),partition='scope-'+randomUUID(),site='doctorville';
   let now=kstInstant(date,'10:00'),lists=0,details=0,posts=0,bytes=0,inspections=0;
   const ledger=new LocalState(join(dir,'state.json')),store=new WorkflowStore(join(dir,'workflows.json'),{now:()=>now});
@@ -142,6 +142,10 @@ async function run(){
      const enabled=store.entrySites();store.setEntrySites([]);store.setEntrySites(enabled);
     }
     if(scenario==='expired')now=kstInstant(date,'12:30')+1;
+    if(scenario==='attempt_during_read'){
+     const [current]=store.entries(date);
+     store.updateEntry(current.key,{receipt:cleanReceipt({status:'unknown',attempted:true,slot:current.slot,due:current.due},now)});
+    }
    }
    const body=shell(detail?detailHeader(`<button onclick="fetch('/synthetic-entry',{method:'POST'})">입장하기</button>`,date+' 12:20 ~ 13:30'):'<main>합성 목록</main>');
    bytes+=Buffer.byteLength(body);return new Response(body,{headers:{'content-type':'text/html; charset=utf-8'}});
@@ -169,6 +173,13 @@ async function run(){
   console.log('ENTRY_SCOPE:'+JSON.stringify({scenario,lists,details,bytes,inspections,posts,attempts}));
   check('entry scope '+scenario+' reads only the authorized pages',lists===1&&details===Number(expectedDetail)&&inspections===Number(expectedDetail));
   check('entry scope '+scenario+' preserves the dispatch budget',posts===expectedClicks&&attempts===expectedClicks);
+  if(scenario==='attempt_during_read'){
+   const [held]=runner.entriesForDisplay(date);
+   runner.recover();
+   const [saved]=new WorkflowStore(join(dir,'workflows.json'),{now:()=>now}).entries(date);
+   check('late attempt evidence survives restart and blocks further reads on that slot',
+    held.attemptConflict&&saved.receipt?.attempted===true&&saved.receipt.status==='unknown'&&runner.due()===null);
+  }
   if(scenario==='withdrawn'){
    const [interrupted]=runner.entriesForDisplay();
    check('withdrawn entry needs attention and cannot be restarted by a stale retry',

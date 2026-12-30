@@ -135,6 +135,24 @@ for(const c of cases)test('v156 '+c.id+' '+(c.description??c.area),async t=>{
   const s=setup(t),old=s.reserve();s.ledger.setPaused(true);await s.runner.run(old);assert.equal(s.posts,0);s.ledger.setPaused(false);s.set(start+86400000);assert.equal(s.runner.due(),null);assert.equal(s.posts,0);
  }else throw Error('Unmapped v156 contract '+id);
 });
+test('a prior Hanmi start blocks preparation and dispatch without turning old +10 into a +25 attempt',async t=>{
+ for(const source of ['legacy-ledger','ledger','history']){
+  const s=setup(t);s.set(start-60000);const job=s.reserve();
+  if(source==='history')s.store.updateEntry(job.key,{hmpAttempts:[{hmpRepeatSchema:2,slot:0,due:start,at:start,entryAttempted:true,status:'clicked'}]});
+  else{
+   const ticket=s.ledger.reserve({site:'hmp',kind:'entry',date,target:job.key,slot:source==='ledger'?32:0,dueAt:start,deadline:job.deadline},start);
+   assert.ok(s.ledger.beginDispatch(ticket,start));
+  }
+  s.set(job.prepAt);
+  assert.equal(s.runner.prepareDue(),null);
+  s.set(start);assert.equal(s.runner.due(),null);
+  assert.equal(await s.runner.run(job),false);assert.equal(s.created,0);
+  assert.equal(s.runner.entriesForDisplay(date)[0].attemptConflict,true);
+ }
+ const s=setup(t);s.set(start+1500000);const job=s.reserve();
+ s.store.updateEntry(job.key,{hmpAttempts:[{hmpRepeatSchema:1,slot:1,due:start+600000,at:start+600000,entryAttempted:true,status:'clicked'}]});
+ assert.equal(s.runner.due()?.slot,1);await s.runner.run(s.runner.due());assert.equal(s.posts,1);
+});
 test('v156 a consumed +25 ledger is unknown, never an explicit unexecuted expiry proof',t=>{
  const s=setup(t);s.set(start+1500000);const row=s.reserve(),input={site:'hmp',kind:'entry',date,target:row.key,slot:hmpLedgerSlot(row),dueAt:row.due,deadline:row.deadline};
  const ticket=s.ledger.reserve(input,s.now());s.ledger.beginDispatch(ticket,s.now());s.set(row.deadline+1);assert.equal(s.runner.due(),null);const current=s.store.entries(date)[0];assert.equal(current.status,'unknown');assert.equal(hmp35Proof(current),false);assert.equal(s.posts,0);

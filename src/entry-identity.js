@@ -40,9 +40,9 @@ export function duplicateIdentityKeys(jobs){
  return new Set([...groups.values()].filter(a=>a.length>1).flat());
 }
 export function identityRunnable(job,jobs){return !!job&&automaticEntrySite(job.site)&&validHmpCheckpoint(job)&&job.entryAttempted===false&&!identityInvalid(job)&&!job.identityBlock&&!duplicateIdentityKeys(jobs).has(job.key);}
-export function nextIdentityEntry(jobs,now,{date,readyOnly=false,selected,excludeKey}={}){
+export function nextIdentityEntry(jobs,now,{date,readyOnly=false,selected,excludeKey,available}={}){
  const duplicates=duplicateIdentityKeys(jobs);
- return jobs.filter(j=>automaticEntrySite(j.site)&&validHmpCheckpoint(j)&&j.key!==excludeKey&&(!date||j.date===date)&&(!selected||selected.includes(j.site))&&j.status==='reserved'&&j.entryAttempted===false&&!identityInvalid(j)&&!j.identityBlock&&!duplicates.has(j.key)&&Number.isSafeInteger(j.deadline)&&now<=j.deadline&&(!readyOnly||now>=(j.nextAt??j.due))).sort((a,b)=>a.deadline-b.deadline)[0]??null;
+ return jobs.filter(j=>automaticEntrySite(j.site)&&validHmpCheckpoint(j)&&j.key!==excludeKey&&(!date||j.date===date)&&(!selected||selected.includes(j.site))&&j.status==='reserved'&&j.entryAttempted===false&&!identityInvalid(j)&&!j.identityBlock&&!duplicates.has(j.key)&&Number.isSafeInteger(j.deadline)&&now<=j.deadline&&(!readyOnly||now>=(j.nextAt??j.due))&&(!available||available(j))).sort((a,b)=>a.deadline-b.deadline)[0]??null;
 }
 export function sameWorker(expected,current){
  if(!expected||!current||!sameEntryTarget(expected,current))return false;

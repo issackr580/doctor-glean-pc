@@ -1074,7 +1074,7 @@ else{
       automation.daily.receiptContext=site=>[credentials.vault.epoch(site),profileEpochs.get(site)??0,state.snapshot().epoch,attendanceSelectionEpoch].join('/');
       registration=new RegistrationController({store:new RegistrationStore(join(dataDirectory,'registration-attempts-v1.json')),
        resolve:(source,key)=>{
-        if(source==='entry'){const job=automation.store.entries().find(row=>row.key===key);return canRegisterEntry(job)?job:null;}
+        if(source==='entry'){const job=automation.entry.entriesForDisplay().find(row=>row.key===key);return canRegisterEntry(job)?job:null;}
         const rows=Object.values(catalog.view(viewDate).results).filter(row=>!row.stale&&['ok','review'].includes(row.status)).flatMap(row=>row.events).filter(event=>event.site==='hmp'&&registrationKey(event)===key&&event.registrationStatus==='not_registered');return rows.length===1?rows[0]:null;
        },createPage:createRegistrationPage,readContext:loginReadContext,
        createInspectionPage:(job,signal)=>{
