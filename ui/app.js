@@ -1,4 +1,5 @@
 'use strict';
+import {focusTarget,replaceRows} from './row-focus.js';
 import {catalogProgress,siteLabel,resultGroup} from '../src/catalog-presentation.js';
 import {renderAutomation} from './automation-view.js';
 import {registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
@@ -21,20 +22,9 @@ const progressMessages={
 let messageRevision=0;
 function say(text){messageRevision++;message.textContent=text;}
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
-// Rows move and actions can appear or disappear between state snapshots.
-const focusKeys=new WeakMap();
 function listButton(text,...identity){
  const button=node('button',text);button.type='button';
- focusKeys.set(button,JSON.stringify(identity));
- return button;
-}
-function replaceRows(list,rows){
- const active=document.activeElement,key=focusKeys.get(active);
- const restore=key&&list.contains(active);
- list.replaceChildren(...rows);
- if(!restore||document.activeElement!==document.body||document.querySelector('dialog[open]'))return;
- const matches=[...list.querySelectorAll('button,input')].filter(el=>focusKeys.get(el)===key);
- if(matches.length===1&&!matches[0].disabled&&matches[0].checkVisibility({visibilityProperty:true}))matches[0].focus({preventScroll:true});
+ return focusTarget(button,...identity);
 }
 async function perform(action,success){
  const previous=messageRevision;
@@ -273,7 +263,7 @@ async function refresh(){
    const row=node('div',undefined,'site'),info=node('div',undefined,'site-info'),label=node('label',undefined,'site-name');
    if(site.catalog){
     const check=document.createElement('input');check.type='checkbox';check.checked=selection.has(site.id);check.disabled=state.collection.running;check.setAttribute('data-site',site.id);
-    focusKeys.set(check,JSON.stringify([site.id,'select']));
+    focusTarget(check,site.id,'select');
     check.addEventListener('change',()=>perform(()=>selection.change(site.id,check.checked),'조회 사이트를 저장했어요.'));label.append(check);
    }
    label.append(document.createTextNode(site.name));info.append(label);

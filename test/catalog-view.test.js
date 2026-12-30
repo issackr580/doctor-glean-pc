@@ -110,6 +110,48 @@ test('batch preflight needs an upcoming selected reservation but individual insp
  assert.equal(batch().disabled,true);assert.equal(single(),undefined);
 });
 
+test('keyboard focus on automation follows the same option, not its old position',async t=>{
+ const {state,refresh,field}=await agenda(t);
+ state.dailyTasks=[{key:'hmp:capsule',label:'캡슐'},{key:'docple:attendance',label:'출석'}];
+ await refresh();
+ const inputs=id=>field(id).querySelectorAll('input');
+ inputs('standard-features')[2].focus();
+ await refresh();
+ assert.equal(document.activeElement,inputs('standard-features')[2]);
+ inputs('entry-sites')[1].focus();
+ state.sites.reverse();await refresh();
+ assert.equal(document.activeElement,inputs('entry-sites')[0]);
+ inputs('daily-selection')[1].focus();
+ state.dailyTasks.reverse();await refresh();
+ assert.equal(document.activeElement,inputs('daily-selection')[0]);
+ state.dailyTasks.shift();await refresh();
+ assert.equal(document.activeElement,document.body);
+});
+
+test('only the same visible reservation or survey action keeps keyboard focus',async t=>{
+ const {state,api,refresh,field}=await agenda(t);
+ api.preflightUpcoming=api.preflightEntry=()=>({ok:true});
+ state.automation.automaticEntrySites=['hmp'];
+ state.automation.entries=['a','b'].map(key=>({key,site:'hmp',date:today,status:'reserved',start:Date.now()+100000,title:'같은 제목',time:'12:00',slot:0}));
+ state.automation.surveys=[{status:'pending',key:'a'},{status:'pending',key:'b'}];
+ const actions=label=>field('entry-results').querySelectorAll('button').filter(row=>row.textContent.startsWith(label));
+ const surveys=()=>field('survey-results').querySelectorAll('button');
+ await refresh();
+ actions('예약 취소')[1].focus();
+ state.automation.entries.reverse();await refresh();
+ assert.equal(document.activeElement,actions('예약 취소')[0]);
+ state.automation.entries[0].time='13:00';await refresh();
+ assert.equal(document.activeElement,document.body);
+ actions('예정 예약 일괄')[0].focus();await refresh();
+ assert.equal(document.activeElement,actions('예정 예약 일괄')[0]);
+ actions('사전 검사')[1].focus();state.collection.running=true;await refresh();
+ assert.equal(document.activeElement,document.body);
+ surveys()[3].focus();state.automation.surveys.reverse();await refresh();
+ assert.equal(document.activeElement,surveys()[1]);
+ state.automation.surveys[0].status='skipped';await refresh();
+ assert.equal(document.activeElement,document.body);
+});
+
 async function resumeForm(t){
  const view=await agenda(t),{state,api,field,refresh}=view;
  const capsule={key:'hmp:capsule',site:'hmp',name:'한미',label:'캡슐',warning:false};

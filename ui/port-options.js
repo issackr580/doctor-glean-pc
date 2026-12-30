@@ -1,3 +1,4 @@
+import {focusTarget,replaceRows} from './row-focus.js';
 const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
 
 // Each IPC write replaces the whole list. A refresh can arrive before the latest reply.
@@ -146,18 +147,20 @@ export function setupPortOptions(api,perform){
     (row.phase==='survey_reminder'?'설문 마감 알림 확인':'설문 개시 확인')+' · PC '+row.appVersion+' · 확인 '+row.attempts+'회 · 문서 '+row.mainFrameLoads+'회 · 리디렉션 '+row.redirects+'회 · 브라우저 관측 '+(row.browserEncodedBytes===null?'미측정':row.browserEncodedBytes+'바이트'))));
   const daily=document.getElementById('daily-selection');
   const tasks=checkboxSelection(daily,state.options.dailyKeys,keys=>api.selectDaily(keys));
-  daily.replaceChildren(...state.dailyTasks.map(task=>{
+  replaceRows(daily,state.dailyTasks.map(task=>{
    const label=el('label'),input=el('input');
-   input.type='checkbox';input.checked=tasks.has(task.key);
+   focusTarget(input,task.key);input.type='checkbox';input.checked=tasks.has(task.key);
    input.onchange=()=>perform(()=>tasks.change(task.key,input.checked),'일일 작업 선택을 저장했어요.');
    label.append(input,document.createTextNode(task.label));return label;
   }));
   const rows=(state.automation?.surveys??[]).map((r,i)=>{
    const row=el('p'),open=el('button','설문 화면 열기'),skip=el('button',r.status==='skipped'?'미참여 종료 취소':'미참여로 종료');
+   focusTarget(open,r.key,'open');focusTarget(skip,r.key,skip.textContent);
    open.disabled=r.status==='skipped';skip.disabled=r.status==='complete';
    open.onclick=()=>perform(()=>api.openSurvey(r.key),'선택한 강의에서 직접 참여해 주세요.');skip.onclick=()=>perform(()=>api.skipSurvey(r.key,r.status!=='skipped'),'설문 상태를 이 PC에 저장했어요.');
    const pending=r.status==='open'&&settings?.reminder&&!r.reminderReads&&r.reminderAt>Date.now()?' · 마감 확인 '+new Date(r.reminderAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'}):'';
    row.append(document.createTextNode((r.title??'설문 '+(i+1))+' · '+({skipped:'미참여 종료',complete:'참여 완료',unknown:'직접 확인',elapsed:'마감',open:'이전에 열림 확인'})[r.status]+pending+' '),open,skip);return row;
-  });document.getElementById('survey-results').replaceChildren(...(rows.length?rows:[el('p','조회한 닥터빌 강의가 여기에 표시돼요. 답변은 자동 제출하지 않아요.')]));
+  });
+  replaceRows(document.getElementById('survey-results'),rows.length?rows:[el('p','조회한 닥터빌 강의가 여기에 표시돼요. 답변은 자동 제출하지 않아요.')]);
  };
 }

@@ -1,3 +1,4 @@
+import {focusTarget,replaceRows} from './row-focus.js';
 const FEATURES=[['dailyClaim','출석·캡슐 자동 수령'],['quizAuto','닥터빌 당일 퀴즈 정답 확인 · 직접 제출'],['brand','키메디 브랜드관 · 하루 최대 2회'],['entry','오늘 강의 자동 입장']];
 import {dailyEvidenceLabel,entrySummary,entrySessionSummary,entryFailureLabel,entryEvidenceLabel,preflightLabel,entryRunVersion,canRegisterEntry,canPreflightEntry,upcomingPreflight,registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
 import {automaticEntrySite} from '../src/entry-support.js';
@@ -7,7 +8,10 @@ const reasonLabels={api_read_only_ready:'오늘 정답을 확인했어요. 강�
 const playback={playing_observed:'영상 진행 관찰',requested:'재생 요청 · 확인 필요',gesture_required:'직접 재생 필요',play_failed:'재생 요청 실패',inaccessible:'영상 상태 읽기 불가',no_video:'동영상 확인 못 함',navigation_unconfirmed:'강의창 이동 확인 못 함',not_checked:'재생 미확인',not_ready:'재생 준비 미확인'};
 const clock=value=>value?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(value):'';
 function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;}
-function button(label,action){const b=el('button',label);b.type='button';b.onclick=action;return b;}
+function button(label,action,...target){
+ const b=el('button',label);b.type='button';b.onclick=action;
+ return focusTarget(b,...target,label);
+}
 const resumeDialogs=new WeakMap();
 function openResume({epoch,choices},api,perform){
  const dialog=document.getElementById('resume-dialog'),list=document.getElementById('resume-choices');
@@ -147,8 +151,8 @@ function quickScope(state){
 export function renderAutomation(state,api,perform){
  const a=state.automation;if(!a)return;
  const features=document.getElementById('standard-features');
- features.replaceChildren(...FEATURES.map(([key,label])=>{
-  const row=el('label',undefined,'feature');const check=document.createElement('input');check.type='checkbox';check.checked=a.features[key];check.onchange=()=>perform(()=>api.setFeature(key,check.checked),'자동 실행 기능 설정을 저장했어요.');row.append(check,document.createTextNode(label));return row;
+ replaceRows(features,FEATURES.map(([key,label])=>{
+  const row=el('label',undefined,'feature');const check=focusTarget(document.createElement('input'),key);check.type='checkbox';check.checked=a.features[key];check.onchange=()=>perform(()=>api.setFeature(key,check.checked),'자동 실행 기능 설정을 저장했어요.');row.append(check,document.createTextNode(label));return row;
  }));
  renderResume(state,api,perform);
  const scope=quickScope(state);
@@ -156,8 +160,9 @@ export function renderAutomation(state,api,perform){
  document.getElementById('quick').title=scope;
  const entrySites=document.getElementById('entry-sites');
  const sites=checkboxSelection(entrySites,a.automaticEntrySites,ids=>api.setEntrySites(ids));
- entrySites.replaceChildren(...state.sites.filter(site=>['doctorville','medigate','intermd','bluepharm','keymedi','hmp','docple','whodadoc','dtalks'].includes(site.id)).map(site=>{
+ replaceRows(entrySites,state.sites.filter(site=>['doctorville','medigate','intermd','bluepharm','keymedi','hmp','docple','whodadoc','dtalks'].includes(site.id)).map(site=>{
   const label=el('label',undefined,'feature'),check=document.createElement('input');
+  focusTarget(check,site.id);
   check.type='checkbox';check.disabled=!automaticEntrySite(site.id);check.checked=!check.disabled&&sites.has(site.id);
   if(!check.disabled)check.onchange=()=>perform(()=>sites.change(site.id,check.checked),'자동 입장 사이트를 저장했어요.');
   label.append(check,document.createTextNode(site.name+(check.disabled?' · 자동 입장 중단 · 직접 이용 가능':'')+(site.id==='hmp'?' · 시작·25분, 실패 확인 시 35분':'')+(check.checked&&!site.selected?' · 강의 조회 선택·갱신 필요':'')));return label;
@@ -189,21 +194,22 @@ export function renderAutomation(state,api,perform){
    for(const attempt of job.attempts??[])content.append(el('p',clock(attempt.due)+' · '+(LABELS[attempt.status]??'확인 필요')+(attempt.playback?' · '+playback[attempt.playback]:''),'muted'));
   }
   const actions=el('div',undefined,'query-controls');
-  if(canRegisterEntry(job)&&api.requestRegistration){const apply=button(registrationButtonLabel(state.registration?.entries[job.key]),()=>perform(()=>api.requestRegistration('entry',job.key),registrationReplyLabel));apply.disabled=!!state.registration?.active||!!a.active||state.collection.running||!!state.credentials?.active||state.registration?.storageUnavailable===true;actions.append(apply);}
-  if(api.preflightEntry&&canPreflightEntry(job)){const check=button('사전 검사 · 클릭 없음',()=>perform(()=>api.preflightEntry(job.key),'읽기 전용 사전 검사를 마쳤어요. 실제 입장·적립 성공은 별도 확인해 주세요.'));check.disabled=!!a.active||state.collection.running||!!state.credentials?.active;actions.append(check);}
-  if(!['clicked','manual_clicked','cancelled','expired','lecture_ended'].includes(job.status))actions.append(button('예약 취소',()=>perform(()=>api.cancelEntry(job.key),'예약을 취소했어요.')),button('직접 입장했어요',()=>perform(()=>api.markManualEntry(job.key),'직접 입장한 기록을 남겼어요.')));
-  if(automaticEntrySite(job.site)&&!job.entryAttempted&&['login','busy','network','target_missing','button_missing','not_open','unknown'].includes(job.status))actions.append(button('다시 예약',()=>perform(()=>api.retryEntry(job.key),'원래 기한 안에서 다시 예약했어요.')));
+  const entryButton=(label,action)=>button(label,action,job.key,job.date,job.time,job.slot);
+  if(canRegisterEntry(job)&&api.requestRegistration){const apply=entryButton(registrationButtonLabel(state.registration?.entries[job.key]),()=>perform(()=>api.requestRegistration('entry',job.key),registrationReplyLabel));apply.disabled=!!state.registration?.active||!!a.active||state.collection.running||!!state.credentials?.active||state.registration?.storageUnavailable===true;actions.append(apply);}
+  if(api.preflightEntry&&canPreflightEntry(job)){const check=entryButton('사전 검사 · 클릭 없음',()=>perform(()=>api.preflightEntry(job.key),'읽기 전용 사전 검사를 마쳤어요. 실제 입장·적립 성공은 별도 확인해 주세요.'));check.disabled=!!a.active||state.collection.running||!!state.credentials?.active;actions.append(check);}
+  if(!['clicked','manual_clicked','cancelled','expired','lecture_ended'].includes(job.status))actions.append(entryButton('예약 취소',()=>perform(()=>api.cancelEntry(job.key),'예약을 취소했어요.')),entryButton('직접 입장했어요',()=>perform(()=>api.markManualEntry(job.key),'직접 입장한 기록을 남겼어요.')));
+  if(automaticEntrySite(job.site)&&!job.entryAttempted&&['login','busy','network','target_missing','button_missing','not_open','unknown'].includes(job.status))actions.append(entryButton('다시 예약',()=>perform(()=>api.retryEntry(job.key),'원래 기한 안에서 다시 예약했어요.')));
   content.append(actions);row.append(content);return row;
  });
  if(!entries.length)entries.push(el('p','오늘 조회한 강의 중 선택한 사이트의 입장 예약이 여기에 표시돼요.','muted'));
  const summary=entrySummary(a.entries),overview=el('p',`예약 ${summary.reservations}건 · 대기 ${summary.waiting}건 · PC 클릭 ${summary.pcClickedJobs}강의/${summary.pcClicks}회 · 확인 필요 ${summary.needsAttention}건`,'site-status');
  const session=entrySessionSummary(a.entries,state.processStartedAt),sessionInfo=el('p',`이번 프로그램 실행 후 PC 클릭 ${session.currentClicks}회 · 시작 전 기록 ${session.previousClicks}회`+(session.undatedClicks?` · 실행 시각 미기록 ${session.undatedClicks}회`:'')+' · 영상·적립 완료는 별도 확인','muted');
- const batch=button('예정 예약 일괄 사전 검사 · 클릭 없음',()=>perform(()=>api.preflightUpcoming(),'사전 검사 처리를 마쳤어요. 검사 수와 예약별 결과를 확인해 주세요. 입장·적립 성공은 별도예요.'));
+ const batch=button('예정 예약 일괄 사전 검사 · 클릭 없음',()=>perform(()=>api.preflightUpcoming(),'사전 검사 처리를 마쳤어요. 검사 수와 예약별 결과를 확인해 주세요. 입장·적립 성공은 별도예요.'),state.today);
  const now=Date.now(),upcoming=a.entries.some(job=>upcomingPreflight(job,a.automaticEntrySites,now));
  batch.disabled=!api.preflightUpcoming||!!a.active||state.collection.running||!!state.credentials?.active||!upcoming;
  batch.title=upcoming?'자동 입장 사이트로 선택한 곳의 예정 예약을 확인해요.':'선택한 자동 입장 사이트에 검사할 예정 예약이 없어요.';
  const progress=a.preflight,progressInfo=el('p',progress?`예약 사전 검사 ${progress.running?'진행 중':'종료'} · 처리 ${progress.completed}/${progress.total}건 · 건너뜀 ${progress.skipped}건`+(progress.ready!==undefined?` · 버튼 확인 ${progress.ready} · 시작 전 대기 ${progress.waiting} · 로그인 필요 ${progress.login} · 확인 필요 ${progress.unresolved}`:'')+(progress.reason==='cancelled'||progress.reason==='entry_priority'?' · 중단됨, 남은 예약은 다시 검사해 주세요.':'')+' · 로그인·입장 제출 없음':'예정 예약을 최대 40건·2분 동안 읽기만 확인해요. 정시 작업이 우선해요.','muted');
- document.getElementById('entry-results').replaceChildren(overview,sessionInfo,batch,progressInfo,...entries);
+ replaceRows(document.getElementById('entry-results'),[overview,sessionInfo,batch,progressInfo,...entries]);
  const lounge=a.today.lounge,result=document.getElementById('lounge-result');
  if(!lounge){
   const settings=a.loungeSettings;

@@ -213,6 +213,22 @@ try{
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
  check('keyboard navigation opens automation and retains tab focus',await evaluate(`document.activeElement.id==='tab-automation' &&
   !document.getElementById('panel-automation').hidden && document.getElementById('panel-agenda').hidden`));
+ const capsuleIndex=initial.dailyTasks.findIndex(task=>task.key==='hmp:capsule');
+ const dailyInputs="document.querySelectorAll('#daily-selection input')";
+ const capsule=`${dailyInputs}[${capsuleIndex}]`;
+ await until(()=>evaluate(`${capsule}.checked`));
+ const beforeToggle=requests.length;
+ control.focus();control.webContents.focus();
+ await evaluate(`${capsule}.focus();${capsule}.dataset.focusTest='old';void 0`);
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Space'});
+ await until(()=>evaluate(`!document.querySelector('[data-focus-test]')&&!${capsule}.checked`));
+ check('Space keeps focus on the saved daily option after the automatic refresh',
+  !(await state()).options.dailyKeys.includes('hmp:capsule')&&await evaluate(`document.activeElement===${capsule}`));
+ for(const type of ['keyDown','keyUp'])control.webContents.sendInputEvent({type,keyCode:'Tab'});
+ await until(()=>evaluate(`document.activeElement===${dailyInputs}[${capsuleIndex+1}]`));
+ check('Tab advances to the next daily option without starting any requests',(await state()).paused&&requests.length===beforeToggle);
+ await evaluate(`window.doctorGlean.selectDaily(${JSON.stringify(initial.options.dailyKeys)})`);
+ await until(()=>evaluate(`${capsule}.checked`));
  await evaluate(`document.getElementById('tab-settings').click();void 0`);
  check('settings exposes update and reporting controls and edition-specific diagnostics',await evaluate(`
   ['#report','#update-check'].every(id=>document.querySelector(id).getClientRects().length>0) &&
