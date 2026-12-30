@@ -119,6 +119,11 @@ export class LocalState{
     this.#save(next);return true;
   }
   consumed(input){return validInput(input)&&Object.hasOwn(this.#data.jobs,keyOf(input));}
+  // Look up one entry slot without copying the full attempt history.
+  entryRecorded(job,slot,dueAt){
+    const row=this.#data.jobs[keyOf({site:job.site,kind:'entry',date:job.date,target:job.key,slot})];
+    return !!row&&(dueAt===undefined||row.dueAt===dueAt);
+  }
   releaseUnexecuted(ticket,executed){
     const row=this.#data.jobs[ticket?.key];
     if(this.#failed||executed!==false||!row||row.state!=='attempting'||row.epoch!==ticket.epoch)return false;

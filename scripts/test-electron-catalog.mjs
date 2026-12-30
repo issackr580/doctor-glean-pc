@@ -726,6 +726,21 @@ try{
  const followups=requests.slice(beforeFinish).filter(row=>row.site==='hmp');
  check('finishing HMP registration makes one status read and one catalog read with no second submit',
   followups.length===2&&followups.every(row=>row.method==='GET')&&hmpRegistrationPosts===1);
+ const nextEntry=(await state()).automation.entries.find(row=>row.site==='hmp'&&row.time==='23:59');
+ const targetArgs=JSON.stringify(nextEntry.key)+','+JSON.stringify(nextEntry.actions.scope);
+ const previousKey=JSON.stringify(seededStore.entryKey(historicalEvent));
+ const beforeEdits=requests.length;
+ check('reservation edits require the current target and cannot replace a recorded click or reset a pending job',
+  !(await evaluate(`window.doctorGlean.cancelEntry(${previousKey},${JSON.stringify(nextEntry.actions.scope)})`)).ok&&
+  !(await evaluate(`window.doctorGlean.cancelEntry(${JSON.stringify(nextEntry.key)})`)).ok&&
+  !(await evaluate(`window.doctorGlean.retryEntry(${targetArgs})`)).ok);
+ const manualRecord=`[...document.querySelectorAll('#entry-results article')].find(row=>row.textContent.includes('합성 한미 신청 강의'))`;
+ await until(()=>evaluate(`!!${manualRecord}`));
+ await evaluate(`[...${manualRecord}.querySelectorAll('button')].find(b=>b.textContent==='직접 입장했어요').click()`);
+ await until(async()=>(await state()).automation.entries.find(row=>row.key===nextEntry.key)?.status==='manual_clicked');
+ check('a delayed cancel leaves a newly recorded manual entry intact and makes no requests',
+  !(await evaluate(`window.doctorGlean.cancelEntry(${targetArgs})`)).ok&&requests.length===beforeEdits&&
+  (await state()).automation.entries.find(row=>row.key===nextEntry.key).status==='manual_clicked');
  await evaluate('window.doctorGlean.setFeature("entry",false)');
  // Exercise both stop controls on the temporary profile. A directory at the
  // destination rejects atomic replacement even on a privileged test runner.

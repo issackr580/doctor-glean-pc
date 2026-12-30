@@ -113,7 +113,7 @@ test('batch preflight needs an upcoming selected reservation but individual insp
 test('an interrupted check shows the previous receipt separately and does not offer another entry attempt',async t=>{
  const {state,api,refresh,field}=await agenda(t);
  api.preflightEntry=()=>({ok:true});
- const job={status:'running',key:'one',site:'hmp',title:'확인 도중 중지',time:'12:00',entryAttempted:false,
+ const job={status:'running',key:'one',site:'hmp',title:'확인 도중 중지',time:'12:00',entryAttempted:false,actions:{scope:'one',manual:true},
   receipt:{status:'login',attempted:false,checkedAt:100},executionFinishedAt:100,lastStartedAt:200,executionVersion:'0.1.0-preview.66'};
  const text=()=>children(field('entry-results')).map(el=>el.textContent).join(' ');
  state.automation.entries=[job];await refresh();
@@ -123,6 +123,19 @@ test('an interrupted check shows the previous receipt separately and does not of
  assert.match(text(),/이전 실행.*로그인 필요/);
  assert.doesNotMatch(text(),/확인 중 |다시 예약|실제 시작|preview\.66/);
  assert.deepEqual(field('entry-results').querySelectorAll('button').filter(b=>!b.disabled).map(b=>b.textContent),['예약 취소','직접 입장했어요']);
+});
+
+test('cancelling a later timetable slot keeps the earlier click and playback evidence on the card',async t=>{
+ const {state,refresh,field}=await agenda(t);
+ const click={slot:0,status:'clicked',attempted:true,navigationObserved:true,playback:'playing_observed'};
+ const job={status:'reserved',key:'pair',site:'keymedi',title:'두 회차',time:'14:20',slot:1,scheduleSlot:1,schedulePairSchema:1,
+  schedulePlan:[{slot:0,time:'14:00'},{slot:1,time:'14:20'}],receipt:click,attempts:[click]};
+ state.automation.entries=[job];state.resume.active=[];await refresh();
+ const evidence=()=>children(field('entry-results')).filter(el=>el.textContent.includes('PC 클릭 확인')).map(el=>el.textContent);
+ const before=evidence();assert.equal(before.length,1);assert.match(before[0],/14:00 회차.*화면 이동 확인.*영상 진행 관찰/);
+ job.status='cancelled';job.receipt={status:'cancelled'};await refresh();
+ assert.deepEqual(evidence(),before);
+ assert.ok(children(field('entry-results')).some(el=>el.textContent==='취소됨'));
 });
 
 test('keyboard focus on automation follows the same option, not its old position',async t=>{
@@ -147,7 +160,8 @@ test('only the same visible reservation or survey action keeps keyboard focus',a
  const {state,api,refresh,field}=await agenda(t);
  api.preflightUpcoming=api.preflightEntry=()=>({ok:true});
  state.automation.automaticEntrySites=['hmp'];
- state.automation.entries=['a','b'].map(key=>({key,site:'hmp',date:today,status:'reserved',start:Date.now()+100000,title:'같은 제목',time:'12:00',slot:0}));
+ state.automation.entries=['a','b'].map(key=>({key,site:'hmp',date:today,status:'reserved',start:Date.now()+100000,title:'같은 제목',time:'12:00',slot:0,
+  entryAttempted:false,actions:{scope:key,manual:true}}));
  state.automation.surveys=[{status:'pending',key:'a'},{status:'pending',key:'b'}];
  const actions=label=>field('entry-results').querySelectorAll('button').filter(row=>row.textContent.startsWith(label));
  const surveys=()=>field('survey-results').querySelectorAll('button');
@@ -155,7 +169,7 @@ test('only the same visible reservation or survey action keeps keyboard focus',a
  actions('예약 취소')[1].focus();
  state.automation.entries.reverse();await refresh();
  assert.equal(document.activeElement,actions('예약 취소')[0]);
- state.automation.entries[0].time='13:00';await refresh();
+ state.automation.entries[0].time='13:00';state.automation.entries[0].actions.scope='new occurrence';await refresh();
  assert.equal(document.activeElement,document.body);
  actions('예정 예약 일괄')[0].focus();await refresh();
  assert.equal(document.activeElement,actions('예정 예약 일괄')[0]);

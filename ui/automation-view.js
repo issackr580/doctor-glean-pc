@@ -183,14 +183,23 @@ export function renderAutomation(state,api,perform){
   const status=job.interrupted?'확인 중단 · 입장 여부를 사이트에서 직접 확인해 주세요.':
    job.site==='medigate'&&job.status==='attempting'?'월간 수강 집계 확인 중':LABELS[job.status]??'확인 필요';
   content.append(el('p',site+' · '+job.time,'lecture-site'),el('p',job.title,'lecture-title'),el('p',status,'site-status'));
-  if(job.schedulePairSchema===1)content.append(el('p','일정 두 회차 · '+job.schedulePlan.map(p=>p.time).join(' / ')+' · 현재 '+(job.scheduleSlot+1)+'회차','muted'));
+  if(job.schedulePairSchema===1){
+   content.append(el('p','일정 두 회차 · '+job.schedulePlan.map(p=>p.time).join(' / ')+' · 현재 '+(job.scheduleSlot+1)+'회차','muted'));
+   for(const receipt of job.attempts??[]){
+    if(receipt.slot===job.slot||receipt.slot===job.receipt?.slot)continue;
+    const occurrence=job.schedulePlan.find(p=>p.slot===receipt.slot);
+    const evidence=entryEvidenceLabel({site:job.site,receipt});
+    if(occurrence&&evidence)content.append(el('p',occurrence.time+' 회차 · '+evidence,'muted'));
+   }
+  }
   if(job.receipt?.watchObserved===true)content.append(el('p','해당 닥플 watch 문서 로드 확인 · 영상·적립은 별도 확인','muted'));
   if(job.status==='reserved')content.append(el('p',state.paused||!state.resume.active.includes(job.site+':entry')||!a.features.entry||!a.automaticEntrySites.includes(job.site)?'자동 입장 중지 중 · 예약 보존':'다음 확인 '+clock(job.nextAt??job.due),'muted'));
   const revision=job.scheduleChanges?.at(-1);if(revision)content.append(el('p','일정 확인 '+clock(revision.checkedAt)+' · '+revision.oldTime+' → '+revision.time+(revision.recovered?' · 미입장 예약 복구':' · 예약 갱신'),'muted'));
   const previous=checking||canPreflightEntry(job)&&job.preflight?.checkedAt>job.receipt?.checkedAt;
   const failure=entryFailureLabel(job);if(failure)content.append(el('p',(previous?'이전 실행 · ':'')+failure,'site-status'));
   const evidence=entryEvidenceLabel(job);
-  if(evidence&&(!checking||job.receipt))content.append(el('p',(checking?'이전 실행 · ':'')+evidence,'muted'));
+  const priorTime=job.schedulePairSchema===1&&job.receipt?.slot!==job.slot&&job.schedulePlan.find(p=>p.slot===job.receipt?.slot)?.time;
+  if(evidence&&(!checking||job.receipt))content.append(el('p',(priorTime?priorTime+' 회차 · ':checking?'이전 실행 · ':'')+evidence,'muted'));
   if(job.receipt?.checkedAt){const version=entryRunVersion(job);content.append(el('p','최근 결과 '+clock(job.receipt.checkedAt)+(job.receipt.checkedAt<state.processStartedAt?' · 이번 프로그램 시작 전 기록':'')+(version&&job.lastStartedAt?' · 실제 시작 '+clock(job.lastStartedAt):'')+(version?' · PC '+version:' · 실행 버전 미기록'),'muted'));}
   if(job.preflight&&canPreflightEntry(job))content.append(el('p','사전 검사 '+clock(job.preflight.checkedAt)+' · '+preflightLabel(job.preflight)+(job.preflight.reads!==undefined?' · 판독 '+job.preflight.reads+'회':''),'muted'));
   const registration=state.registration?.entries[job.key];if(registration)content.append(el('p',(registration.state==='confirmed'?'수강 신청 완료 상태 확인':'수강 신청 시도 · 완료 미확인')+' · '+clock(registration.updatedAt),'muted'));
@@ -199,11 +208,17 @@ export function renderAutomation(state,api,perform){
    for(const attempt of job.attempts??[])content.append(el('p',clock(attempt.due)+' · '+(LABELS[attempt.status]??'확인 필요')+(attempt.playback?' · '+playback[attempt.playback]:''),'muted'));
   }
   const actions=el('div',undefined,'query-controls');
-  const entryButton=(label,action)=>button(label,action,job.key,job.date,job.time,job.slot);
+  const entryButton=(label,action)=>button(label,action,job.key,job.date,job.time,job.slot,job.entryOwner);
   if(canRegisterEntry(job)&&api.requestRegistration){const apply=entryButton(registrationButtonLabel(state.registration?.entries[job.key]),()=>perform(()=>api.requestRegistration('entry',job.key),registrationReplyLabel));apply.disabled=!!state.registration?.active||!!a.active||state.collection.running||!!state.credentials?.active||state.registration?.storageUnavailable===true;actions.append(apply);}
   if(api.preflightEntry&&canPreflightEntry(job)){const check=entryButton('사전 검사 · 클릭 없음',()=>perform(()=>api.preflightEntry(job.key),'읽기 전용 사전 검사를 마쳤어요. 실제 입장·적립 성공은 별도 확인해 주세요.'));check.disabled=!!a.active||state.collection.running||!!state.credentials?.active;actions.append(check);}
-  if(!['clicked','manual_clicked','cancelled','expired','lecture_ended'].includes(job.status))actions.append(entryButton('예약 취소',()=>perform(()=>api.cancelEntry(job.key),'예약을 취소했어요.')),entryButton('직접 입장했어요',()=>perform(()=>api.markManualEntry(job.key),'직접 입장한 기록을 남겼어요.')));
-  if(automaticEntrySite(job.site)&&!job.entryAttempted&&['login','busy','network','target_missing','button_missing','not_open','unknown'].includes(job.status))actions.append(entryButton('다시 예약',()=>perform(()=>api.retryEntry(job.key),'원래 기한 안에서 다시 예약했어요.')));
+  if(job.actions){
+   const {scope,manual,retry}=job.actions;
+   const edit=(label,apply,message)=>actions.append(button(label,()=>perform(()=>apply(job.key,scope),
+    result=>result?.ok?message:'예약을 변경하지 못했어요. 현재 회차와 입장 기록을 확인해 주세요.'),scope));
+   edit('예약 취소',api.cancelEntry,'예약을 취소했어요.');
+   if(manual)edit('직접 입장했어요',api.markManualEntry,'직접 입장한 기록을 남겼어요.');
+   if(retry)edit('다시 예약',api.retryEntry,'원래 기한 안에서 다시 예약했어요.');
+  }
   content.append(actions);row.append(content);return row;
  });
  if(!entries.length)entries.push(el('p','오늘 조회한 강의 중 선택한 사이트의 입장 예약이 여기에 표시돼요.','muted'));

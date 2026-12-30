@@ -875,9 +875,9 @@ function ipc(){
   registerIPC('pc:credential-automatic',(site,value)=>credentials.setAutomatic(site,value));
   registerIPC('pc:credential-remove',site=>credentials.remove(site));
   registerIPC('pc:credential-cancel',(site,requestId)=>({ok:credentials.cancelRequest(site,requestId)}));
-  registerIPC('pc:entry-cancel',key=>({ok:automation.entry.cancelJob(key)}));
-  registerIPC('pc:entry-retry',key=>({ok:automation.entry.retryJob(key)}));
-  registerIPC('pc:entry-manual',key=>({ok:automation.entry.cancelJob(key,true)}));
+  for(const action of ['cancel','retry','manual']){
+   registerIPC('pc:entry-'+action,(key,scope)=>automation.entry.controlAction(key,scope,action)?{ok:true}:{ok:false,reason:'entry_changed'});
+  }
   registerIPC('pc:entry-preflight',key=>automation.preflightEntry(key));
   registerIPC('pc:entry-preflight-upcoming',()=>automation.preflightUpcoming());
   registerIPC('pc:registration-request',(source,key)=>registration.request(source,key));

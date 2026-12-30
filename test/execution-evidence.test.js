@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync,existsSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {LocalState} from '../src/local-state.js';
-import {WorkflowStore} from '../src/workflow-store.js';
+import {WorkflowStore,cleanReceipt} from '../src/workflow-store.js';
 import {EntryRunner} from '../src/entry-runner.js';
 import {DailyRunner} from '../src/daily-runner.js';
 import {AutomationController} from '../src/automation-controller.js';
@@ -81,6 +81,63 @@ test('PC entry fallback dispatch is durable, binds its own click adapter and can
  })});
  await runner.run(runner.due());assert.equal(sent,1);const job=s.store.entries()[0];assert.equal(job.status,'unknown');assert.equal(job.entryAttempted,true);assert.equal(runner.retryJob(job.key),false);
  assert.equal(new LocalState(join(s.root,'state.json')).snapshot().jobs[Object.keys(s.ledger.snapshot().jobs)[0]].state,'unknown');
+});
+test('cancellation cannot overwrite an entry awaiting its click result or a confirmed click',async t=>{
+ const s=setup(t),pending=Promise.withResolvers(),sent=Promise.withResolvers();
+ s.ledger.setPaused(false);s.clock.set(at('13:00:30'));
+ const runner=reserve(s,{createPage:async()=>page(async(_name,[_job,mode])=>{
+  if(mode==='click'){sent.resolve();return pending.promise;}
+  return {status:'ready',targetMatched:true,matchedTargets:1,entryControls:1};
+ })});
+ const job=runner.due(),active=runner.run(job);
+ await sent.promise;
+ try{
+  assert.equal(runner.cancelJob(job.key),false);
+  assert.equal(runner.cancelJob(job.key,true),false);
+  assert.equal(s.store.entries()[0].status,'attempting');
+ }finally{pending.resolve({status:'clicked'});await active;}
+ const [result]=s.store.entries();
+ assert.equal(result.status,'clicked');
+ assert.equal(runner.cancelJob(job.key),false);
+ assert.equal(entrySummary([result]).pcClicks,1);
+ assert.deepEqual(new WorkflowStore(join(s.root,'workflows.json')).entries(),[result]);
+});
+test('a received click or consumed slot protects a stale unattempted reservation from edits',t=>{
+ for(const proof of ['ledger','receipt','history']){
+  const s=setup(t),runner=reserve(s),[job]=s.store.entries();
+  if(proof==='ledger'){
+   s.ledger.setPaused(false);
+   const ticket=s.ledger.reserve({site:job.site,kind:'entry',target:job.key,date,slot:job.slot,dueAt:job.due,deadline:job.deadline},job.due);
+   assert.ok(s.ledger.beginDispatch(ticket,job.due));
+  }else{
+   const result=cleanReceipt({status:'clicked',reason:'clicked',attempted:true,slot:job.slot,due:job.due},job.due);
+   s.store.updateEntry(job.key,proof==='receipt'?{receipt:result}:{attempts:[result]});
+  }
+  const before=s.store.entries();
+  assert.equal(runner.cancelJob(job.key),false,proof);
+  assert.equal(runner.cancelJob(job.key,true),false,proof);
+  assert.equal(runner.retryJob(job.key),false,proof);
+  assert.deepEqual(s.store.entries(),before);
+ }
+});
+test('an old control action cannot edit another account, worker or time slot with the same reservation key',t=>{
+ for(const change of ['account','owner','time']){
+  const s=setup(t);let epoch=0;
+  const runner=reserve(s,{contextEpoch:()=>epoch}),[job]=s.store.entries();
+  s.store.updateEntry(job.key,{status:'network'});
+  const [before]=runner.entriesForDisplay();
+  if(change==='account')epoch++;
+  if(change==='owner')s.store.updateEntry(job.key,{entryOwner:'c'.repeat(32)});
+  if(change==='time')s.store.updateEntry(job.key,{time:'13:10',start:job.start+600000,due:job.due+600000,deadline:job.deadline+600000});
+  const unchanged=s.store.entries();
+  for(const action of ['cancel','manual','retry'])assert.equal(runner.controlAction(job.key,before.actions.scope,action),false,change);
+  assert.deepEqual(s.store.entries(),unchanged);
+  const [current]=runner.entriesForDisplay();
+  assert.equal(runner.controlAction(job.key,current.actions.scope,'retry'),true);
+  assert.equal(s.store.entries()[0].status,'reserved');
+  assert.equal(runner.controlAction(job.key,current.actions.scope,'cancel'),false);
+  assert.deepEqual(s.ledger.snapshot().jobs,{});
+ }
 });
 test('every unexecuted retry is retained and telemetry failures never cause a submit',async t=>{
  const s=setup(t);s.ledger.setPaused(false);s.clock.set(at('13:00:30'));let clicks=0;

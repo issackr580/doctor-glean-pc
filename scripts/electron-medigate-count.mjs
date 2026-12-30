@@ -100,6 +100,8 @@ export async function medigateCountCases({root,check}){
     const [watching]=runner.entriesForDisplay();
     check('Medigate monthly count stays in progress after the entry worker releases the scheduler',
      !runner.active&&watching.status==='attempting'&&!watching.interrupted);
+    check('Medigate monthly count cannot be overwritten by a reservation edit after dispatch',
+     !watching.actions&&!runner.cancelJob(job.key)&&!runner.cancelJob(job.key,true));
    }
    const timer=setTimeout(watch,14000);
    try{await finished;}finally{clearTimeout(timer);}
