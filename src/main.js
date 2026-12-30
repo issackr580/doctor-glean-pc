@@ -240,24 +240,41 @@ function registrationFinished(target){
  if(dataAccess.allowed()&&validQueryDate(target.date))catalogQueue?.request(target.date,[target.site]);
  notify();
 }
+function registrationWindowClosed(window,site){
+ for(const [key,owner] of registrationWindows){
+  if(owner.site!==site)continue;
+  if(owner.window===window){
+   owner.window=null;
+   registration?.cancel(site);
+  }
+  // Even a blank provider popup owns this profile. A catalog request made
+  // before the last child closes would be rejected as manual_view_open.
+  if(owner.window||[...manualOwners.values()].includes(site))continue;
+  registrationWindows.delete(key);
+  if(!owner.context.current())continue;
+  try{
+   if(owner.confirmed)registrationFinished(owner.confirmed);
+   else if(validQueryDate(owner.date))catalogQueue?.request(owner.date,[site]);
+  }catch(error){operationError(error,'control');}
+ }
+}
 function createRegistrationPage(job,signal,{check,context,allowed}){
  const previous=registrationWindows.get(job.key);
  let window=previous?.window;
- if(window?.isDestroyed()){registrationWindows.delete(job.key);window=null;}
- if(window&&!previous.context.current())throw Error('manual_view_open');
+ if(previous&&(!window||window.isDestroyed()||previous.closing||!previous.context.current()))throw Error('manual_view_open');
  if([...manualOwners].some(([other,site])=>site===job.site&&other!==window))throw Error('manual_view_open');
  if(!window){
   window=new BrowserWindow({width:1100,height:820,show:false,parent:control,title:siteById(job.site).name,autoHideMenuBar:false,webPreferences:prepareSession(job.site)});
-  const owner={window,context};
+  const owner={window,context,site:job.site,date:job.date};
   registrationWindows.set(job.key,owner);siteWindows.set(job.site,window);hardenSiteWindow(window,job.site);browserEvent(job.site,'window_opened');
   window.setTitle(siteById(job.site).name+' · 강의 신청 · 완료 후 상단의 신청 마침을 눌러 주세요');
   const changed=()=>dialog.showMessageBox(window,{type:'info',message:'작업을 중지했거나 조회 설정이 바뀌었어요. 이 창을 닫고 관리 창에서 신청 상태를 다시 확인해 주세요.'});
   window.setMenu(Menu.buildFromTemplate([
    {id:'finish-registration',label:'신청 마침 · 상태 확인',click:async()=>{try{
-    if(!dataAccess.allowed()||window.isDestroyed())return;
+    if(!dataAccess.allowed()||owner.closing||window.isDestroyed())return;
     if(!context.current())return await changed();
     const result=await check();
-    if(window.isDestroyed()||context.network.aborted)return;
+    if(owner.closing||window.isDestroyed()||context.network.aborted)return;
     if(!context.current())return await changed();
     if(result.ok&&result.status==='confirmed'){
      const saved=await finishSiteLogin(job.site);
@@ -270,15 +287,10 @@ function createRegistrationPage(job,signal,{check,context,allowed}){
    }catch{}}},
    {id:'open-login',label:'로그인 화면',click:()=>{registration?.cancel(job.site);navigateSite(window,job.site,siteById(job.site).loginUrl);}},
   ]));
-  window.on('closed',()=>{
-   if(registrationWindows.get(job.key)!==owner)return;
-   registrationWindows.delete(job.key);registration?.cancel(job.site);
-   // The session flush can outlive a stop, an account change or a new query date.
-   if(!context.current())return;
-   try{
-    if(owner.confirmed)registrationFinished(owner.confirmed);
-    else if(validQueryDate(job.date))catalogQueue?.request(job.date,[job.site]);
-   }catch(error){operationError(error,'control');}
+  window.on('close',()=>{
+   // Stop before the pending page can submit during the session flush.
+   if(owner.closing)return;
+   owner.closing=true;registration?.cancel(job.site);
   });
  }
  const contents=window.webContents,alive=()=>{if(!allowed()||window.isDestroyed())throw Error('cancelled');};
@@ -400,7 +412,7 @@ async function finishSiteLogin(id){
  if(id==='docple'){const reason=checkDocple();if(reason)return {ok:false,reason};}
  // Registration owns its follow-up for the lecture date. The closed event
  // may run synchronously inside destroy() or after this function returns.
- const registrationClosing=[...registrationWindows.values()].some(owner=>windows.includes(owner.window)&&owner.context.current());
+ const registrationClosing=[...registrationWindows.values()].some(owner=>owner.site===id&&owner.context.current());
  for(const window of windows)if(!window.isDestroyed()){closingWindows.add(window);window.destroy();}
  showControl();
  if(!registrationClosing&&catalog.selected().includes(id))catalogQueue.request(context.date,[id]);
@@ -576,6 +588,7 @@ function hardenSiteWindow(window,id){
     remoteWindows.delete(window);
     manualOwners.delete(window);notify();
     if(siteWindows.get(id)===window)siteWindows.delete(id);
+    registrationWindowClosed(window,id);
     if(!quitting&&!manualOwners.size)showControl();
   });
 }

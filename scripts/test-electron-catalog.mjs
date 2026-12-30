@@ -68,10 +68,10 @@ const login='<form><label>합성 로그인 <input type="password"></label><butto
 
 async function run(){
 await app.whenReady();
-let delayedCatalog;
+let delayedCatalog,delayedApplication;
 for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
  const profile=session.fromPartition(`persist:doctor-glean-pc-${edition.id}-v1-${id}`);
- await profile.protocol.handle('https',request=>{
+ await profile.protocol.handle('https',async request=>{
   const address=new URL(request.url);
   requests.push({site:id,method:request.method,path:address.pathname,page:address.searchParams.get('page')});
   if(id==='doctorville'&&request.method==='POST'&&new URL(request.url).pathname==='/synthetic-registration'){
@@ -82,6 +82,10 @@ for(const id of ['doctorville','keymedi','whodadoc','dtalks','hmp']){
   }
   if(request.method!=='GET')return new Response('not allowed',{status:405});
   if(id==='hmp'&&modes.hmp==='registration-offline')return Response.error();
+  if(id==='hmp'&&delayedApplication){
+   delayedApplication.waiting=true;
+   await delayedApplication.promise;
+  }
   if(id==='hmp'&&modes.hmp==='registration')return new Response(shell(`<div class="area"><div class="top"><span class="date">${today}</span><span class="time">23:59 ~ 23:59</span></div><div class="subject"><strong>합성 한미 신청 강의</strong></div>${hmpRegistered?'<span>신청완료</span>':`<button onclick="event.preventDefault();event.stopPropagation();fetch('/synthetic-hmp-registration',{method:'POST'}).then(()=>this.outerHTML='<span>신청완료</span>')">신청하기</button>`}</div><a href="/logout">로그아웃</a>`),{headers:{'content-type':'text/html; charset=utf-8'}});
   if(id==='dtalks'&&(modes.dtalks==='all-error'||modes.dtalks==='entry-error'&&new URL(request.url).pathname!=='/login.do'))return Response.error();
   if(id==='dtalks'&&modes.dtalks==='calendar')return new Response(shell(`<div class="calendar_wrap"><div class="btn_month_wrap active"><span class="date_txt">${today.slice(0,7).replace('-','.')}</span></div><div class="calendar_box active"><div class="calendar_grid"><div class="day" data-date="${today}"><div class="day_txt">${Number(today.slice(8))}</div><div class="day_box"><div class="time">13:00</div><div class="memo">합성 디톡스 강의</div></div></div></div></div></div>`),{headers:{'content-type':'text/html; charset=utf-8'}});
@@ -730,14 +734,35 @@ try{
  check('a stop during registration close keeps the pending session flush from starting a new read',
   !offlineApplication.ok&&hmpRegistrationPosts===0&&!afterClose.collection.running&&!afterClose.pendingQueries.length&&requests.length===beforeClose);
  modes.hmp='registration';
+ // A native close is asynchronous. The initial GET may complete before
+ // cookies are flushed, but it must not cause a new application click.
+ delayedApplication=Promise.withResolvers();
+ const opening=evaluate(`window.doctorGlean.requestRegistration("catalog",${JSON.stringify(originalKey)})`);
+ const hold=Promise.withResolvers();
+ let saving=false;
+ try{
+  await until(()=>delayedApplication.waiting);
+  const pendingWindow=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control));
+  cookies.flushStore=()=>{saving=true;return hold.promise;};
+  pendingWindow.close();await until(()=>saving);
+  delayedApplication.resolve();
+  const stopped=await opening;
+  check('closing a loading HMP application prevents the original button click before the native window is destroyed',
+   stopped.reason==='cancelled'&&!pendingWindow.isDestroyed()&&hmpRegistrationPosts===0);
+ }finally{cookies.flushStore=flush;hold.resolve();delayedApplication.resolve();delayedApplication=undefined;}
+ await until(async()=>{const s=await state();return BrowserWindow.getAllWindows().length===1&&!s.collection.running&&!s.pendingQueries.length;});
  await evaluate('[...document.querySelectorAll("#lectures article")].find(row=>row.textContent.includes("합성 한미 신청 강의")).querySelector("button").click()');
  await until(async()=>{const s=await state();return !s.registration.active&&Object.values(s.registration.lectures).some(r=>r?.site==='hmp'&&r.state==='confirmed');});
  check('HMP catalog uses its fixed lecture identity and one durable original POST',hmpRegistrationPosts===1&&hmpRegistrationDurable);
  const hmpApplication=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control)),beforeFinish=requests.length;
+ await hmpApplication.webContents.executeJavaScript('void window.open("about:blank")');
+ const popup=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control&&w!==hmpApplication));
  windowMenus.get(hmpApplication).getMenuItemById('finish-registration').click();
  await until(async()=>{const s=await state();return BrowserWindow.getAllWindows().length===1&&!s.collection.running&&!s.pendingQueries.length&&s.automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59');},40000);
  check('fresh HMP enrollment creates a normal unattempted reservation without entering the lecture',(await state()).automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59'&&e.status==='reserved'&&!e.entryAttempted)&&hmpRegistrationPosts===1);
  const followups=requests.slice(beforeFinish).filter(row=>row.site==='hmp');
+ check('HMP enrollment waits for the last site popup to close before the catalog refresh',
+  popup.isDestroyed()&&(await state()).results.hmp.reason!=='manual_view_open');
  check('finishing HMP registration makes one status read and one catalog read with no second submit',
   followups.length===2&&followups.every(row=>row.method==='GET')&&hmpRegistrationPosts===1);
  const nextEntry=(await state()).automation.entries.find(row=>row.site==='hmp'&&row.time==='23:59');
