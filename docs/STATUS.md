@@ -1,8 +1,8 @@
 # PC판 현재 상태와 다음 작업
 
-## preview.66 이후 개발 중 · 실행 권한과 관리 창
+## preview.67 배포 준비 · 실행 권한과 관리 창
 
-공개판은 preview.66, 서명 피드는 preview.65다. 아래 변경은 아직 배포하지 않았다. [자동화 사용 중단 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 계속 유효하다.
+공개판은 preview.66, 서명 피드는 preview.65다. preview.67은 Windows x64 수동 설치용 전체 ZIP과 같은 에디션의 preview.66에서 적용할 작은 패치로 준비한다. [자동화 사용 중단 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 계속 유효하다.
 
 ### 자동 실행과 직접 조회
 
