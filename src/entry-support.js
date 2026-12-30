@@ -2,7 +2,7 @@
 export const automaticEntrySite=site=>['doctorville','medigate','intermd','bluepharm','keymedi','hmp'].includes(site);
 export const retiredAutomaticEntrySite=site=>['docple','whodadoc','dtalks'].includes(site);
 export const hmpLedgerSlot=job=>job.site==='hmp'&&job.hmpRepeatSchema===2?32+job.slot:job.slot;
-export const legacyHmpConsumed=(ledger,job)=>Object.values(ledger.snapshot().jobs).some(r=>r.site==='hmp'&&r.target===job.key&&r.slot===job.slot&&r.dueAt===job.due);
+export const legacyHmpConsumed=(ledger,job)=>ledger.recordedAt('hmp',job.key,job.slot,job.due);
 export const legacyHmpOverlap=(ledger,job)=>job.site==='hmp'&&job.hmpRepeatSchema===2&&job.slot===0&&ledger.entryRecorded(job,0,job.start);
 
 export const medigateCountConfirmed=(site,receipt)=>site==='medigate'&&receipt?.status==='complete'&&receipt.reason==='confirmed';

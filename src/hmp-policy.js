@@ -50,8 +50,7 @@ export function migrateEntryPolicy(row,now,consumed=false){
  if(hmpSchema(job)!==1)return {...job,status:'unknown',nextAt:0,policyClosed:'hmp_schema_unconfirmed'};
  if(job.date!==kstDate(now))return job;
  if(['cancelled','manual_clicked','unknown','clicked','lecture_ended','stopped','automation_paused'].includes(job.status))return job;
- // Reading the ledger can copy the full attempt history. Only a pending
- // legacy reservation for today needs that evidence during migration.
+ // Only a pending legacy reservation for today needs ledger evidence.
  if(job.status!=='reserved'||job.entryAttempted!==false||(typeof consumed==='function'?consumed(row):consumed))
   return {...job,status:'unknown',nextAt:0,policyClosed:'hmp_legacy_execution_unconfirmed'};
  const old=job.hmpAttempts??job.attempts??[],startUsed=job.slot>0||old.some(r=>r?.slot===0||r?.due===job.start);

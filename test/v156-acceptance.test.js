@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {AutomationController} from '../src/automation-controller.js';
 import {EntryRunner} from '../src/entry-runner.js';
 import {WorkflowStore} from '../src/workflow-store.js';
 import {LocalState} from '../src/local-state.js';
@@ -177,6 +178,29 @@ test('v156 actual store migration preserves opaque snapshot, old history and con
  assert.equal(JSON.parse(readFileSync(file)).schemaVersion,2);assert.equal(readFileSync(join(s.root,'migration','identity-state-snapshots','before-entry-policy-v156','workflows-v1.json'),'utf8'),before);
  const h=migrated.entries(date).find(r=>r.key===key),d=migrated.entries(date).find(r=>r.site==='dtalks');assert.equal(h.status,'unknown');assert.equal(h.hmpRepeatSchema,1);assert.equal(h.due,old.due);assert.deepEqual(h.hmpAttempts,old.hmpAttempts);assert.equal(d.status,'cancelled');assert.equal(d.entryAttempted,true);assert.equal(d.slot,1);assert.deepEqual(migrated.entrySites(),['hmp','dtalks']);
  const restarted=new WorkflowStore(file,{now:()=>start+1500000});assert.deepEqual(restarted.entries(date),migrated.entries(date));assert.equal(s.posts,0);
+});
+test('Hanmi migration protects matching old slots without copying the ledger on startup or date rollover',t=>{
+ const s=setup(t),file=join(s.root,'migration','workflows-v1.json'),entries={},due=start+600000;
+ for(const [index,change] of [{},{kind:'capsule'},{slot:0},{dueAt:due+1},{site:'doctorville'}].entries()){
+  const id=String(index).repeat(64),job={...createEntryJob(event,start),key:id,slot:1,due,nextAt:due,deadline:due+90000};
+  delete job.hmpRepeatSchema;delete job.hmpTiming;delete job.hmpAttempts;entries[id]=job;
+  const input={site:'hmp',kind:'entry',target:id,date,slot:1,dueAt:due,deadline:job.deadline,...change};
+  assert.ok(s.ledger.reserve(input,input.dueAt));
+ }
+ const snapshot=s.ledger.snapshot.bind(s.ledger);let copies=0;
+ s.ledger.snapshot=()=>{copies++;return snapshot();};
+ for(const rollover of [false,true]){
+  atomicJson(file,{schemaVersion:1,features:s.store.features(),entrySites:['hmp'],days:{},entries});
+  s.set(start+900000-(rollover?86400000:0));
+  const controller=new AutomationController({file,ledger:s.ledger,now:s.now});
+  try{
+   if(rollover){s.set(start+900000);controller.entry.due();}
+   const migrated=controller.store.entries(date);
+   assert.deepEqual(migrated.map(row=>row.status),['unknown','unknown','reserved','reserved','reserved']);
+   assert.deepEqual(migrated.map(row=>row.due),[due,due,start+1500000,start+1500000,start+1500000]);
+  }finally{controller.close();}
+ }
+ assert.equal(copies,0);
 });
 test('checking upcoming lectures consults legacy attempts only when a pending HMP row becomes current',t=>{
  const s=setup(t);

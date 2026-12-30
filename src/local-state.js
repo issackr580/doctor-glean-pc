@@ -124,6 +124,15 @@ export class LocalState{
     const row=this.#data.jobs[keyOf({site:job.site,kind:'entry',date:job.date,target:job.key,slot})];
     return !!row&&(dueAt===undefined||row.dueAt===dueAt);
   }
+  // Legacy reservations matched any kind by site, target, slot and due time.
+  // Every valid ledger row uses the Korean date of its due time.
+  recordedAt(site,target,slot,dueAt){
+    const date=kstDate(dueAt);
+    for(const kind of KINDS){
+      if(this.#data.jobs[keyOf({site,kind,date,target,slot})]?.dueAt===dueAt)return true;
+    }
+    return false;
+  }
   releaseUnexecuted(ticket,executed){
     const row=this.#data.jobs[ticket?.key];
     if(this.#failed||executed!==false||!row||row.state!=='attempting'||row.epoch!==ticket.epoch)return false;
