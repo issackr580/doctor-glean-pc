@@ -1,8 +1,8 @@
 # PC판 현재 상태와 다음 작업
 
-## preview.67 배포 준비 · 실행 권한과 관리 창
+## [preview.67](releases/0.1.0-preview.67.md) · 실행 권한과 관리 창
 
-공개판은 preview.66, 서명 피드는 preview.65다. preview.67은 Windows x64 수동 설치용 전체 ZIP과 같은 에디션의 preview.66에서 적용할 작은 패치로 준비한다. [자동화 사용 중단 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 계속 유효하다.
+[일반 배포용](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-v0.1.0-preview.67)은 공개 사전 릴리스, [개발자용](https://github.com/issackr580/doctor-glean-pc/releases/tag/untagged-5884fe2228facec1d1fd)은 협업자 전용 Draft다. 같은 에디션 preview.66에서 수동 패치를 적용하거나 Windows x64 전체 ZIP을 사용한다. 서명 피드는 preview.65로 유지한다. [자동화 사용 중단 공지](https://github.com/issackr580/doctor-glean-pc/releases/tag/pc-notice-2026-12-23)는 계속 유효하다.
 
 ### 자동 실행과 직접 조회
 
@@ -110,6 +110,8 @@
 - 밤새 열어 둔 관리 창은 한국 시각 자정에 별도 사이트 접속 없이 날짜와 메모를 갱신한다. 종료된 조회가 진행 중이라는 안내도 지운다.
 
 ### 확인 범위
+
+실행 소스 `2f96720`에서 고정 입력 4개, Node 796건, 구문 검사, Linux Electron 합성 11개 묶음 2,485건이 통과했다. Windows 패키지의 관리 창을 Linux Electron에서 일반판 300건·개발자판 315건 확인했고 두 앱의 공통 업데이트 모듈로 각각 합성 40건을 별도 검사했다. 첨부 파일 12개를 다시 받아 확인했다. 실제 Windows 실행·회원 계정 검증은 남아 있다.
 
 메디게이트 외부 강의창 합성 검사에서 POST 도착과 화면 전환을 구분했다. 이전 250ms 고정 대기에서는 네 번 모두 본문을 보존한 POST가 1회 도착했으나 세 번은 전환이 끝나기 전에 검사했다. 같은 모의 응답으로 지연을 0·350·850·0ms로 바꿔 실제 전환을 최대 5초 기다린 뒤 250ms 동안 중복 여부를 확인하면 네 번 모두 원래 경로와 본문, POST 1회를 확인했다. 앱의 입장 시간 제한은 바꾸지 않았다.
 

@@ -225,3 +225,7 @@ node scripts/build-app-patch.mjs --from=/old/artifact/developer --to=/new/artifa
 ## preview.66 수동 게시 확인
 
 [실행 소스, 재현 빌드, 첨부 파일과 검증 범위](releases/0.1.0-preview.66.md)를 기록했다. 기존 서명 환경을 사용할 수 없어 [서명키가 없는 환경의 수동 배포 절차](UPDATES.md)를 적용했다. 업데이트 피드와 기존 공지를 유지했다.
+
+## preview.67 수동 게시 확인
+
+[실행 소스와 검증 기록](releases/0.1.0-preview.67.md)을 남겼다. 고정 소스의 재현 빌드에서 ZIP 5개의 SHA-256을 대조하고 두 초안에 첨부한 파일 12개를 다시 받아 확인했다. 일회성 검증 작업을 제거했다. 배포용만 공개하고 개발자용은 협업자 전용 Draft로 유지했다. 기존 서명 피드와 자동화 사용 중단 공지를 유지한다.
