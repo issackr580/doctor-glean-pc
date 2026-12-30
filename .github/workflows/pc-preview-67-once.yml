@@ -1,0 +1,214 @@
+name: PC preview.67 · verify draft attachments once
+on:
+  push:
+    branches: [verify/pc-preview-67-artifacts]
+permissions:
+  contents: read
+concurrency:
+  group: pc-67-final
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'issackr580/doctor-glean-pc' && github.actor == 'issackr580' && github.triggering_actor == 'issackr580' && github.event.before == '2f967202216a3ffcc07d7b644d777eddf9b97f92' && github.run_attempt == 1
+    permissions:
+      contents: write
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          ref: 2f967202216a3ffcc07d7b644d777eddf9b97f92
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: previous
+          ref: 13d854fe86a77c94a24560130eb90ea89a00864e
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.19.0
+      - name: Reproduce both Windows editions from fixed source
+        working-directory: source
+        env:
+          DOCTOR_GLEAN_ELECTRON_CACHE: ${{ runner.temp }}/pc-electron-cache
+        run: |
+          set -euo pipefail
+          echo "owner check: $GITHUB_ACTOR - $GITHUB_TRIGGERING_ACTOR"
+          test "$(git rev-parse HEAD)" = 2f967202216a3ffcc07d7b644d777eddf9b97f92
+          test "$(git -C ../previous rev-parse HEAD)" = 13d854fe86a77c94a24560130eb90ea89a00864e
+          test -z "$(git status --porcelain)"
+          test -z "$(git -C ../previous status --porcelain)"
+          node -v; npm -v
+          npm ci --no-audit --no-fund
+          npm ci --prefix ../previous --ignore-scripts --no-audit --no-fund
+          out="$GITHUB_WORKSPACE/output/pc"
+          for ed in distribution developer; do
+            node ../previous/scripts/build-windows-preview.mjs --edition="$ed"
+            npm run build:"$ed"
+            prev="$out/0.1.0-preview.66/$ed"
+            dest="$out/0.1.0-preview.67/$ed"
+            node scripts/build-app-patch.mjs --from="$prev" --to="$dest" --edition="$ed" --output="$dest"
+            (cd "$prev"; sha256sum -c SHA256SUMS.txt)
+            (cd "$dest"; sha256sum -c SHA256SUMS.txt; sha256sum -c PATCH_SHA256SUMS.txt)
+          done
+          npm run source:pack -- --output="$out/0.1.0-preview.67/source"
+          (cd "$out/0.1.0-preview.67/source"; sha256sum -c SOURCE_SHA256SUMS.txt)
+          test -z "$(git status --porcelain)"
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json,zipfile,stat
+          root=Path('../output/pc')
+          baseline={'distribution':'8117e69c7d4b061cac8d7cc5d608a4573e6abc499108f6f7f51faa75366d86f1','developer':'dbe4c26a6638442504dbcb98a2103e8352759b603c75b6695ed718d37964b372'}
+          for ed in ('distribution','developer','source'):
+              folder=root/'0.1.0-preview.67'/ed
+              is_src=ed=='source'
+              read=lambda path:json.loads(path.read_text())
+              info=read(folder/('SOURCE_VERIFICATION.json' if is_src else 'BUILD_VERIFICATION.json'))
+              assert info['sourceCommit']=='2f967202216a3ffcc07d7b644d777eddf9b97f92' and info['version']=='0.1.0-preview.67' and info['workingTreeClean']
+              if not is_src:
+                  old=read(root/'0.1.0-preview.66'/ed/'BUILD_VERIFICATION.json')
+                  assert old['zip']==baseline[ed] and old['sourceCommit']=='13d854fe86a77c94a24560130eb90ea89a00864e'
+                  assert info['edition']==ed and info['electronVersion']=='45.0.0' and info['applicationId']==old['applicationId']
+                  assert info['dataDirectory']==old['dataDirectory'] and info['executable']==old['executable']
+              for z in sorted(folder.glob('*.zip')):
+                  with z.open('rb') as fp:sha=hashlib.file_digest(fp,'sha256').hexdigest()
+                  print('ZIP66',ed,z.name,z.stat().st_size,sha,flush=True)
+                  with zipfile.ZipFile(z) as archive:
+                      items={}
+                      for i in archive.infolist():
+                          p=Path(i.filename)
+                          assert p.parts[0]==z.stem and '..' not in p.parts and not stat.S_ISLNK(i.external_attr>>16)
+                          if i.is_dir():continue
+                          name='/'.join(p.parts[1:])
+                          assert name and name not in items
+                          items[name]=hashlib.sha256(archive.read(i)).hexdigest()
+                      if is_src:
+                          meta=json.loads(archive.read(z.stem+'/SOURCE_MANIFEST.json'))
+                          assert meta['sourceCommit']==info['sourceCommit']
+                          del items['SOURCE_MANIFEST.json']
+                          assert items==info['files'] and sha==info['sha256']
+                          print('SOURCE_FILES',len(items))
+                      elif '-patch-' in z.name:
+                          manifest=json.loads(archive.read(z.stem+'/PATCH_MANIFEST.json'))
+                          assert manifest['appFiles']=={k:v for k,v in info['files'].items() if k.startswith('resources/app/')}
+                          assert all(items[k]==v for k,v in manifest['appFiles'].items())
+                          assert manifest['runtimeFingerprints']=={k:v for k,v in old['files'].items() if not k.startswith('resources/app/') and k!='실행안내.txt'}
+                          assert manifest['fromVersion']==old['version'] and manifest['toVersion']==info['version']
+                          print('PATCH_FILES',ed,len(manifest['appFiles']),len(manifest['runtimeFingerprints']))
+                      else:
+                          assert items==info['files'] and sha==info['zip']
+                          assert ('resources/app/src/preload-developer.cjs' in items)==(ed=='developer')
+                          assert 'resources/app/src/resume-selection.js' in items
+                          assert '선택 재개' in archive.read(z.stem+'/실행안내.txt').decode()
+          PY
+          node --input-type=module <<'JS'
+          import {readFileSync,readdirSync} from 'node:fs';
+          import {join,resolve} from 'node:path';
+          import assert from 'node:assert/strict';
+          for(const edition of ['distribution','developer']){
+           const d=resolve('../output/pc/0.1.0-preview.67',edition),base=resolve('../output/pc/0.1.0-preview.66',edition);
+           const prev=join(base,readdirSync(base).find(n=>n.endsWith('windows-x64')));
+           const {validateInstallation,validatePatch}=await import(join(prev,'resources/app/src/update-package.js'));
+           const p=JSON.parse(readFileSync(join(d,'PATCH_VERIFICATION.json')));
+           const bytes=readFileSync(join(d,p.zip)),target={edition,version:p.toVersion,sourceCommit:'2f967202216a3ffcc07d7b644d777eddf9b97f92',compatibleVersions:[p.fromVersion],patch:{size:p.bytes,sha256:p.sha256}};
+           const ctx={currentVersion:p.fromVersion,electronVersion:p.electronVersion};
+           const {manifest}=validatePatch(bytes,target,ctx);
+           assert.throws(()=>validatePatch(bytes,{...target,edition:edition==='distribution'?'developer':'distribution'},ctx));
+           assert.equal(validateInstallation(prev,{appPath:join(prev,'resources/app'),executable:join(prev,manifest.requiredExecutable),edition,electronVersion:p.electronVersion},manifest),prev);
+           console.log('PATCH_COMPAT',edition,p.fromVersion,p.toVersion);
+          }
+          JS
+      - name: Check the five preverified digests, stage two private drafts and verify downloads
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,json,hashlib,subprocess,zipfile,sys,time
+          from pathlib import Path
+          from urllib.parse import quote
+          R='issackr580/doctor-glean-pc'
+          BASE='https://github.com/'+R
+          S='2f967202216a3ffcc07d7b644d777eddf9b97f92'
+          V='0.1.0-preview.67'
+          PREFIX={'distribution':'pc-v','developer':'pc-developer-v'}
+          TAGS={e:p+V for e,p in PREFIX.items()}
+          assert os.environ['GITHUB_REPOSITORY']==R and os.environ['GITHUB_ACTOR']=='issackr580' and os.environ['GITHUB_TRIGGERING_ACTOR']=='issackr580'
+          assert os.environ['GITHUB_RUN_ATTEMPT']=='1'
+          def api(path,body=None,method='POST'):
+              cmd=['gh','api','repos/'+R+'/'+path]
+              if body is not None:cmd+=['--method',method,'--input','-']
+              return json.loads(subprocess.check_output(cmd,input=json.dumps(body) if body is not None else None,text=True,timeout=90))
+          def sha(f):
+              with f.open('rb') as fp:return hashlib.file_digest(fp,'sha256').hexdigest()
+          def check_release(x,e,draft=True):
+              assert x['draft'] is draft and x['prerelease'] and x['tag_name']==TAGS[e] and x['target_commitish']==S
+              assert x['url'].startswith('https://api.github.com/repos/'+R+'/releases/')
+              assert x['html_url'].startswith(BASE+'/releases/tag/')
+          def release(e,id,draft=True):
+              x=api(f'releases/{id}')
+              check_release(x,e,draft)
+              return x
+          def readback(a,ed,expected):
+              assert a['state']=='uploaded' and a['digest']=='sha256:'+expected[0] and a['size']==expected[1]
+              target=Path(os.environ['RUNNER_TEMP'])/('verified-'+ed+'-'+a['name'])
+              for attempt in range(3):
+                  with target.open('wb') as fp:
+                      result=subprocess.run(['gh','api','repos/'+R+'/releases/assets/'+str(a['id']),'-H','Accept: application/octet-stream'],stdout=fp,timeout=240)
+                  if not result.returncode and target.stat().st_size==expected[1] and sha(target)==expected[0]:break
+                  time.sleep(2)
+              else:raise RuntimeError('download did not match '+a['name'])
+              if a['name'].endswith('.zip'):
+                  with zipfile.ZipFile(target) as archive:
+                      assert archive.testzip() is None
+                      if '-patch-' in a['name']:
+                          manifest=json.loads(archive.read(Path(a['name']).stem+'/PATCH_MANIFEST.json'))
+                          assert manifest['edition']==ed and manifest['toVersion']==V and manifest['fromVersion']=='0.1.0-preview.66'
+                      if '-source-' not in a['name']:
+                          meta=json.loads(archive.read(Path(a['name']).stem+'/resources/app/package.json'))
+                          assert meta['sourceCommit']==S and meta['version']==V and meta['doctorGleanEdition']==ed
+                      else:assert ed=='distribution' and json.loads(archive.read(Path(a['name']).stem+'/SOURCE_MANIFEST.json'))['sourceCommit']==S
+              print('READBACK',ed,a['name'],a['size'],expected[0],flush=True)
+
+          IDS={'distribution': 503435773, 'developer': 503435796}
+          ASSETS={'distribution': {'doctor-glean-pc-patch-v0.1.0-preview.66-to-v0.1.0-preview.67-windows-x64.zip': ['97b53d62bdbe4f9ac2ff3ecd78fa6f346b458ed3129040a45af1b2f67e9d0e81', 690016], 'doctor-glean-pc-v0.1.0-preview.67-windows-x64.zip': ['c241ab75cc541aea2d4b82b65fe4ed5860d5ae2912e5b1983c5ff1c46ce6cc9e', 158814660], 'SHA256SUMS.txt': ['fe5ae662002e5d5ec8b72ed565bd5d5f4c5f712da74b36e95fa17d637bcedc87', 116], 'PATCH_SHA256SUMS.txt': ['835b1eeed6a22f76c6493e3468d52c7a14df542ceda98b5e5819b2736dd38952', 143], 'doctor-glean-pc-source-v0.1.0-preview.67.zip': ['33811adbc1580c78f572c64d773c40efb407c6cc5dd03550a8b460ced9fc985d', 1408410], 'SOURCE_SHA256SUMS.txt': ['9064e1ccf2cf36565f41e09b882e07e205449d01ec5660191afae2982bae7160', 111], 'RELEASE_NOTES.txt': ['9816f3924b657047865f796fcdce5c499d97de714b4f4c102460e225b9cfecdc', 3216]}, 'developer': {'doctor-glean-pc-developer-patch-v0.1.0-preview.66-to-v0.1.0-preview.67-windows-x64.zip': ['8ae7ad05ac148b6a22f544950b6728c87fb4b8c20b09df6e28f7ff15dffa8bbc', 710661], 'doctor-glean-pc-developer-v0.1.0-preview.67-windows-x64.zip': ['48daced88e1b60025b9b2081e7845db77f1c3bf7074adde94af346c22720a06b', 158836394], 'SHA256SUMS.txt': ['e15c71091deeb8132fff6e337885f22ee79474938db7be3d23af25ee0a0251a3', 126], 'PATCH_SHA256SUMS.txt': ['bbcd3528e5a93a565f5a00d795e458d438e47a75252a31d128a3bbab98361f19', 153], 'RELEASE_NOTES.txt': ['12dd828029cff39ea7b2077e1b0db4ea6b8055e2ba2cb93191753acc5baf0f1f', 3147]}}
+          assert api('pulls/183')['head']['sha']==S and api('commits/'+S)['sha']==S
+          assert api('releases/tags/pc-notice-2026-12-23')['draft'] is False
+          assert api('releases/tags/pc-v0.1.0-preview.66')['target_commitish']=='13d854fe86a77c94a24560130eb90ea89a00864e'
+          dist=Path('../output/pc')/V
+          exports={}
+          for ed in TAGS:
+              item=release(ed, IDS[ed])
+              assert 'pc-notice-2026-12-23' in item['body'] and '패치안내.txt' in item['body']
+              folder=dist/ed
+              (folder/'RELEASE_NOTES.txt').write_text(item['body'])
+              files=sorted(folder.glob('*.zip'))+[folder/n for n in ['SHA256SUMS.txt','PATCH_SHA256SUMS.txt','RELEASE_NOTES.txt']]
+              if ed=='distribution':
+                  files.extend([*(dist/'source').glob('*.zip'), dist/'source/SOURCE_SHA256SUMS.txt'])
+              assert len(files)==(5 if ed=='developer' else 7)
+              assert {f.name:[sha(f),f.stat().st_size] for f in files}==ASSETS[ed]
+              for f in files:
+                  if f.suffix=='.zip':
+                      assert ('-developer-' in f.name)==(ed=='developer')
+                      print('MATCH',ed,f.name,sha(f),flush=True)
+              exports[ed]=files
+          for ed in ('developer','distribution'):
+              rid=IDS[ed]
+              for f in exports[ed]:
+                  item=release(ed,rid)
+                  existing={a['name']:a for a in item['assets']}
+                  assert not set(existing)-set(ASSETS[ed])
+                  if f.name in existing:
+                      a=existing[f.name]
+                      assert a['state']=='uploaded' and [a['digest'].split(':')[-1],a['size']]==ASSETS[ed][f.name]
+                      continue
+                  url=f"https://uploads.github.com/repos/{R}/releases/{rid}/assets?name={quote(f.name,safe='')}"
+                  subprocess.run(['gh','api',url,'--method','POST','-H','Content-Type: application/octet-stream','--input',str(f),'--jq','.name'],check=True,timeout=240)
+              item=release(ed,rid)
+              assert len(item['assets'])==len(ASSETS[ed]) and {a['name'] for a in item['assets']}==set(ASSETS[ed])
+              for a in item['assets']:readback(a,ed,ASSETS[ed][a['name']])
+              print('PC67_DRAFT_VERIFIED',ed,rid,len(item['assets']),flush=True)
+          PY
