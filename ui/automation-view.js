@@ -210,9 +210,9 @@ export function renderAutomation(state,api,perform){
    for(const attempt of job.attempts??[])content.append(el('p',clock(attempt.due)+' · '+(LABELS[attempt.status]??'확인 필요')+(attempt.playback?' · '+playback[attempt.playback]:''),'muted'));
   }
   const actions=el('div',undefined,'query-controls');
-  const entryButton=(label,action)=>button(label,action,job.key,job.date,job.time,job.slot,job.entryOwner);
-  if(canRegisterEntry(job)&&api.requestRegistration){const apply=entryButton(registrationButtonLabel(state.registration?.entries[job.key]),()=>perform(()=>api.requestRegistration('entry',job.key),registrationReplyLabel));apply.disabled=!!state.registration?.active||!!a.active||state.collection.running||!!state.credentials?.active||state.registration?.storageUnavailable===true;actions.append(apply);}
-  if(api.preflightEntry&&canPreflightEntry(job)){const check=entryButton('사전 검사 · 클릭 없음',()=>perform(()=>api.preflightEntry(job.key),'읽기 전용 사전 검사를 마쳤어요. 실제 입장·적립 성공은 별도 확인해 주세요.'));check.disabled=!!a.active||state.collection.running||!!state.credentials?.active;actions.append(check);}
+  const entryButton=(label,action)=>button(label,action,job.key,job.date,job.time,job.slot,job.actions?.scope);
+  if(canRegisterEntry(job)&&api.requestRegistration){const apply=entryButton(registrationButtonLabel(registration),()=>perform(()=>api.requestRegistration('entry',job.key,job.actions?.scope,!!registration),registrationReplyLabel));apply.disabled=!!state.registration?.active||!!a.active||state.collection.running||!!state.credentials?.active||state.registration?.storageUnavailable===true;actions.append(apply);}
+  if(api.preflightEntry&&canPreflightEntry(job)){const check=entryButton('사전 검사 · 클릭 없음',()=>perform(()=>api.preflightEntry(job.key,job.actions?.scope),'읽기 전용 사전 검사를 마쳤어요. 실제 입장·적립 성공은 별도 확인해 주세요.'));check.disabled=!!a.active||state.collection.running||!!state.credentials?.active;actions.append(check);}
   if(job.actions){
    const {scope,manual,retry}=job.actions;
    const edit=(label,apply,message)=>actions.append(button(label,()=>perform(()=>apply(job.key,scope),

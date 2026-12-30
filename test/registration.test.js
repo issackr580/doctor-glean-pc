@@ -3,13 +3,29 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {RegistrationController,RegistrationStore,registrationTarget,registrationKey} from '../src/registration.js';
+import {RegistrationController,RegistrationStore,registrationTarget,registrationKey,catalogRegistrationOffers} from '../src/registration.js';
 import {LocalState} from '../src/local-state.js';
 import {WorkflowStore} from '../src/workflow-store.js';
 import {EntryRunner} from '../src/entry-runner.js';
 import {kstDate,kstInstant} from '../src/schedule.js';
 import {atomicJson} from '../src/atomic-json.js';
 import {canRegisterEntry,registrationReplyLabel} from '../src/execution-presentation.js';
+test('application controls expire independently of durable registration history',t=>{
+ const {target,store}=setup(t);
+ const event={...target,id:'a'.repeat(64),lectureIdentity:{id:'72'}};
+ const result={site:'hmp',date:event.date,status:'review',checkedAt:100,events:[event]};
+ const [offer]=catalogRegistrationOffers(result,1,0);
+ const replacement={...event,lectureIdentity:{id:'73'}};
+ for(const next of [catalogRegistrationOffers(result,1,1),catalogRegistrationOffers(result,2,0),
+  catalogRegistrationOffers({...result,checkedAt:101},1,0),catalogRegistrationOffers({...result,events:[replacement]},1,0)]){
+  assert.equal(next.length,1);assert.notEqual(next[0].key,offer.key);
+ }
+ for(const change of [{pending:true},{stale:true},{events:[event,replacement]},{events:[{...event,lectureEnded:true}]}]){
+  assert.deepEqual(catalogRegistrationOffers({...result,...change},1,0),[]);
+ }
+ store.reserve(event,Date.now());
+ assert.equal(store.reserve(replacement,Date.now()),false);
+});
 function setup(t,{commit,inspect,statusAfter='registered'}={}){
  const root=mkdtempSync(join(tmpdir(),'pc-registration-'));t.after(()=>rmSync(root,{recursive:true,force:true}));let now=kstInstant(kstDate(),'09:00'),clicks=0,hidden=0,visible=0,confirmed=0,clicked=false;
  const target={key:'a'.repeat(64),site:'hmp',date:kstDate(),time:'13:00',title:'Synthetic registration',registrationStatus:'not_registered'},store=new RegistrationStore(join(root,'registration.json'),{commit});
@@ -25,6 +41,22 @@ test('explicit registration is durable before one native handler and rechecking 
  const s=setup(t);const first=await s.controller.request('catalog',s.target.key);assert.equal(first.status,'confirmed');assert.equal(s.counts().clicks,1);
  const second=await s.controller.request('entry',s.target.key);assert.equal(second.status,'confirmed');assert.equal(s.counts().clicks,1);assert.equal(s.counts().hidden,1);assert.equal(s.counts().visible,1);
  const reopened=new RegistrationStore(join(s.root,'registration.json'));assert.equal(reopened.status(s.target).state,'confirmed');assert.equal(reopened.status(s.target).attempted,true);assert.doesNotMatch(readFileSync(join(s.root,'registration.json'),'utf8'),/Synthetic|https:|title|password|cookie|url/);
+});
+test('a replaced entry cannot apply or confirm after inspection, including a status check with no local record',async t=>{
+ for(const readOnly of [false,true]){
+  let active=true;
+  const s=setup(t,{inspect:()=>{
+   active=false;
+   if(readOnly)return {status:'registered',targetMatched:true};
+  }});
+  const options={readOnly,current:()=>active};
+  const first=await s.controller.request('entry',s.target.key,options);
+  assert.equal(first.reason,'cancelled');
+  const second=await s.controller.request('entry',s.target.key,options);
+  assert.equal(second.reason,'entry_changed');
+  assert.deepEqual(s.counts(),{clicks:0,hidden:+readOnly,visible:+!readOnly,confirmed:0});
+  assert.equal(s.store.status(s.target),undefined);
+ }
 });
 test('a click without a fresh registered marker stays unconfirmed after restart',async t=>{
  const s=setup(t,{statusAfter:'registration_ready'});assert.equal((await s.controller.request('entry',s.target.key)).status,'requested');assert.equal(s.store.status(s.target).state,'unknown');s.controller.store=new RegistrationStore(join(s.root,'registration.json'));assert.equal((await s.controller.request('catalog',s.target.key)).status,'unconfirmed');assert.equal(s.counts().clicks,1);

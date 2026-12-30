@@ -48,7 +48,7 @@ import {RuntimeFaults,faultNotice} from './runtime-faults.js';
 import {PcUpdater} from './update-manager.js';
 import {downloadPrivateUpdate,registerPrivateUpdateInstaller} from './private-update.js';
 import {electronPatchDownload} from './update-electron-download.js';
-import {RegistrationController,RegistrationStore,registrationKey} from './registration.js';
+import {RegistrationController,RegistrationStore,registrationKey,catalogRegistrationOffers} from './registration.js';
 import {pcEntryPage,pcEntrySource} from './entry-page.js';
 import {doctorvilleDetailNavigation} from './automation-policy.js';
 import {boundedWork,waitFor} from './async-work.js';
@@ -231,8 +231,13 @@ function diagnosticSnapshot(){
 function registrationState(results){
  if(!registration)return undefined;
  const entries={},lectures={},lectureKeys={};for(const job of automation?.store.entries()??[])entries[job.key]=registration.store.status(job);
- for(const row of Object.values(results))for(const event of row.events){lectures[event.id]=registration.store.status(event);if(event.site==='hmp')lectureKeys[event.id]=registrationKey(event);}
+ for(const row of Object.values(results))for(const event of row.events)lectures[event.id]=registration.store.status(event);
+ for(const {event,key} of currentCatalogOffers(results.hmp))lectureKeys[event.id]=key;
  return {active:registration.active?.job.site??'',storageUnavailable:registration.store.failed,entries,lectures,lectureKeys};
+}
+function currentCatalogOffers(row){
+ if(!row||row.date!==viewDate||!catalog.selected().includes('hmp')||catalogQueue.updating(viewDate,['hmp']))return [];
+ return catalogRegistrationOffers(row,catalogSelectionEpoch,credentials.vault.epoch('hmp'));
 }
 function registrationFinished(target){
  if(quitting)return;
@@ -896,9 +901,15 @@ function ipc(){
   for(const action of ['cancel','retry','manual']){
    registerIPC('pc:entry-'+action,(key,scope)=>automation.entry.controlAction(key,scope,action)?{ok:true}:{ok:false,reason:'entry_changed'});
   }
-  registerIPC('pc:entry-preflight',key=>automation.preflightEntry(key));
+  registerIPC('pc:entry-preflight',(key,scope)=>automation.entry.currentAction(key,scope)?
+   automation.preflightEntry(key):{ok:false,reason:'entry_changed'});
   registerIPC('pc:entry-preflight-upcoming',()=>automation.preflightUpcoming());
-  registerIPC('pc:registration-request',(source,key)=>registration.request(source,key));
+  registerIPC('pc:registration-request',(source,key,scope,readOnly)=>{
+   if(typeof readOnly!=='boolean')return {ok:false,reason:'invalid_registration'};
+   const current=source==='entry'?()=>!!automation.entry.currentAction(key,scope):
+    ()=>currentCatalogOffers(catalog.view(viewDate).results.hmp).some(offer=>offer.key===key);
+   return registration.request(source,key,{readOnly,current});
+  });
   registerIPC('pc:doctorville-application',openDoctorvilleApplication);
   registerIPC('pc:doctorville-applications-refresh',()=>{
    if(!validQueryDate(viewDate)||!catalog.selected().includes('doctorville'))return {ok:false};
@@ -1080,7 +1091,7 @@ else{
       registration=new RegistrationController({store:new RegistrationStore(join(dataDirectory,'registration-attempts-v1.json')),
        resolve:(source,key)=>{
         if(source==='entry'){const job=automation.entry.entriesForDisplay().find(row=>row.key===key);return canRegisterEntry(job)?job:null;}
-        const rows=Object.values(catalog.view(viewDate).results).filter(row=>!row.stale&&['ok','review'].includes(row.status)).flatMap(row=>row.events).filter(event=>event.site==='hmp'&&registrationKey(event)===key&&event.registrationStatus==='not_registered');return rows.length===1?rows[0]:null;
+        return currentCatalogOffers(catalog.view(viewDate).results.hmp).find(offer=>offer.key===key)?.event??null;
        },createPage:createRegistrationPage,readContext:loginReadContext,
        createInspectionPage:(job,signal)=>{
         const page=new AutomationPage(job.site,signal,prepareSession(job.site),{traffic:workerTraffic(job.site,signal)});return {get url(){return page.url;},get version(){return page.version;},load:url=>page.load(url),ready:()=>page.ready(),call:(target,mode)=>{if(mode!=='inspect')throw Error('policy_rejected');return page.call('pc-registration.js',[target,'inspect']);},close:()=>page.close()};

@@ -150,15 +150,20 @@ test('contradictory attempt evidence excludes only the affected occurrence from 
  }
 });
 test('an old control action cannot edit another account, worker or time slot with the same reservation key',t=>{
- for(const change of ['account','owner','time']){
+ for(const change of ['account','owner','time','title']){
   const s=setup(t);let epoch=0;
+  if(change==='title')s.event.url='https://new.medigate.net/symposium/847';
   const runner=reserve(s,{contextEpoch:()=>epoch}),[job]=s.store.entries();
   s.store.updateEntry(job.key,{status:'network'});
   const [before]=runner.entriesForDisplay();
+  assert.match(before.actions.scope,/^[a-f0-9]{64}$/);
+  assert.ok(runner.currentAction(job.key,before.actions.scope));
   if(change==='account')epoch++;
+  if(change==='title')s.store.updateEntry(job.key,{title:'변경한 합성 강의'});
   if(change==='owner')s.store.updateEntry(job.key,{entryOwner:'c'.repeat(32)});
   if(change==='time')s.store.updateEntry(job.key,{time:'13:10',start:job.start+600000,due:job.due+600000,deadline:job.deadline+600000});
   const unchanged=s.store.entries();
+  assert.equal(runner.currentAction(job.key,before.actions.scope),undefined,change);
   for(const action of ['cancel','manual','retry'])assert.equal(runner.controlAction(job.key,before.actions.scope,action),false,change);
   assert.deepEqual(s.store.entries(),unchanged);
   const [current]=runner.entriesForDisplay();

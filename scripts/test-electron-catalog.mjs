@@ -610,13 +610,21 @@ try{
  await evaluate('document.getElementById("copy-memo").click()');
  modes.doctorville='entry-ready';
  const entryBefore=(await state()).automation.entries.find(row=>row.key===seededKey);
- const preflight=await evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');
+ const entryScope=async()=>(await state()).automation.entries.find(row=>row.key===seededKey).actions.scope;
+ const preflightEntry=scope=>evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+','+JSON.stringify(scope)+')');
+ const requestEntry=(scope,readOnly)=>evaluate('window.doctorGlean.requestRegistration("entry",'+JSON.stringify(seededKey)+','+JSON.stringify(scope)+','+readOnly+')');
+ const oldScope=await entryScope(),beforeEntryAccountChange=requests.length;
+ await evaluate('window.doctorGlean.removeCredential("doctorville")');
+ check('stale entry actions cannot load a new account or submit a registration',
+  oldScope!==await entryScope()&&(await preflightEntry(oldScope)).reason==='entry_changed'&&
+  (await requestEntry(oldScope,false)).reason==='entry_changed'&&requests.length===beforeEntryAccountChange&&BrowserWindow.getAllWindows().length===1);
+ const preflight=await preflightEntry(await entryScope());
  const checked=(await state()).automation.entries.find(row=>row.key===seededKey);
  check('real control IPC provides a read-only entry preflight',preflight.ok&&checked.preflight?.status==='complete'&&!checked.preflight.attempted);
  check('preflight preserves the reservation and never dispatches its provider button',checked.status===entryBefore.status&&checked.attempts.length===0&&requests.every(request=>request.method==='GET'));
  check('control shows entry evidence and the read-only inspection result',await evaluate('document.getElementById("entry-results").textContent.includes("실제 클릭 없음")'));
  check('control shows the previous and verified start without replacing execution evidence',await evaluate('document.getElementById("entry-results").textContent.includes("23:40 → 23:50 · 예약 갱신")'));
- modes.doctorville='login';await evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');
+ modes.doctorville='login';await preflightEntry(await entryScope());
  check('preflight reports login need without credential submission',(await state()).automation.entries.find(row=>row.key===seededKey).preflight.status==='login'&&requests.every(request=>request.method==='GET'));
  modes.doctorville='normal';
  check('control separates retained clicks from this app session',await evaluate('document.getElementById("entry-results").textContent.includes("이번 프로그램 실행 후 PC 클릭 0회 · 시작 전 기록 5회")'));
@@ -624,7 +632,7 @@ try{
   const before=(await state()).automation,original=before.entries.find(job=>job.key===seededKey).preflight;
   const firstRequest=requests.length;
   delayedCatalog=Promise.withResolvers();
-  const pending=evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');
+  const pending=preflightEntry(await entryScope());
   try{
    await until(()=>delayedCatalog.waiting);
    await evaluate('window.doctorGlean.setEntrySites([])');
@@ -751,19 +759,22 @@ try{
  await evaluate('window.doctorGlean.setDate('+JSON.stringify(tomorrow)+')');
  control.close();check('closing control retains resident app',!control.isDestroyed());
  check('synthetic protocol only made catalog GET requests',requests.every(request=>request.method==='GET'));
- control.show();modes.doctorville='registration';await evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');
+ control.show();modes.doctorville='registration';await preflightEntry(await entryScope());
  await until(()=>evaluate('[...document.querySelectorAll("#entry-results button")].some(b=>b.textContent==="신청하기")'));
  check('missing registration exposes a real control action',(await state()).automation.entries.find(r=>r.key===seededKey).preflight.status==='not_registered');
  check('registration IPC rejects arbitrary targets before opening a provider',!(await evaluate('window.doctorGlean.requestRegistration("url","https://foreign.invalid/")')).ok&&registrationPostCount===0);
  const entryLedger=()=>existsSync(join(dataDirectory,'state-v1.json'))?readFileSync(join(dataDirectory,'state-v1.json'),'utf8'):null;
  const ledgerBeforeRegistration=entryLedger();
+ const missingStatus=await requestEntry(await entryScope(),true);
+ check('a status check without a previous receipt cannot apply even when an application is offered',
+  missingStatus.status==='unconfirmed'&&registrationPostCount===0&&!(await state()).registration.entries[seededKey]);
  await evaluate('[...document.querySelectorAll("#entry-results button")].find(b=>b.textContent==="신청하기").click()');
  await until(async()=>{const s=await state();return !s.registration.active&&s.registration.entries[seededKey]?.state==='confirmed';});
  const applicationWindow=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control));
  check('explicit application is durable before exactly one native provider POST',registrationPostCount===1&&registrationDurable);
  check('application uses a visible isolated site window',applicationWindow.isVisible()&&await applicationWindow.webContents.executeJavaScript('typeof require==="undefined"&&typeof doctorGlean==="undefined"'));
  check('registration confirmation is not an entry click or a cleared attempt ledger',entryLedger()===ledgerBeforeRegistration&&!(await state()).automation.entries.find(r=>r.key===seededKey).entryAttempted);
- const checkedRegistration=await evaluate('window.doctorGlean.requestRegistration("entry",'+JSON.stringify(seededKey)+')');
+ const checkedRegistration=await requestEntry(await entryScope(),true);
  check('the same application action becomes a read-only status check',checkedRegistration.status==='confirmed'&&registrationPostCount===1);
  const finishRegistration=windowMenus.get(applicationWindow).getMenuItemById('finish-registration');finishRegistration.click();
  await until(async()=>{const s=await state();return BrowserWindow.getAllWindows().length===1&&!s.collection.running&&!s.pendingQueries.length;});
@@ -808,12 +819,25 @@ try{
  }finally{rmdirSync(catalogFile);renameSync(catalogFile+'.old',catalogFile);}
  await collectSite('hmp',today);
  await until(async()=>{const s=await state();return !s.collection.running&&!s.results.hmp.stale&&await evaluate(applicationButton+'?.disabled===false');},40000);
+ const catalogOffer=async()=>{
+  const s=await state(),event=s.results.hmp.events.find(e=>e.registrationStatus==='not_registered');
+  return s.registration.lectureKeys[event.id];
+ };
+ const refreshedOffer=await catalogOffer(),beforeStaleOffer=requests.length;
+ const requestOffer=key=>evaluate('window.doctorGlean.requestRegistration("catalog",'+JSON.stringify(key)+')');
+ check('a replaced listing cannot use an earlier application button',
+  refreshedOffer!==originalKey&&(await requestOffer(originalKey)).reason==='registration_unavailable');
+ await evaluate('window.doctorGlean.removeCredential("hmp")');
+ const currentOffer=await catalogOffer();
+ check('the same listing under a new account rejects the old button before opening a page',
+  currentOffer!==refreshedOffer&&(await requestOffer(refreshedOffer)).reason==='registration_unavailable'&&
+  requests.length===beforeStaleOffer&&hmpRegistrationPosts===0&&BrowserWindow.getAllWindows().length===1);
  check('unregistered HMP catalog offers application before creating an entry reservation',!hmpCatalog.automation.entries.some(e=>e.site==='hmp'&&e.time==='23:59')&&await evaluate('[...document.querySelectorAll("#lectures article")].some(row=>row.textContent.includes("합성 한미 신청 강의")&&[...row.querySelectorAll("button")].some(b=>b.textContent==="신청하기"))'));
  await evaluate('window.doctorGlean.setFeature("entry",true)');
  // Keep the visible, unconfirmed application open, then stop during its
  // native close handler. A late flush cannot grant a new collection.
  modes.hmp='registration-offline';
- const offlineApplication=await evaluate(`window.doctorGlean.requestRegistration("catalog",${JSON.stringify(originalKey)})`);
+ const offlineApplication=await requestOffer(currentOffer);
  const offlineWindow=await until(()=>BrowserWindow.getAllWindows().find(w=>w!==control));
  const cookies=offlineWindow.webContents.session.cookies,flush=cookies.flushStore;
  const started=Promise.withResolvers(),releaseFlush=Promise.withResolvers();
@@ -832,7 +856,7 @@ try{
  // A native close is asynchronous. The initial GET may complete before
  // cookies are flushed, but it must not cause a new application click.
  delayedApplication=Promise.withResolvers();
- const opening=evaluate(`window.doctorGlean.requestRegistration("catalog",${JSON.stringify(originalKey)})`);
+ const opening=requestOffer(await catalogOffer());
  const hold=Promise.withResolvers();
  let saving=false;
  try{
