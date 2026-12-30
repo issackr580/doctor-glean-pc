@@ -42,10 +42,11 @@
           <button id="cancel" type="button" hidden>조회 중지</button>
         </div>
         <div class="agenda-actions">
-          <button id="quick" type="button" title="오늘 강의를 조회하고, 후다닥·종근당은 자동 복구를 허용한 저장 계정의 로그인 상태도 확인해요.">오늘 한 번에 실행</button>
+          <button id="quick" type="button" aria-describedby="quick-scope" title="재개한 강의 조회와 일일 작업을 실행해요. 허용한 출석과 수령도 포함돼요.">오늘 한 번에 실행</button>
           <button id="copy" type="button">간략 목록 복사</button>
         </div>
       </div>
+      <p id="quick-scope" class="muted"></p>
       <p id="progress" role="status" aria-live="polite"></p>
       <section class="agenda-card" aria-labelledby="schedule-title">
         <div class="agenda-columns" aria-hidden="true"><span>시작</span><span>강의</span><span>사이트</span></div>
@@ -99,7 +100,13 @@
         <h3>자동 입장 사이트</h3><div id="entry-sites" class="features"></div><p class="muted">조회 후 오늘 예약을 갱신해요. 클릭·강의창 이동·재생 확인은 각각 기록해요. 한미는 시작·25분에 입장하고, 25분 회차의 명확한 실패 때만 35분에 한 번 더 확인해요. 후다닥·디톡스·닥플은 직접 열기와 조회를 이용할 수 있어요.</p>
       </details>
       <section class="schedule"><h2>오늘 자동 입장 예약·실행</h2><div id="entry-results"></div><p id="lounge-result" class="muted"></p></section>
-      <section class="control section-space"><div class="section-heading"><h2>오늘 출석·퀴즈·브랜드관</h2><button id="daily-check" type="button">상태만 확인</button></div><p id="daily-progress" role="status"></p><div id="daily-selection" class="features"></div><div id="daily-results"></div></section>
+      <section class="control section-space">
+        <div class="section-heading"><h2>오늘 출석·퀴즈·브랜드관</h2><button id="daily-check" type="button" aria-describedby="daily-scope">상태만 확인</button></div>
+        <p id="daily-scope" class="muted">상태 확인은 아래 선택과 관계없이 출석·캡슐·퀴즈를 조회해요. 브랜드관은 제외하고 로그인이나 참여 요청은 제출하지 않아요.</p>
+        <p id="daily-progress" role="status"></p>
+        <div id="daily-selection" class="features"></div>
+        <div id="daily-results"></div>
+      </section>
     </section>
     <section id="panel-sites" role="tabpanel" aria-labelledby="tab-sites" class="app-panel" hidden>
       <h2 class="panel-title">사이트·계정</h2>

@@ -106,6 +106,30 @@ function renderResume(state,api,perform){
   (enabled.length?'재개한 작업 · '+enabled.join(' / '):'현재 실행할 작업이 없습니다.')+' 변경하려면 전체 중지 후 다시 선택하세요.';
 }
 
+const waitWarning='PC 시계 또는 사이트 대기 기록을 확인할 수 없어 자동 요청을 보류했어요.';
+// Resume choices already reflect the current feature and site settings.
+function quickScope(state){
+ if(state.automation.storageUnavailable)return '저장 오류로 한 번에 실행할 수 없어요. 자동 실행 탭에서 복구 방법을 확인해 주세요.';
+ if(state.dataAccess?.allowed===false)return '앱 데이터 사용이 제한되어 한 번에 실행할 수 없어요.';
+ if(state.siteWaitUntrusted)return waitWarning;
+ if(state.paused)return '한 번에 실행하려면 자동 실행 탭에서 강의 조회나 일일 작업을 선택해 재개해 주세요.';
+ const {choices,active}=state.resume;
+ const enabled=choices.filter(row=>active.includes(row.key));
+ const catalogs=enabled.filter(row=>row.key.endsWith(':catalog'));
+ const daily=enabled.filter(row=>state.dailyTasks.some(task=>task.key===row.key));
+ if(!catalogs.length&&!daily.length)return '재개한 작업 중 한 번에 실행할 강의 조회나 일일 작업이 없어요.';
+ const claims=daily.filter(row=>!row.key.endsWith(':quiz'));
+ const quizzes=daily.filter(row=>row.key.endsWith(':quiz'));
+ const sites=new Set([...catalogs,...daily].map(row=>row.site));
+ const logins=enabled.filter(row=>row.key.endsWith(':login')&&sites.has(row.site));
+ const parts=[];
+ if(catalogs.length)parts.push('강의 조회 · '+catalogs.map(row=>row.name).join(', '));
+ if(claims.length)parts.push('자동 출석·수령 가능 · '+claims.map(row=>row.label).join(', '));
+ if(quizzes.length)parts.push(quizzes.map(row=>row.name+' 퀴즈 확인').join(', ')+' (직접 제출)');
+ if(logins.length)parts.push('저장 계정 자동 로그인 가능 · '+logins.map(row=>row.name).join(', '));
+ return '오늘 한 번에 실행 — '+parts.join(' / ');
+}
+
 export function renderAutomation(state,api,perform){
  const a=state.automation;if(!a)return;
  const features=document.getElementById('standard-features');
@@ -113,6 +137,9 @@ export function renderAutomation(state,api,perform){
   const row=el('label',undefined,'feature');const check=document.createElement('input');check.type='checkbox';check.checked=a.features[key];check.onchange=()=>perform(()=>api.setFeature(key,check.checked),'자동 실행 기능 설정을 저장했어요.');row.append(check,document.createTextNode(label));return row;
  }));
  renderResume(state,api,perform);
+ const scope=quickScope(state);
+ document.getElementById('quick-scope').textContent=scope;
+ document.getElementById('quick').title=scope;
  const entrySites=document.getElementById('entry-sites');
  const sites=checkboxSelection(entrySites,a.automaticEntrySites,ids=>api.setEntrySites(ids));
  entrySites.replaceChildren(...state.sites.filter(site=>['doctorville','medigate','intermd','bluepharm','keymedi','hmp','docple','whodadoc','dtalks'].includes(site.id)).map(site=>{
@@ -121,7 +148,10 @@ export function renderAutomation(state,api,perform){
   if(!check.disabled)check.onchange=()=>perform(()=>sites.change(site.id,check.checked),'자동 입장 사이트를 저장했어요.');
   label.append(check,document.createTextNode(site.name+(check.disabled?' · 자동 입장 중단 · 직접 이용 가능':'')+(site.id==='hmp'?' · 시작·25분, 실패 확인 시 35분':'')+(check.checked&&!site.selected?' · 강의 조회 선택·갱신 필요':'')));return label;
  }));
- document.getElementById('automation-state').textContent=a.storageUnavailable?'설정을 저장하지 못했어요. 위의 복구 안내를 확인해 주세요.':state.dataAccess?.allowed===false?'앱 데이터 사용이 제한되어 예약·수동 조회·업데이트를 보류하고 있어요.':state.paused?'자동 실행 중지됨 · 상태 확인과 수동 조회는 사용할 수 있어요.':a.active?'작업 중 · '+({daily:'출석·퀴즈·브랜드관',entry:'자동 입장',prepare:'한미 입장 준비',lounge:'닥터라운지',preflight:'예약 사전 검사 · 클릭 없음',survey:'설문 개시 확인',survey_reminder:'설문 마감 알림 확인',schedule:'예약 일정 확인 · 클릭 없음'})[a.active]:'자동 실행 허용됨 · 체크한 기능만 실행해요.';
+ document.getElementById('automation-state').textContent=a.storageUnavailable?'설정을 저장하지 못했어요. 위의 복구 안내를 확인해 주세요.':
+  state.dataAccess?.allowed===false?'앱 데이터 사용이 제한되어 예약·수동 조회·업데이트를 보류하고 있어요.':
+  state.siteWaitUntrusted?waitWarning:state.paused?'자동 실행 중지됨 · 상태 확인과 수동 조회는 사용할 수 있어요.':
+  a.active?'작업 중 · '+({daily:'출석·퀴즈·브랜드관',entry:'자동 입장',prepare:'한미 입장 준비',lounge:'닥터라운지',preflight:'예약 사전 검사 · 클릭 없음',survey:'설문 개시 확인',survey_reminder:'설문 마감 알림 확인',schedule:'예약 일정 확인 · 클릭 없음'})[a.active]:'자동 실행 허용됨 · 체크한 기능만 실행해요.';
  document.getElementById('daily-progress').textContent=a.daily.running?(a.daily.readOnly?'상태만 확인 · 제출 없음 · ':'자동 기능 확인 · ')+a.daily.progress:a.queuedDaily.length?'현재 작업을 마치면 출석·퀴즈를 확인해요.':a.daily.readOnly===true?'최근 상태 확인 종료 · 로그인·출석·퀴즈 제출은 하지 않았어요.':'';
  document.getElementById('daily-results').replaceChildren(...state.dailyTasks.map(task=>{
   const r=a.today.daily[task.key],row=el('div',undefined,'task-row');row.append(el('strong',task.label),el('span',r?(LABELS[r.status]??'확인 필요'):'미확인'));

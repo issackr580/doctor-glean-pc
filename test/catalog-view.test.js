@@ -40,6 +40,35 @@ async function agenda(t){
  return {state,api,refresh,field,toggle,focused,progress:()=>field('progress').textContent,message:()=>field('message').textContent};
 }
 
+test('quick scope follows the actual resumed tasks and only names logins for their sites',async t=>{
+ const {state,field,refresh}=await agenda(t);
+ const scope=()=>field('quick-scope').textContent;
+ assert.match(scope(),/선택해 재개/);
+ const catalog={key:'docple:catalog',site:'docple',name:'닥플'};
+ const login={key:'docple:login',site:'docple',name:'닥플'};
+ const capsule={key:'hmp:capsule',site:'hmp',name:'한미',label:'한미 캡슐'};
+ const quiz={key:'doctorville:quiz',site:'doctorville',name:'닥터빌',label:'닥터빌 당일 퀴즈'};
+ state.dailyTasks=[capsule,quiz];state.options.dailyKeys=[capsule.key,quiz.key];
+ state.paused=false;state.resume.choices=[catalog,login,capsule,quiz];
+ state.resume.active=[capsule.key,login.key];await refresh();
+ assert.match(scope(),/수령 가능.*한미 캡슐/);
+ assert.doesNotMatch(scope(),/강의 조회|로그인|퀴즈/);
+ assert.equal(field('quick').title,scope());
+ state.resume.active=[catalog.key,login.key,quiz.key];await refresh();
+ assert.match(scope(),/강의 조회.*닥플.*닥터빌 퀴즈 확인.*직접 제출.*자동 로그인 가능.*닥플/);
+ assert.doesNotMatch(scope(),/수령|한미/);
+ state.resume.choices=[login];await refresh();
+ assert.match(scope(),/작업이 없어요/);
+ state.siteWaitUntrusted=true;await refresh();
+ assert.match(field('run-state').textContent,/보류/);
+ assert.match(field('automation-state').textContent,/PC 시계.*보류/);
+ assert.match(scope(),/PC 시계.*보류/);
+ state.dataAccess.allowed=false;await refresh();
+ assert.match(field('automation-state').textContent,/데이터 사용/);
+ state.automation.storageUnavailable=true;await refresh();
+ assert.match(field('automation-state').textContent,/저장하지 못/);
+});
+
 async function resumeForm(t){
  const view=await agenda(t),{state,api,field,refresh}=view;
  const capsule={key:'hmp:capsule',site:'hmp',name:'한미',label:'캡슐',warning:false};

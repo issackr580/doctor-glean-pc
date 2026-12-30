@@ -389,6 +389,10 @@ try{
  check('the former one-click unpause no longer enables earlier settings',
   !(await evaluate('window.doctorGlean.setPaused(false)')).ok&&(await state()).paused);
  await evaluate("document.getElementById('tab-automation').click();document.getElementById('resume').click()");
+ check('status-only button describes its wider read scope before any tasks are checked',
+  await evaluate(`document.querySelector('#daily-check').getAttribute('aria-describedby')==='daily-scope'&&
+   !document.querySelector('#daily-selection input:checked')&&
+   /선택과 관계없이.*출석·캡슐·퀴즈.*브랜드관은 제외.*제출하지 않아요/.test(document.querySelector('#daily-scope').textContent)`));
  check('resume starts empty and explicitly labels notice sites',await evaluate(`
   document.getElementById('resume-dialog').open&&document.getElementById('resume-apply').disabled&&
   document.querySelectorAll('#resume-choices input:checked').length===0&&document.querySelectorAll('#resume-choices .warning').length===2`));
@@ -407,6 +411,13 @@ try{
  }finally{dialog.showMessageBox=prompt;}
  await evaluate("document.getElementById('tab-agenda').click()");
  const requestsBeforeQuick=requests.length;
+ await until(()=>evaluate("document.querySelector('#quick-scope').textContent.includes('키메디')"));
+ check('quick button describes the two resumed catalogs before the click without implying a claim',
+  await evaluate(`(()=>{
+   const info=document.querySelector('#quick-scope'),quick=document.querySelector('#quick');
+   return info.getClientRects().length>0&&quick.getAttribute('aria-describedby')===info.id&&
+    quick.title===info.textContent&&/강의 조회.*닥터빌.*키메디/.test(info.textContent)&&!/수령|로그인/.test(info.textContent);
+  })()`));
  await evaluate("document.querySelector('#quick').click()");
  await until(()=>requests.slice(requestsBeforeQuick).some(r=>r.site==='keymedi'));
  const done=await until(async()=>{const s=await state();return !s.collection.running&&s.collection.reason==='finished'&&!s.pendingQueries.length&&s.results.doctorville&&s.results.keymedi?s:null;},40_000);
@@ -565,6 +576,10 @@ try{
  await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
  check('resume one daily task before a separate manual query',
   (await evaluate("window.doctorGlean.setPaused(false,['hmp:capsule'],"+(await state()).resume.epoch+")")).ok);
+ await until(()=>evaluate("document.querySelector('#quick-scope').textContent.includes('한미 캡슐')"));
+ check('one resumed capsule grant names its possible claim and no lecture lookup',
+  await evaluate(`/수령 가능.*한미 캡슐/.test(document.querySelector('#quick').title)&&
+   !document.querySelector('#quick-scope').textContent.includes('강의 조회')`));
  await evaluate('window.doctorGlean.collect()');
  await until(async()=>{const s=await state();return s.collection.running;});
  await evaluate('window.doctorGlean.setFeature("dailyClaim",false)');

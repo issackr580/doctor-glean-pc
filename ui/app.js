@@ -265,7 +265,6 @@ async function refresh(){
   const runState=document.getElementById('run-state');
   runState.textContent=state.automation.storageUnavailable?(state.paused?'자동 실행 중지 · 저장 오류':'저장 오류 · 전체 중지 필요'):!state.dataAccess.allowed?'데이터 접속 보류':state.siteWaitUntrusted?'자동 요청 보류':state.paused?'자동 실행 중지':'자동 실행 허용';
   runState.classList.toggle('enabled',state.dataAccess.allowed&&!state.siteWaitUntrusted&&!state.paused&&!state.automation.storageUnavailable);
-  document.getElementById('automation-state').textContent=state.siteWaitUntrusted?'PC 시계 또는 사이트 대기 기록을 확인할 수 없어 자동 요청을 보류했어요.':state.paused?'자동 실행을 중지한 상태예요.':'자동 실행을 허용한 상태예요.';
   const siteList=document.getElementById('sites'),catalogIds=state.sites.filter(site=>site.catalog).map(site=>site.id);
   const selection=checkboxSelection(siteList,state.sites.filter(site=>site.catalog&&site.selected).map(site=>site.id),
    ids=>api.selectSites(catalogIds.filter(id=>ids.includes(id))));
