@@ -532,7 +532,7 @@ function hardenSiteWindow(window,id){
   if(id==='doctorville')collector?.doctorvilleRefresh.invalidate();
   remoteWindows.add(window);manualOwners.set(window,id);notify();
   const contents=window.webContents;
-  if(automaticEntrySite(id))watchManualEntry(window,id,{jobs:()=>automation?.store.entries()??[],accountEpoch:()=>credentials.vault.epoch(id),surveyScope:url=>{
+  if(automaticEntrySite(id))watchManualEntry(window,id,{jobs:()=>automation?.store.entries(undefined,id)??[],accountEpoch:()=>credentials.vault.epoch(id),surveyScope:url=>{
    const key=manualSurveyKeys.get(window)??null;
    return dataAccess.allowed()&&automation?.survey.wantsObservation(url,key)?surveyContext()+'/'+(key??''):null;
   },onSurvey:(url,raw)=>automation?.survey.observe(url,raw,manualSurveyKeys.get(window)??null),onClick:(key,scope)=>{

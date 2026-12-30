@@ -143,7 +143,7 @@ export class WorkflowStore{
   }
   return row;
  }
- entries(day=kstDate(this.now())){return Object.values(this.data.entries).filter(row=>row.date===day).map(clone);}
+ entries(day=kstDate(this.now()),site){return Object.values(this.data.entries).filter(row=>row.date===day&&(site===undefined||row.site===site)).map(clone);}
  entryByKey(key,day){
   const job=this.data.entries[key];
   return job&&job.key===key&&job.date===day?clone(job):undefined;

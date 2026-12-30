@@ -46,7 +46,8 @@ export function watchManualEntry(window,site,{jobs,onClick,accountEpoch=()=>0,on
   if(value.result?.value!==token)continue;
   await debuggerWire.sendCommand('Runtime.addBinding',{name:binding,executionContextId:id});if(!closed)contexts.add(id);
  }catch{}};
- const navigated=()=>{generation++;};contents.on('did-start-navigation',navigated);
+ let installedJobs;
+ const navigated=()=>{generation++;installedJobs=undefined;};contents.on('did-start-navigation',navigated);
  const tick=async()=>{
   if(closed||running||window.isDestroyed())return;const contents=window.webContents,url=contents.getURL();
   if(contents.isLoadingMainFrame()||!allowedNavigation(site,url))return;
@@ -69,9 +70,17 @@ export function watchManualEntry(window,site,{jobs,onClick,accountEpoch=()=>0,on
    if(!eligible.length||closed||window.isDestroyed()||contents.getURL()!==url||boundGeneration!==generation)return;
    wire??=connect();
    await wire;if(closed||window.isDestroyed()||contents.getURL()!==url||boundGeneration!==generation)return;
-   const install=`(()=>{
+   // Poll for pending clicks on every pass, but transfer the reservation list
+   // only on a new document or after a change (including an account change).
+   const serialized=JSON.stringify(eligible);
+   const update=installedJobs===serialized?'':`state.jobs=${serialized};state.token=${JSON.stringify(token)};`;
+   const code=`(()=>{const state=window.__doctorGleanManualObserver;if(!state)return null;const result={clicks:state.clicks.splice(0),tag:state.tag};${update}return result;})()`;
+   const result=await contents.executeJavaScriptInIsolatedWorld(WORLD,[{code}]);
+   if(closed||window.isDestroyed()||contents.getURL()!==url||boundGeneration!==generation)return;
+   if(result===null){
+    const install=`(()=>{
     const name='__doctorGleanManualObserver';let state=window[name];
-    if(!state){state={jobs:${JSON.stringify(eligible)},clicks:[],sequence:0,tag:${JSON.stringify(randomUUID().replaceAll('-',''))},token:${JSON.stringify(token)}};window[name]=state;const legacy=${engine},official=${identityEngine},pc=${pcEntrySource()};const inspect=(job,mode,target)=>job.lectureIdentity?(mode==='manual_click'&&['doctorville','keymedi','medigate','hmp'].includes(job.site)?pc(job,mode,target):official(job,mode,target)):legacy(job,mode,target);
+    if(!state){state={jobs:${serialized},clicks:[],sequence:0,tag:${JSON.stringify(randomUUID().replaceAll('-',''))},token:${JSON.stringify(token)}};window[name]=state;const legacy=${engine},official=${identityEngine},pc=${pcEntrySource()};const inspect=(job,mode,target)=>job.lectureIdentity?(mode==='manual_click'&&['doctorville','keymedi','medigate','hmp'].includes(job.site)?pc(job,mode,target):official(job,mode,target)):legacy(job,mode,target);
      const manual=(job,target)=>{
       if(inspect(job,'manual_click',target).status==='manual_clicked')return true;
       if(job.repeatSchema!==1||!['whodadoc','dtalks'].includes(job.site))return false;
@@ -88,9 +97,10 @@ export function watchManualEntry(window,site,{jobs,onClick,accountEpoch=()=>0,on
     }
     return [];
    })()`;
-   const code=`(()=>{const state=window.__doctorGleanManualObserver;if(!state)return null;const result={clicks:state.clicks.splice(0),tag:state.tag};state.jobs=${JSON.stringify(eligible)};state.token=${JSON.stringify(token)};return result;})()`;
-   const result=await contents.executeJavaScriptInIsolatedWorld(WORLD,[{code}]);
-   if(result===null){await contents.executeJavaScriptInIsolatedWorld(WORLD,[{code:install}]);await bind();return;}
+    await contents.executeJavaScriptInIsolatedWorld(WORLD,[{code:install}]);
+    if(closed||window.isDestroyed()||contents.getURL()!==url||boundGeneration!==generation)return;
+   }
+   installedJobs=serialized;
    await bind();
    if(closed||window.isDestroyed()||contents.getURL()!==url||boundGeneration!==generation||!Array.isArray(result?.clicks))return;
    for(const item of result.clicks)report(item,result.tag);
