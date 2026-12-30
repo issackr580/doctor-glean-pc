@@ -509,6 +509,25 @@ try{
  check('preflight reports login need without credential submission',(await state()).automation.entries.find(row=>row.key===seededKey).preflight.status==='login'&&requests.every(request=>request.method==='GET'));
  modes.doctorville='normal';
  check('control separates retained clicks from this app session',await evaluate('document.getElementById("entry-results").textContent.includes("이번 프로그램 실행 후 PC 클릭 0회 · 시작 전 기록 5회")'));
+ {
+  const before=(await state()).automation,original=before.entries.find(job=>job.key===seededKey).preflight;
+  const firstRequest=requests.length;
+  delayedCatalog=Promise.withResolvers();
+  const pending=evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');
+  try{
+   await until(()=>delayedCatalog.waiting);
+   await evaluate('window.doctorGlean.setEntrySites([])');
+  }finally{delayedCatalog.resolve();delayedCatalog=undefined;}
+  const response=await pending;
+  await until(()=>evaluate(`[...document.querySelectorAll('#entry-results button')].some(b=>b.textContent==='사전 검사 · 클릭 없음'&&!b.disabled)`));
+  const changed=await state(),job=changed.automation.entries.find(row=>row.key===seededKey);
+  check('deselection during a pending inspection preserves the last receipt without any dispatch',
+   !response.ok&&response.reason==='cancelled'&&job.preflight.checkedAt===original.checkedAt&&job.preflight.status==='login'&&
+   job.status==='reserved'&&!job.entryAttempted&&requests.slice(firstRequest).every(row=>row.method==='GET'));
+  check('no selected sites disables batch inspection while leaving direct inspection available',
+   !changed.automation.automaticEntrySites.length&&await evaluate(`[...document.querySelectorAll('#entry-results button')].some(b=>b.textContent.startsWith('예정 예약 일괄')&&b.disabled)`));
+  await evaluate('window.doctorGlean.setEntrySites('+JSON.stringify(before.automaticEntrySites)+')');
+ }
  const batchResult=await evaluate('window.doctorGlean.preflightUpcoming()');
  check('batch inspection IPC and visible action remain read-only',batchResult.ok&&(await state()).automation.preflight.running===false&&requests.every(r=>r.method==='GET')&&await evaluate('document.getElementById("entry-results").textContent.includes("예정 예약 일괄 사전 검사")'));
  check('batch UI distinguishes processed counts from eligibility outcomes',await evaluate('document.getElementById("entry-results").textContent.includes("버튼 확인")&&document.getElementById("entry-results").textContent.includes("로그인 필요")'));

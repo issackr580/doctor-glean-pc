@@ -75,6 +75,23 @@ test('ambiguous catalog references cannot select one detail or consume an attemp
  const s=setup(t);await new EntryRunner({...s.options,catalog:()=>catalog([event,{...event,url:url.replace('17','18')}])}).preflight(job.key);
  assert.equal(s.store.entries()[0].preflight.status,'ambiguous');assert.equal(s.loads.length,1);assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);
 });
+test('a late catalog reply or selection change before navigation cannot open another detail',async t=>{
+ for(const stage of ['reply','navigation']){
+  const s=setup(t),before=s.store.entries(),read=s.page.call;
+  let account=0;
+  s.page.call=async function(...args){
+   const reply=await read.apply(this,args);
+   if(stage==='reply'&&s.calls.length===2)account++;
+   return reply;
+  };
+  const runner=new EntryRunner({...s.options,contextEpoch:()=>account,onEvent:({phase})=>{
+   if(stage==='navigation'&&phase==='open_detail')s.store.setEntrySites([]);
+  }});
+  assert.deepEqual(await runner.preflight(job.key),{ok:false,reason:'cancelled'});
+  assert.equal(s.calls.length,2);assert.equal(s.loads.length,1);assert.ok(s.page.closed);
+  assert.deepEqual(s.store.entries(),before);assert.deepEqual(s.ledger.snapshot().jobs,{});
+ }
+});
 test('cancelling a detail read drops late results and preserves the reservation',async t=>{
  const s=setup(t);let deliver,entered;const waiting=new Promise(resolve=>{entered=resolve;});
  s.page.load=async function(next){s.loads.push(next);if(next===url){entered();await new Promise(resolve=>{deliver=resolve;});}this.url=next;this.version++;};

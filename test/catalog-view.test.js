@@ -94,6 +94,22 @@ test('a late login reply cannot remove the persistent stop warning or enable res
  assert.equal(field('resume').disabled,false);
 });
 
+test('batch preflight needs an upcoming selected reservation but individual inspection stays available',async t=>{
+ const {state,api,refresh,field}=await agenda(t);
+ const batch=()=>children(field('entry-results')).find(row=>row.textContent.startsWith('예정 예약 일괄 사전 검사'));
+ const single=()=>children(field('entry-results')).find(row=>row.textContent==='사전 검사 · 클릭 없음');
+ api.preflightUpcoming=api.preflightEntry=()=>({ok:true});
+ const job={status:'reserved',key:'one',site:'hmp',title:'예정 강의',start:Date.now()+60000,time:'12:00',entryAttempted:false};
+ state.automation.entries=[job];await refresh();
+ assert.equal(batch().disabled,true);assert.equal(single().disabled,false);
+ state.automation.automaticEntrySites=['hmp'];await refresh();
+ assert.equal(batch().disabled,false);
+ job.start=Date.now()-1;await refresh();
+ assert.equal(batch().disabled,true);assert.equal(single().disabled,false);
+ job.start=Date.now()+60000;job.entryAttempted=true;await refresh();
+ assert.equal(batch().disabled,true);assert.equal(single(),undefined);
+});
+
 async function resumeForm(t){
  const view=await agenda(t),{state,api,field,refresh}=view;
  const capsule={key:'hmp:capsule',site:'hmp',name:'한미',label:'캡슐',warning:false};

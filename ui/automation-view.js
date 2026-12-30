@@ -1,5 +1,5 @@
 const FEATURES=[['dailyClaim','출석·캡슐 자동 수령'],['quizAuto','닥터빌 당일 퀴즈 정답 확인 · 직접 제출'],['brand','키메디 브랜드관 · 하루 최대 2회'],['entry','오늘 강의 자동 입장']];
-import {dailyEvidenceLabel,entrySummary,entrySessionSummary,entryFailureLabel,entryEvidenceLabel,preflightLabel,entryRunVersion,canRegisterEntry,canPreflightEntry,registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
+import {dailyEvidenceLabel,entrySummary,entrySessionSummary,entryFailureLabel,entryEvidenceLabel,preflightLabel,entryRunVersion,canRegisterEntry,canPreflightEntry,upcomingPreflight,registrationButtonLabel,registrationReplyLabel} from '../src/execution-presentation.js';
 import {automaticEntrySite} from '../src/entry-support.js';
 import {checkboxSelection} from './port-options.js';
 const LABELS={complete:'완료',success:'완료',pending:'직접 참여 가능',none:'오늘 참여 기회 없음',offday:'진행 없는 날',scheduled:'시작 전',login:'로그인 필요',ended:'배너 없음 · 오늘 종료',running:'확인 중',reserved:'예약됨',attempting:'버튼 실행 · 결과 확인 중',clicked:'입장 버튼 실행',manual_clicked:'직접 입장 기록',expired:'기한 종료',cancelled:'취소됨',blocked:'사이트에서 직접 확인 필요',ambiguous:'대상 강의 확인 필요',not_registered:'미신청',lecture_ended:'강의 종료',not_open:'입장 버튼 아직 없음',button_missing:'입장 버튼 확인 필요',target_missing:'대상 강의 확인 필요',busy:'다른 창 사용 중',network:'연결 확인 필요',wrong:'오답 안내 · 자동 재제출 안 함',missed:'실행 기한 지남',stopped:'확인 종료',unknown:'결과 확인 필요'};
@@ -199,7 +199,9 @@ export function renderAutomation(state,api,perform){
  const summary=entrySummary(a.entries),overview=el('p',`예약 ${summary.reservations}건 · 대기 ${summary.waiting}건 · PC 클릭 ${summary.pcClickedJobs}강의/${summary.pcClicks}회 · 확인 필요 ${summary.needsAttention}건`,'site-status');
  const session=entrySessionSummary(a.entries,state.processStartedAt),sessionInfo=el('p',`이번 프로그램 실행 후 PC 클릭 ${session.currentClicks}회 · 시작 전 기록 ${session.previousClicks}회`+(session.undatedClicks?` · 실행 시각 미기록 ${session.undatedClicks}회`:'')+' · 영상·적립 완료는 별도 확인','muted');
  const batch=button('예정 예약 일괄 사전 검사 · 클릭 없음',()=>perform(()=>api.preflightUpcoming(),'사전 검사 처리를 마쳤어요. 검사 수와 예약별 결과를 확인해 주세요. 입장·적립 성공은 별도예요.'));
- batch.disabled=!api.preflightUpcoming||!!a.active||state.collection.running||!!state.credentials?.active||!a.entries.some(job=>job.status==='reserved'&&job.start>Date.now());
+ const now=Date.now(),upcoming=a.entries.some(job=>upcomingPreflight(job,a.automaticEntrySites,now));
+ batch.disabled=!api.preflightUpcoming||!!a.active||state.collection.running||!!state.credentials?.active||!upcoming;
+ batch.title=upcoming?'자동 입장 사이트로 선택한 곳의 예정 예약을 확인해요.':'선택한 자동 입장 사이트에 검사할 예정 예약이 없어요.';
  const progress=a.preflight,progressInfo=el('p',progress?`예약 사전 검사 ${progress.running?'진행 중':'종료'} · 처리 ${progress.completed}/${progress.total}건 · 건너뜀 ${progress.skipped}건`+(progress.ready!==undefined?` · 버튼 확인 ${progress.ready} · 시작 전 대기 ${progress.waiting} · 로그인 필요 ${progress.login} · 확인 필요 ${progress.unresolved}`:'')+(progress.reason==='cancelled'||progress.reason==='entry_priority'?' · 중단됨, 남은 예약은 다시 검사해 주세요.':'')+' · 로그인·입장 제출 없음':'예정 예약을 최대 40건·2분 동안 읽기만 확인해요. 정시 작업이 우선해요.','muted');
  document.getElementById('entry-results').replaceChildren(overview,sessionInfo,batch,progressInfo,...entries);
  const lounge=a.today.lounge,result=document.getElementById('lounge-result');

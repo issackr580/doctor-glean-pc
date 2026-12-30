@@ -57,7 +57,8 @@ test('a manual site owner or absent inspection transport cannot trigger prefligh
 test('cancelled preflight ignores a late ready result and preserves the entry reservation',async t=>{
  const s=setup(t);let deliver;const late=new Promise(resolve=>{deliver=resolve;});
  const runner=reserve(s,{createInspectionPage:async()=>page(async()=>late)}),key=s.store.entries()[0].key;
- const checking=runner.preflight(key);await new Promise(resolve=>setImmediate(resolve));runner.cancel();deliver({status:'ready',targetMatched:true});await checking;
+ const checking=runner.preflight(key);await new Promise(resolve=>setImmediate(resolve));runner.cancel();deliver({status:'ready',targetMatched:true,titleMatches:1,entryControls:1});await checking;
+ assert.deepEqual(s.store.entries()[0].inspection,{status:'cancelled',reason:'cancelled',readOnly:true,checkedAt:s.clock.now()});
  assert.equal(s.store.entries()[0].status,'reserved');assert.equal(s.store.entries()[0].preflight.status,'cancelled');assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);assert.equal(runner.busy,false);
 });
 test('an entry becoming due interrupts preflight rather than waiting for its page read',async t=>{
@@ -114,6 +115,82 @@ test('batch preflight checks upcoming reservations with zero dispatches and unch
  assert.deepEqual(controller.snapshot().preflight,{running:false,total:2,completed:2,skipped:0,ready:2,waiting:0,login:0,unresolved:0,reason:'finished'});
  assert.deepEqual(controller.store.entries().map(({key,status,due})=>({key,status,due})),before);assert.equal(pages.length,2);assert.ok(pages.every(p=>p.closed));assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);
 });
+test('a selection or pause generation change stops queued reads even if the previous settings are restored',async t=>{
+ for(const change of ['sites','pause','feature']){
+  const s=setup(t),pending=Promise.withResolvers(),pages=[];
+  let reads=0;
+  const controller=batchController(t,s,async()=>{const p=page(async()=>{reads++;return pending.promise;});pages.push(p);return p;},{executionAllowed:()=>false});
+  const before=controller.store.entries(),ids=controller.store.entrySites(),checking=controller.preflightUpcoming();
+  await new Promise(resolve=>setImmediate(resolve));
+  try{
+   assert.equal(reads,1);
+   if(change==='sites'){controller.setEntrySites([]);controller.setEntrySites(ids);}
+   if(change==='pause'){s.ledger.setPaused(false);s.ledger.setPaused(true);}
+   if(change==='feature')controller.setFeature('entry',false);
+  }finally{pending.resolve({status:'login'});await checking;}
+  assert.equal(pages.length,1);assert.ok(pages[0].closed);assert.equal(reads,1);
+  assert.equal(controller.snapshot().preflight.reason,'cancelled');assert.equal(controller.snapshot().preflight.completed,0);
+  assert.deepEqual(new WorkflowStore(join(s.root,'workflows.json'),{now:s.clock.now}).entries(),before);assert.deepEqual(s.ledger.snapshot().jobs,{});
+ }
+});
+test('batch account changes skip only the affected site, including pages still waiting in the queue',async t=>{
+ for(const changed of ['medigate','doctorville']){
+  const s=setup(t),epochs={medigate:0,doctorville:0},opened=[],reads=[];
+  const controller=batchController(t,s,async site=>{
+   opened.push(site);
+   return page(async(_,[job])=>{reads.push(job.time);if(reads.length===1)epochs[changed]++;return {status:'login'};});
+  },{entryContextEpoch:site=>epochs[site]});
+  controller.entry.reserveCatalog(date,{doctorville:{status:'review',events:[{...s.event,site:'doctorville',time:'15:00'}]}});
+  await controller.preflightUpcoming();
+  const progress=controller.snapshot().preflight,after=new WorkflowStore(join(s.root,'workflows.json'),{now:s.clock.now}).entries();
+  assert.deepEqual(opened,changed==='medigate'?['medigate','doctorville']:['medigate','medigate']);
+  assert.deepEqual(reads,changed==='medigate'?['13:00','15:00']:['13:00','14:00']);
+  assert.equal(progress.completed,changed==='medigate'?1:2);assert.equal(progress.skipped,3-progress.completed);assert.equal(progress.login,progress.completed);
+  for(const row of after)assert.equal(row.preflight?.status,row.site===changed?undefined:'login');
+  assert.deepEqual(s.ledger.snapshot().jobs,{});
+ }
+});
+test('replacing a queued schedule and cancelling a read before storage cannot count an earlier ready receipt',async t=>{
+ const s=setup(t),opened=[];
+ let rerun=false;
+ const controller=batchController(t,s,async()=>page(async(_,[job])=>{opened.push(job.time);return rerun?{status:'login'}:{status:'ready',targetMatched:true};}),{
+  traceEntry:job=>({finish(){
+   if(!rerun||job.time!=='13:00')return;
+   const [,next]=controller.store.entries();
+   controller.store.updateEntry(job.key,{status:'cancelled'});
+   controller.store.updateEntry(next.key,{time:'14:20',start:at('14:20'),due:at('14:20'),deadline:at('14:30')});
+  }})
+ });
+ controller.entry.sleep=s.clock.sleep;
+ await controller.preflightUpcoming();
+ const before=controller.store.entries();
+ assert.equal(controller.snapshot().preflight.ready,2);
+ rerun=true;opened.length=0;await controller.preflightUpcoming();
+ const progress=controller.snapshot().preflight,after=new WorkflowStore(join(s.root,'workflows.json'),{now:s.clock.now}).entries();
+ assert.deepEqual(opened,['13:00']);assert.equal(progress.completed,0);assert.equal(progress.ready,0);assert.equal(progress.skipped,2);
+ assert.equal(after[0].status,'cancelled');assert.equal(after[1].time,'14:20');
+ assert.deepEqual(after.map(row=>row.preflight),before.map(row=>row.preflight));assert.deepEqual(s.ledger.snapshot().jobs,{});
+});
+test('a single explicit read works with automatic entry off but stops at a changed account before load or inspection',async t=>{
+ const s=setup(t),pages=[];
+ let stage='normal',account=0,loads=0,reads=0;
+ const controller=batchController(t,s,async()=>{
+  const p=page(async()=>{reads++;return {status:'login'};});pages.push(p);
+  p.load=async()=>{loads++;};p.ready=async()=>{if(stage==='ready')account++;};
+  if(stage==='create')account++;
+  return p;
+ },{entryContextEpoch:()=>account});
+ controller.setFeature('entry',false);controller.setEntrySites([]);
+ const {key}=controller.store.entries()[0];
+ assert.deepEqual(await controller.preflightEntry(key),{ok:true});
+ const before=controller.store.entries();
+ assert.equal(before[0].preflight.status,'login');
+ for(stage of ['create','ready']){
+  assert.deepEqual(await controller.preflightEntry(key),{ok:false,reason:'cancelled'});
+  assert.deepEqual(controller.store.entries(),before);
+ }
+ assert.equal(reads,1);assert.equal(loads,2);assert.equal(pages.length,3);assert.ok(pages.every(p=>p.closed));assert.deepEqual(s.ledger.snapshot().jobs,{});
+});
 test('Korean midnight retires completed preflight counts while preserving the previous receipts',async t=>{
  const s=setup(t),controller=batchController(t,s,async()=>page(async()=>({status:'ready',targetMatched:true,entryControls:1})),{executionAllowed:()=>false});
  controller.entry.sleep=s.clock.sleep;
@@ -156,7 +233,8 @@ test('a due entry aborts the batch and cannot start its next inspection page',as
 test('manual owners are skipped and batch read budget expires without affecting the next reservation',async t=>{
  const s=setup(t);let reads=0;
  const controller=batchController(t,s,async()=>page(async()=>{reads++;s.clock.set(s.clock.now()+120001);return {status:'login'};}));
- await controller.preflightUpcoming();assert.equal(reads,1);assert.equal(controller.snapshot().preflight.reason,'cancelled');assert.equal(controller.store.entries()[1].preflight,undefined);
+ const before=controller.store.entries();
+ await controller.preflightUpcoming();assert.equal(reads,1);assert.equal(controller.snapshot().preflight.reason,'cancelled');assert.equal(controller.snapshot().preflight.completed,0);assert.deepEqual(controller.store.entries(),before);
  controller.entry.isManualOpen=()=>true;await controller.preflightUpcoming();assert.equal(controller.snapshot().preflight.skipped,2);assert.equal(reads,1);assert.equal(Object.keys(s.ledger.snapshot().jobs).length,0);
 });
 test('preflight waits for delayed catalog content and stable eligibility without creating a submit lease',async t=>{

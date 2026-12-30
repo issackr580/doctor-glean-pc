@@ -20,16 +20,19 @@ export class EntryRunner{
  constructor({ledger,store,entryAllowed=()=>true,createPage,createInspectionPage,catalog=()=>({}),contextEpoch=()=>0,medigateCounter,isManualOpen=()=>false,onChange=()=>{},onEvent=()=>{},now=Date.now,sleep=waitFor,traceEntry=()=>({}),observeEntry=()=>{}}){Object.assign(this,{ledger,store,entryAllowed,createPage,createInspectionPage,catalog,contextEpoch,medigateCounter,isManualOpen,onChange,onEvent,now,sleep,traceEntry,observeEntry});this.active=null;this.revisions=new Map();this.revisionWaits=new Map();if('policyConsumed' in store)store.policyConsumed=job=>legacyHmpConsumed(ledger,job);store.migrateEntryPolicies?.();}
  #trace(job,kind){let trace;try{trace=this.traceEntry(job,kind);}catch{}return {event:(phase,detail)=>{try{trace?.event?.(phase,{...detail,identityMode:canonicalIdentity(job)?'official':'legacy'});}catch{}},finish:(...args)=>{try{trace?.finish?.(...args);}catch{}}};}
  #observe(job,phase,detail){try{this.observeEntry(job,phase,detail);}catch{}}
- async #catalogDetail(job,page,trace,signal,reference){
+ async #catalogDetail(job,page,trace,signal,reference,checkRead){
   const ref=reference??catalogEntryReference(job,this.catalog(job.date));
   trace.event('inspect',{targetSource:'catalog',catalogReference:!ref?'missing':ref.status==='navigate'?(ref.scheduleChanged?'schedule_changed':'matched'):ref.status==='ambiguous'?'ambiguous':'unsafe',readOnly:true});
   if(!ref)return {used:false};
   if(ref.status!=='navigate')return {used:false,reply:ref};
+  checkRead?.();
   if(['login','provider'].includes(page.route)&&!await page.resumeAfterLogin?.())return {used:false,reply:{status:'login',reason:'login_required'}};
   if(!doctorvilleDetailNavigation(page.url,ref.url))return {used:false,reply:{status:'blocked',reason:'policy_rejected'}};
   trace.event('target_open_requested',{status:'navigate',reason:'read_only',readOnly:true,targetSource:'catalog'});
   this.emit('open_detail',job,{reason:'read_only',readOnly:true});
+  checkRead?.();
   await page.load(ref.url);
+  checkRead?.();
   if(signal.aborted||job.date!==kstDate(this.now()))throw Error('cancelled');
   const exact=page.url===ref.url;
   trace.event('target_open_response',{status:exact?'detail_opened':'target_missing',readOnly:true,targetSource:'catalog'});
@@ -225,34 +228,44 @@ export class EntryRunner{
   }
   this.#finish(job,{...receipt,attempted:false});
  }
- async preflight(key){
-  const job=this.store.entries(kstDate(this.now())).find(row=>row.key===key);
-  if(!job||!automaticEntrySite(job.site)||!validHmpCheckpoint(job)||!this.createInspectionPage||this.active||this.isManualOpen(job.site))return {ok:false,reason:'busy'};
+ async preflight(key,target){
+  const job=target?.job??this.store.entries(kstDate(this.now())).find(row=>row.key===key);
+  if(!job||job.key!==key||!automaticEntrySite(job.site)||!validHmpCheckpoint(job)||!this.createInspectionPage||this.active||this.isManualOpen(job.site))return {ok:false,reason:'busy'};
   if(!canPreflightEntry(job))return {ok:false,reason:'duplicate_prevented'};
-  const controller=new AbortController(),run={job,controller,page:null};this.active=run;
-  const selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site),ledgerEpoch=this.ledger.snapshot().epoch;
-  const readOwner=()=>job.date===kstDate(this.now())&&this.store.selectionEpoch===selectionEpoch&&this.contextEpoch(job.site)===accountEpoch&&this.ledger.snapshot().epoch===ledgerEpoch&&sameWorker(job,this.store.entries(job.date).find(row=>row.key===key))&&this.store.entries(job.date).find(row=>row.key===key)?.status===job.status;
-  const currentRead=()=>!controller.signal.aborted&&readOwner();
-  const began=this.now(),runId=randomUUID().replace(/-/g,'');let receipt={status:'unknown',reason:'provider_result_unconfirmed'},reply={},reads=0,trace;
+  const {selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site),ledgerEpoch=this.ledger.snapshot().epoch}=target??{};
+  const readOwner=()=>{
+   if(job.date!==kstDate(this.now())||this.store.selectionEpoch!==selectionEpoch||this.contextEpoch(job.site)!==accountEpoch||this.ledger.snapshot().epoch!==ledgerEpoch)return false;
+   const current=this.store.entries(job.date).find(row=>row.key===key);
+   return sameWorker(job,current)&&current.status===job.status&&canPreflightEntry(current);
+  };
+  const controller=new AbortController(),run={job,controller,page:null};
+  const deadline=target?Math.min(target.deadline,job.start):Infinity;
+  const currentRead=()=>!controller.signal.aborted&&this.now()<deadline&&readOwner();
+  const checkRead=()=>{if(!currentRead())throw Error('cancelled');};
+  if(!currentRead())return {ok:false,reason:'cancelled'};
+  this.active=run;
+  const began=this.now(),runId=randomUUID().replace(/-/g,'');let receipt,reply={},reads=0,trace,failed=false,saved=false;
   this.emit('preflight',job,{runId,status:'running',readOnly:true});this.onChange();
   try{
-   if(job.date!==kstDate(this.now()))return {ok:false,reason:'date_mismatch'};
-   trace=this.#trace(job,'preflight');run.page=await this.createInspectionPage(job.site,controller.signal,{onDiagnostic:(phase,detail)=>{if(this.active===run&&!controller.signal.aborted)trace.event(phase,detail);}});await run.page.load(siteById(job.site).url);
-   if(controller.signal.aborted)throw Error('cancelled');
+   trace=this.#trace(job,'preflight');checkRead();
+   run.page=await this.createInspectionPage(job.site,controller.signal,{onDiagnostic:(phase,detail)=>{if(this.active===run&&!controller.signal.aborted)trace.event(phase,detail);}});
+   checkRead();await run.page.load(siteById(job.site).url);
    let observedAt=this.now(),fingerprint='',stable=0,detailRead=false;
    // A loaded document can still be hydrating its catalog or redirecting to
    // login. Re-read only; never turn this observation into credential recovery.
    while(reads<21&&this.now()-observedAt<=8000){
-    if(!currentRead())throw Error('cancelled');
+    checkRead();
     await run.page.ready?.();
+    checkRead();
     if(['login','provider'].includes(run.page.route)){reply={status:'login',reason:'login_required'};break;}
     try{reply=await run.page.call('pc-entry.js',[job,'preflight']);reads++;}
     catch(error){if(controller.signal.aborted)throw error;if(!['page_changed','navigation_changed'].includes(error.code??error.message))throw error;reply={status:'not_open',reason:'page_changed'};reads++;}
+    checkRead();
     const next=JSON.stringify([reply.status,reply.reason,reply.targetMatched,reply.candidateCards,reply.titleMatches,reply.scheduleMatches,reply.entryControls]);
     trace.event('inspect',{...reply,readOnly:true,pageGeneration:run.page.version});
     stable=next===fingerprint?stable+1:1;fingerprint=next;
     if(!detailRead&&stable>=2&&job.site==='doctorville'&&reply.status==='target_missing'&&(canonicalIdentity(job)?reply.identityMatches:reply.titleMatches)>0&&reply.dateMissingCards===(canonicalIdentity(job)?reply.identityMatches:reply.titleMatches)){
-     detailRead=true;const detail=await this.#catalogDetail(job,run.page,trace,controller.signal);
+     detailRead=true;const detail=await this.#catalogDetail(job,run.page,trace,controller.signal,undefined,checkRead);
      if(detail.reply){reply=detail.reply;break;}
      if(detail.used){observedAt=this.now();fingerprint='';stable=0;continue;}
     }
@@ -261,15 +274,27 @@ export class EntryRunner{
     if(reads>=21||this.now()-observedAt>=8000)break;
     await this.sleep(400,controller.signal);
    }
-   if(!currentRead())throw Error('cancelled');
+   checkRead();
    receipt=cleanReceipt({...reply,status:reply.status==='ready'?'complete':reply.status,attempted:false,reads,elapsedMs:Math.max(0,this.now()-began)},this.now());
-   return {ok:true};
-  }catch(error){receipt=cleanReceipt({status:controller.signal.aborted?'cancelled':'network',reason:controller.signal.aborted?'cancelled':'network_error',attempted:false},this.now());return {ok:false,reason:receipt.reason};}
-  finally{
+  }catch{
+   failed=true;
+   const cancelled=!currentRead();
+   if(cancelled)reply={};
+   receipt=cleanReceipt({status:cancelled?'cancelled':'network',reason:cancelled?'cancelled':'network_error',attempted:false},this.now());
+  }finally{
    trace?.finish({...receipt,readOnly:true});
-   try{if(readOwner())this.store.updateEntry(job.key,{preflight:receipt,inspection:cleanEntryInspection({...reply,status:receipt.status==='complete'?'ready':receipt.status,reason:receipt.reason,readOnly:true},this.now())});this.emit('result',job,{...receipt,runId,readOnly:true,dateMatches:reply.dateMatches,timeMatches:reply.timeMatches});}
+   try{
+    // A scheduler interruption at the lecture start is itself a recordable cancellation.
+    const interrupted=controller.signal.aborted&&receipt.status==='cancelled'&&readOwner();
+    if(interrupted||currentRead())saved=this.store.updateEntry(job.key,{preflight:receipt,inspection:cleanEntryInspection({...reply,status:receipt.status==='complete'?'ready':receipt.status,reason:receipt.reason,readOnly:true},this.now())});
+    const evidence=saved?{...receipt,dateMatches:reply?.dateMatches,timeMatches:reply?.timeMatches}:{status:'cancelled',reason:'cancelled',attempted:false};
+    this.emit('result',job,{...evidence,runId,readOnly:true});
+   }
    finally{run.page?.close();this.active=null;this.onChange();}
   }
+  if(!saved||failed)return {ok:false,reason:saved?receipt.reason:'cancelled'};
+  // Count only this read's committed receipt. The entry may still contain an older one.
+  return target?{ok:true,receipt}:{ok:true};
  }
  async #counter(url,month,signal,allowed,limit){
   let reader;

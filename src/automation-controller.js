@@ -1,5 +1,6 @@
 import {loungeReport} from './lounge-settings.js';
 import {automaticEntrySite} from './entry-support.js';
+import {upcomingPreflight} from './execution-presentation.js';
 import {dailyTicket} from './task-ticket.js';
 import {PcOptions} from './pc-options.js';
 import {SurveyRunner} from './survey-runner.js';
@@ -68,24 +69,30 @@ export class AutomationController{
  }
  async preflightUpcoming(){
   if(this.closed||this.busy||this.catalogBusy())return {ok:false,reason:'busy'};
-  const now=this.now(),date=kstDate(now),keys=this.store.entries(date).filter(job=>automaticEntrySite(job.site)&&job.status==='reserved'&&job.start>now&&this.store.entrySites().includes(job.site)).sort((a,b)=>a.start-b.start).slice(0,40).map(job=>job.key);
+  const now=this.now(),date=kstDate(now),deadline=now+120000,sites=this.store.entrySites();
+  const selectionEpoch=this.store.selectionEpoch,ledgerEpoch=this.ledger.snapshot().epoch;
+  // A queued reservation belongs to the account and schedule seen when the user
+  // requested the batch. A later page must not adopt a replacement account.
+  const targets=this.store.entries(date).filter(job=>upcomingPreflight(job,sites,now))
+   .sort((a,b)=>a.start-b.start).slice(0,40).map(job=>({job,accountEpoch:this.entry.contextEpoch(job.site),selectionEpoch,ledgerEpoch,deadline}));
   const controller=new AbortController();this.preflightBatch=controller;this.active='preflight';
-  const timer=setTimeout(()=>{controller.abort();this.entry.cancel();},120000);timer.unref?.();
-  const progress={running:true,total:keys.length,completed:0,skipped:0,ready:0,waiting:0,login:0,unresolved:0,reason:'running'};
+  const current=()=>!this.closed&&!controller.signal.aborted&&kstDate(this.now())===date&&this.now()<deadline&&this.store.selectionEpoch===selectionEpoch&&this.ledger.snapshot().epoch===ledgerEpoch;
+  const timer=setTimeout(()=>{controller.abort();this.entry.cancel();},Math.max(0,deadline-this.now()));timer.unref?.();
+  const progress={running:true,total:targets.length,completed:0,skipped:0,ready:0,waiting:0,login:0,unresolved:0,reason:'running'};
   this.#preflight={date,progress};this.onChange();
   try{
-   for(const key of keys){
-    if(this.closed||controller.signal.aborted||kstDate(this.now())!==date||this.now()-now>=120000){progress.reason='cancelled';break;}
+   for(const target of targets){
+    if(!current()){progress.reason='cancelled';break;}
     // The normal scheduler cancels an active read. Also yield between pages,
     // before it can schedule another read ahead of an already due entry.
     if(this.allowed()&&this.store.features().entry&&this.entry.due(this.now())){progress.reason='entry_priority';break;}
-    const result=await this.entry.preflight(key);
-    if(controller.signal.aborted){progress.reason='cancelled';break;}
-    if(result.ok){
-     progress.completed++;const receipt=this.store.entries(date).find(job=>job.key===key)?.preflight;
-     if(receipt?.status==='complete')progress.ready++;
-     else if(receipt?.status==='not_open'&&receipt.targetMatched===true)progress.waiting++;
-     else if(receipt?.status==='login')progress.login++;
+    const {ok,receipt}=await this.entry.preflight(target.job.key,target);
+    if(!current()){progress.reason='cancelled';break;}
+    if(ok&&receipt&&this.entry.contextEpoch(target.job.site)===target.accountEpoch){
+     progress.completed++;
+     if(receipt.status==='complete')progress.ready++;
+     else if(receipt.status==='not_open'&&receipt.targetMatched===true)progress.waiting++;
+     else if(receipt.status==='login')progress.login++;
      else progress.unresolved++;
     }else progress.skipped++;
     this.onChange();
