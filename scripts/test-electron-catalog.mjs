@@ -534,6 +534,8 @@ try{
   const status=document.getElementById('progress').textContent;
   return status.includes('미조회 2곳')&&!status.includes('조회 종료')&&!document.getElementById('message').textContent.includes('강의 조회를 마쳤어요');
  })()`));
+ check('the memo option stays hidden for a date without a saved memo',
+  await evaluate('document.getElementById("copy-memo-option").hidden'));
  const copyMarker='SYNTHETIC_CLIPBOARD_BEFORE_DATE_CHANGE';
  await clipboard.writeText(copyMarker);
  const staleCopy=await evaluate(`window.doctorGlean.copySchedule(${JSON.stringify(today)})`);
@@ -594,6 +596,18 @@ try{
  check('the rendered date supplies its own saved memo',(await clipboard.readText()).endsWith('메모: SYNTHETIC_LOCAL_MEMO_EDIT'));
  check('clipboard starts with today’s confirmed answers',(await clipboard.readText()).startsWith('닥터빌 퀴즈 정답 2, 1, 3\n\n$ '));
  check('copy omits deselected sites',!(await clipboard.readText()).includes('미확인: 한미'));
+ const withMemo=await clipboard.readText();
+ check('the saved memo is visibly included by default',await evaluate(
+  '!document.getElementById("copy-memo-option").hidden&&document.getElementById("copy-memo").checked'));
+ await evaluate('document.getElementById("copy-memo").click();document.getElementById("copy").click()');
+ await until(async()=>(await clipboard.readText())!==withMemo);
+ const withoutMemo=await clipboard.readText();
+ check('excluding a saved memo preserves the date, quiz and every schedule line',
+  withoutMemo===withMemo.split('\n\n메모: ')[0]&&(await state()).options.memos[today]==='SYNTHETIC_LOCAL_MEMO_EDIT');
+ const obsolete=await evaluate(`window.doctorGlean.copySchedule(${JSON.stringify(today)},'SYNTHETIC_LOCAL_MEMO')`);
+ check('an old or arbitrary memo cannot replace the clipboard',
+  !obsolete.ok&&obsolete.reason==='memo_changed'&&(await clipboard.readText())===withoutMemo);
+ await evaluate('document.getElementById("copy-memo").click()');
  modes.doctorville='entry-ready';
  const entryBefore=(await state()).automation.entries.find(row=>row.key===seededKey);
  const preflight=await evaluate('window.doctorGlean.preflightEntry('+JSON.stringify(seededKey)+')');

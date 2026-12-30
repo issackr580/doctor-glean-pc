@@ -790,11 +790,14 @@ function ipc(){
   registerIPC('pc:survey-skip',(key,value)=>({ok:automation.survey.skip(key,value)}));
   registerIPC('pc:survey-open',openSurvey);
   registerIPC('pc:survey-settings',settings=>{automation.setSurveySettings(settings);syncResume();return {ok:true};});
-  registerIPC('pc:copy-schedule',async date=>{
+  registerIPC('pc:copy-schedule',async(date,expectedMemo)=>{
     if(date!==viewDate||!validQueryDate(date))return {ok:false,reason:'invalid_date'};
     const sites=catalog.selected();
     if(catalogQueue.updating(date,sites))return {ok:false,reason:'catalog_busy'};
-    const memo=pcOptions.snapshot().memos[date];
+    // The renderer can opt into its last displayed saved memo. Never copy
+    // a draft, arbitrary renderer text, or a later edit it has not seen.
+    const memo=expectedMemo===undefined?undefined:pcOptions.snapshot().memos[date];
+    if(expectedMemo!==memo)return {ok:false,reason:'memo_changed'};
     const schedule=formatPcSchedule(date,sites,catalog.view(date).results,automation.store.day(date).quizAuto);
     await clipboard.writeText(schedule+(memo?'\n\n메모: '+memo:''));
     return {ok:true};

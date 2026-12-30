@@ -53,7 +53,12 @@
       </div>
       <p id="query-date-feedback" role="status" hidden></p>
       <p id="quick-scope" class="muted"></p>
-      <p id="progress" role="status" aria-live="polite"></p>
+      <div class="agenda-progress">
+        <p id="progress" role="status" aria-live="polite"></p>
+        <label id="copy-memo-option" hidden>
+          <input id="copy-memo" type="checkbox" checked>저장 메모 포함
+        </label>
+      </div>
       <section class="agenda-card" aria-labelledby="schedule-title">
         <div class="agenda-columns" aria-hidden="true"><span>시작</span><span>강의</span><span>사이트</span></div>
         <div id="lectures"></div>
@@ -131,6 +136,7 @@
       </div>
       <details class="control">
         <summary>날짜 메모 · <time id="memo-date"></time></summary>
+        <p class="muted">간략 목록에는 이 날짜에 저장한 메모만 포함돼요. 메모를 빼려면 강의 일정에서 ‘저장 메모 포함’을 해제하세요.</p>
         <textarea id="date-memo" maxlength="2000" rows="3" aria-label="선택 날짜 메모" aria-describedby="memo-date memo-feedback" disabled></textarea>
         <button id="save-memo" type="button" disabled>메모 저장</button>
         <span id="memo-feedback" role="status"></span>

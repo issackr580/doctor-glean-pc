@@ -101,6 +101,9 @@ main { max-width: 1040px; padding: 20px 26px 36px; }
 #previous-day::before { transform: translateX(2px) rotate(135deg); }
 #next-day::before { transform: translateX(-2px) rotate(-45deg); }
 .date-selector :focus-visible { position: relative; z-index: 1; }
+.agenda-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 0 10px; }
+#copy-memo-option { display: flex; align-items: center; gap: 5px; margin: 4px 0 4px auto; cursor: pointer; font-size: 13px; }
+#copy-memo { margin: 0; accent-color: var(--accent); }
 #quick-scope, #daily-scope { margin: 0 0 10px; line-height: 1.55; word-break: keep-all; }
 .agenda-card {
   --time-column: 70px;

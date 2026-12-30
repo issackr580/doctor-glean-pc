@@ -73,6 +73,7 @@ function setupNavigation(){
 }
 const dateLabel=new Intl.DateTimeFormat('ko-KR',{month:'long',day:'numeric',weekday:'long',timeZone:'UTC'});
 const datePicker=document.getElementById('query-date'),copyButton=document.getElementById('copy');
+const copyMemo=document.getElementById('copy-memo'),memoOption=document.getElementById('copy-memo-option');
 const cancelButton=document.getElementById('cancel');
 cancelButton.textContent='조회 모두 중지';
 cancelButton.title='모든 날짜와 사이트에서 진행 중이거나 대기 중인 강의 조회를 중지해요.';
@@ -88,6 +89,7 @@ const copyWait='선택한 사이트의 강의 조회가 끝나면 간략 목록�
 function dateControls(){
  const unavailable=!agendaDate||editingDate||!!changingDate;
  copyButton.disabled=unavailable||scheduleUpdating;
+ copyMemo.disabled=unavailable;
  const label=scheduleUpdating?'조회 후 복사 가능':'간략 목록 복사';
  if(copyButton.textContent!==label)copyButton.textContent=label;
  copyButton.title=scheduleUpdating?copyWait:'';
@@ -205,11 +207,16 @@ function renderAgenda(state,events,{running,pending}){
  }
  replaceRows(document.getElementById('lectures'),slots);
  // The picker and main process can both move ahead of the displayed lectures.
- const date=state.date;
+ const date=state.date,memo=state.options?.memos?.[date];
+ memoOption.hidden=!memo;
+ memoOption.title=date+'에 저장한 메모를 간략 목록에 넣어요. 작성 중인 내용은 포함하지 않아요.';
  copyButton.onclick=()=>{
   if(copyButton.disabled)return;
   if(datePicker.value!==date){say('조회 날짜를 확인한 뒤 다시 눌러 주세요.');return;}
-  return perform(()=>api.copySchedule(date),reply=>reply?.ok?date+' 간략 목록을 복사했어요.':
+  const withMemo=!!memo&&copyMemo.checked;
+  return perform(()=>api.copySchedule(date,withMemo?memo:undefined),reply=>reply?.ok?
+   date+' 간략 목록을 복사했어요.'+(withMemo?' 저장 메모를 포함했어요.':memo?' 메모는 제외했어요.':''):
+   reply?.reason==='memo_changed'?'저장한 메모가 바뀌어 복사하지 않았어요. 메모를 확인한 뒤 다시 눌러 주세요.':
    reply?.reason==='catalog_busy'?copyWait:
    reply?.reason==='invalid_date'?'날짜가 바뀌어 복사하지 않았어요. 일정을 확인한 뒤 다시 눌러 주세요.':'간략 목록을 복사하지 못했어요.');
  };
