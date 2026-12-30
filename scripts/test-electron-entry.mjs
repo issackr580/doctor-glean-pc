@@ -124,6 +124,53 @@ async function run(){
  // claim about the authenticated site's CSS classes or private handlers.
  const detailUrl='https://www.doctorville.co.kr/seminar/seminarDetail?seminarId=17',detailWeekday='일월화수목금토'[new Date(date+'T00:00:00Z').getUTCDay()];
  const detailHeader=(action='<button>입장하기</button>',schedule=date+'('+detailWeekday+') '+clock+' ~ 23:59',heading=title,extra='')=>`<main><section><figure>합성 이미지</figure><div><strong>${heading}</strong><div>${schedule}</div><p>합성 강연자</p><span>100 / 200명</span>${extra}${action}</div></section><section><h3>세미나 소개</h3><p>자료 안내 2020-01-01</p></section></main>`;
+ // The protocol callback runs while the original list navigation is outstanding.
+ for(const scenario of ['normal','withdrawn','expired','late_read']){
+  const dir=join(root,'entry-scope-'+scenario),partition='scope-'+randomUUID(),site='doctorville';
+  let now=kstInstant(date,'10:00'),lists=0,details=0,posts=0,bytes=0,inspections=0;
+  const ledger=new LocalState(join(dir,'state.json')),store=new WorkflowStore(join(dir,'workflows.json'),{now:()=>now});
+  ledger.setPaused(false);store.setFeature('entry',true);
+  const catalog={doctorville:{site,date,status:'review',stale:false,checkedAt:now,events:[{site,date,time:'12:20',title,url:detailUrl}]}};
+  const profile=session.fromPartition(partition);
+  await profile.protocol.handle('https',request=>{
+   if(request.method!=='GET'){posts++;return new Response('{}');}
+   const detail=request.url===detailUrl;
+   if(detail)details++;
+   else{
+    lists++;
+    if(scenario==='withdrawn'){
+     const enabled=store.entrySites();store.setEntrySites([]);store.setEntrySites(enabled);
+    }
+    if(scenario==='expired')now=kstInstant(date,'12:30')+1;
+   }
+   const body=shell(detail?detailHeader(`<button onclick="fetch('/synthetic-entry',{method:'POST'})">입장하기</button>`,date+' 12:20 ~ 13:30'):'<main>합성 목록</main>');
+   bytes+=Buffer.byteLength(body);return new Response(body,{headers:{'content-type':'text/html; charset=utf-8'}});
+  });
+  const runner=new EntryRunner({ledger,store,now:()=>now,catalog:()=>catalog,sleep:waitForDispatchWindow,createPage:async(id,signal)=>{
+   const page=syntheticEntryClock(new AutomationPage(id,signal,{...remotePreferences(id),partition}),()=>now);
+   const call=page.call.bind(page);
+   page.call=async(name,args,options)=>{
+    const reply=await call(name,args,options);
+    if(args[1]==='inspect'){
+     inspections++;
+     if(scenario==='late_read')now+=45001;
+    }
+    return reply;
+   };
+   return page;
+  }});
+  runner.reserveCatalog(date,catalog);
+  now=kstInstant(date,'11:30');
+  const target=runner.due();
+  assert.ok(target?.scheduleIdentity);
+  await runner.run(target);
+  const expectedDetail=scenario==='normal'||scenario==='late_read',expectedClicks=scenario==='normal'?1:0;
+  const attempts=Object.keys(ledger.snapshot().jobs).length;
+  console.log('ENTRY_SCOPE:'+JSON.stringify({scenario,lists,details,bytes,inspections,posts,attempts}));
+  check('entry scope '+scenario+' reads only the authorized pages',lists===1&&details===Number(expectedDetail)&&inspections===Number(expectedDetail));
+  check('entry scope '+scenario+' preserves the dispatch budget',posts===expectedClicks&&attempts===expectedClicks);
+  await profile.protocol.unhandle('https');
+ }
  await inspect('doctorville',detailHeader(),{url:detailUrl,work:async(page,posts)=>{
   const r=await page.call('pc-entry.js',[job('doctorville'),'preflight']);check('Doctorville detail binds a plain strong title and one complete header schedule without CSS guesses',r.status==='ready'&&r.targetMatched&&r.dateMatches===1&&r.timeMatches===1&&posts()===0);
  }});

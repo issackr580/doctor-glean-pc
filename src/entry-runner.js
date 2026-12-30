@@ -20,20 +20,23 @@ export class EntryRunner{
  constructor({ledger,store,entryAllowed=()=>true,createPage,createInspectionPage,catalog=()=>({}),contextEpoch=()=>0,medigateCounter,isManualOpen=()=>false,onChange=()=>{},onEvent=()=>{},now=Date.now,sleep=waitFor,traceEntry=()=>({}),observeEntry=()=>{}}){Object.assign(this,{ledger,store,entryAllowed,createPage,createInspectionPage,catalog,contextEpoch,medigateCounter,isManualOpen,onChange,onEvent,now,sleep,traceEntry,observeEntry});this.active=null;this.revisions=new Map();this.revisionWaits=new Map();if('policyConsumed' in store)store.policyConsumed=job=>legacyHmpConsumed(ledger,job);store.migrateEntryPolicies?.();}
  #trace(job,kind){let trace;try{trace=this.traceEntry(job,kind);}catch{}return {event:(phase,detail)=>{try{trace?.event?.(phase,{...detail,identityMode:canonicalIdentity(job)?'official':'legacy'});}catch{}},finish:(...args)=>{try{trace?.finish?.(...args);}catch{}}};}
  #observe(job,phase,detail){try{this.observeEntry(job,phase,detail);}catch{}}
- async #catalogDetail(job,page,trace,signal,reference,checkRead){
+ async #catalogDetail(job,page,trace,checkRead,reference){
   const ref=reference??catalogEntryReference(job,this.catalog(job.date));
   trace.event('inspect',{targetSource:'catalog',catalogReference:!ref?'missing':ref.status==='navigate'?(ref.scheduleChanged?'schedule_changed':'matched'):ref.status==='ambiguous'?'ambiguous':'unsafe',readOnly:true});
   if(!ref)return {used:false};
   if(ref.status!=='navigate')return {used:false,reply:ref};
-  checkRead?.();
-  if(['login','provider'].includes(page.route)&&!await page.resumeAfterLogin?.())return {used:false,reply:{status:'login',reason:'login_required'}};
+  checkRead();
+  if(['login','provider'].includes(page.route)){
+   const resumed=await page.resumeAfterLogin?.();
+   checkRead();
+   if(!resumed)return {used:false,reply:{status:'login',reason:'login_required'}};
+  }
   if(!doctorvilleDetailNavigation(page.url,ref.url))return {used:false,reply:{status:'blocked',reason:'policy_rejected'}};
   trace.event('target_open_requested',{status:'navigate',reason:'read_only',readOnly:true,targetSource:'catalog'});
   this.emit('open_detail',job,{reason:'read_only',readOnly:true});
-  checkRead?.();
+  checkRead();
   await page.load(ref.url);
-  checkRead?.();
-  if(signal.aborted||job.date!==kstDate(this.now()))throw Error('cancelled');
+  checkRead();
   const exact=page.url===ref.url;
   trace.event('target_open_response',{status:exact?'detail_opened':'target_missing',readOnly:true,targetSource:'catalog'});
   if(!exact&&!['login','provider'].includes(page.route))return {used:true,reply:{status:'blocked',reason:'policy_rejected'}};
@@ -77,30 +80,46 @@ export class EntryRunner{
   const original=this.store.entries().find(job=>job.key===key),controller=new AbortController(),run={job:original,kind:'schedule',controller,page:null};this.active=run;
   const began=this.now(),trace=this.#trace(original,'prepare');let reply={},reads=0,updated=false,result={status:'unknown',reason:'scope_changed',attempted:false};
   const rejected=reason=>{result={status:reason==='cancelled'?'cancelled':'blocked',reason,attempted:false};return {ok:false,reason};};
+  // A verified detail can recover a past reservation. Its authority comes
+  // from the current proposal, including the catalog and account generations.
+  let inspectUntil=Infinity;
+  const checkRead=()=>{
+   if(controller.signal.aborted)throw Error('cancelled');
+   const current=!this.store.failed&&!this.isManualOpen(original.site)&&!this.ledger.snapshot().paused&&this.#currentRevision(proposal);
+   if(!current)throw Error('scope_changed');
+   if(this.now()>inspectUntil)throw Error('time_limit');
+   return current;
+  };
   this.emit('preflight',original,{readOnly:true,reason:'scope_changed'});this.onChange();
   try{
+   checkRead();
    run.page=await this.createInspectionPage(original.site,controller.signal,{onDiagnostic:(phase,detail)=>{if(this.active===run&&!controller.signal.aborted)trace.event(phase,detail);}});
-   await run.page.load(siteById(original.site).url);await run.page.ready?.();
-   if(controller.signal.aborted)throw Error('cancelled');
+   checkRead();
+   await run.page.load(siteById(original.site).url);
+   checkRead();
+   await run.page.ready?.();
+   checkRead();
    if(['login','provider'].includes(run.page.route)){reply={status:'login',reason:'login_required'};return {ok:false,reason:reply.reason};}
-   if(!this.#currentRevision(proposal)||this.ledger.snapshot().paused)return rejected('scope_changed');
-   const detail=await this.#catalogDetail(proposal.job,run.page,trace,controller.signal,proposal.reference);
+   const detail=await this.#catalogDetail(proposal.job,run.page,trace,checkRead,proposal.reference);
    if(!detail.used||detail.reply){reply=detail.reply??{status:'blocked',reason:'policy_rejected'};return {ok:false,reason:reply.reason};}
-   const observedAt=this.now();let fingerprint='',stable=0;
-   while(reads<21&&this.now()-observedAt<=8000){
-    if(controller.signal.aborted)throw Error('cancelled');
-    if(!this.#currentRevision(proposal)||this.ledger.snapshot().paused)return rejected('scope_changed');
+   const observedAt=this.now();inspectUntil=observedAt+8000;
+   let fingerprint='',stable=0;
+   while(reads<21&&this.now()<=inspectUntil){
+    checkRead();
     await run.page.ready?.();
+    checkRead();
     if(run.page.url!==proposal.reference.url||['login','provider'].includes(run.page.route)){reply={status:'blocked',reason:'policy_rejected'};break;}
-    const generation=run.page.version;reply=await run.page.call('pc-entry.js',[proposal.job,'schedule-inspect']);reads++;
-    if(run.page.version!==generation||run.page.url!==proposal.reference.url||controller.signal.aborted)return rejected(controller.signal.aborted?'cancelled':'scope_changed');
+    const generation=run.page.version;
+    const sameDocument=()=>run.page.version===generation&&run.page.url===proposal.reference.url;
+    reply=await run.page.call('pc-entry.js',[proposal.job,'schedule-inspect'],{authorize:()=>{checkRead();return sameDocument();}});reads++;
+    checkRead();
+    if(!sameDocument())return rejected('scope_changed');
     trace.event('inspect',{...reply,readOnly:true,pageGeneration:run.page.version});
     const next=JSON.stringify([reply.status,reply.reason,reply.targetMatched,reply.dateMatches,reply.observedTime,reply.endsAt,reply.scheduleMatches,reply.matchedTargets,reply.entryControls]);
     stable=next===fingerprint?stable+1:1;fingerprint=next;
     const exact=reply.targetMatched===true&&reply.dateMatches===1&&typeof reply.observedTime==='string'&&reply.scheduleMatches===1&&reply.matchedTargets===1;
     if(exact&&stable>=2&&['ready','not_open'].includes(reply.status)){
-     const current=this.#currentRevision(proposal);
-     if(!current||controller.signal.aborted||this.ledger.snapshot().paused)return rejected(controller.signal.aborted?'cancelled':'scope_changed');
+     const current=checkRead();
      const now=this.now(),job=confirmedRevisionTiming(original,reply,now);if(!job)return rejected('scope_changed');
      const changed=!job.unchanged,change={oldTime:original.time,time:job.time,oldStart:original.start,start:job.start,oldDue:original.due,due:job.due,oldDeadline:original.deadline,deadline:job.deadline,checkedAt:now,...(job.recovered?{recovered:true}:{})};
      result={...reply,status:reply.status==='ready'?'complete':reply.status,attempted:false,reads,elapsedMs:Math.max(0,now-began)};
@@ -111,7 +130,11 @@ export class EntryRunner{
     if(stable>=3&&this.now()-observedAt>=1600&&reply.status==='target_missing')break;
     await this.sleep(400,controller.signal);
    }return {ok:false,reason:safeReason(reply.reason)};
-  }catch(error){result={status:controller.signal.aborted?'cancelled':this.store.failed?'blocked':'network',reason:controller.signal.aborted?'cancelled':this.store.failed?'storage_error':'network_error',attempted:false};if(this.store.failed)throw error;return {ok:false,reason:result.reason};}
+  }catch(error){
+   if(!this.store.failed&&(error.code??error.message)==='scope_changed')return rejected(controller.signal.aborted?'cancelled':'scope_changed');
+   const reason=(error.code??error.message)==='time_limit'?'time_limit':'network_error';
+   result={status:controller.signal.aborted?'cancelled':this.store.failed?'blocked':'network',reason:controller.signal.aborted?'cancelled':this.store.failed?'storage_error':reason,attempted:false};if(this.store.failed)throw error;return {ok:false,reason:result.reason};
+  }
   finally{
    if(!updated&&result.status==='unknown')result={...reply,status:reply.status??'unknown',reason:safeReason(reply.reason??'scope_changed'),attempted:false};
    trace.finish({...result,readOnly:true});
@@ -265,7 +288,7 @@ export class EntryRunner{
     trace.event('inspect',{...reply,readOnly:true,pageGeneration:run.page.version});
     stable=next===fingerprint?stable+1:1;fingerprint=next;
     if(!detailRead&&stable>=2&&job.site==='doctorville'&&reply.status==='target_missing'&&(canonicalIdentity(job)?reply.identityMatches:reply.titleMatches)>0&&reply.dateMissingCards===(canonicalIdentity(job)?reply.identityMatches:reply.titleMatches)){
-     detailRead=true;const detail=await this.#catalogDetail(job,run.page,trace,controller.signal,undefined,checkRead);
+     detailRead=true;const detail=await this.#catalogDetail(job,run.page,trace,checkRead);
      if(detail.reply){reply=detail.reply;break;}
      if(detail.used){observedAt=this.now();fingerprint='';stable=0;continue;}
     }
@@ -334,11 +357,26 @@ export class EntryRunner{
   const emit=(phase,detail={})=>this.emit(phase,job,{runId,...detail});
   const ownerEpoch=this.ledger.snapshot().epoch,selectionEpoch=this.store.selectionEpoch,accountEpoch=this.contextEpoch(job.site);
   const sameScope=()=>{
-   const current=this.store.entries(job.date).find(j=>j.key===job.key),rows=this.store.entries(job.date),markers=current&&(current.entryAttempted===false||dispatched&&current.entryAttempted===true&&current.status==='attempting');
-   return automaticEntrySite(job.site)&&this.entryAllowed(job.site)&&validHmpCheckpoint(job)&&!legacyHmpOverlap(this.ledger,job)&&!!markers&&sameWorker(job,current)&&!current.identityBlock&&!duplicateIdentityKeys(rows).has(job.key)&&!controller.signal.aborted&&!this.ledger.snapshot().paused&&this.ledger.snapshot().epoch===ownerEpoch&&this.store.selectionEpoch===selectionEpoch&&this.contextEpoch(job.site)===accountEpoch&&this.store.features().entry&&this.store.entrySites().includes(job.site)&&!['cancelled','manual_clicked','clicked','unknown','not_registered','stopped'].includes(current.status)&&job.date===kstDate(this.now())&&!this.store.failed;
+   const rows=this.store.entries(job.date),current=rows.find(j=>j.key===job.key),ledger=this.ledger.snapshot();
+   const markers=current&&(current.entryAttempted===false||dispatched&&current.entryAttempted===true&&current.status==='attempting');
+   return automaticEntrySite(job.site)&&this.entryAllowed(job.site)&&validHmpCheckpoint(job)&&!legacyHmpOverlap(this.ledger,job)&&!!markers&&sameWorker(job,current)&&!current.identityBlock&&!duplicateIdentityKeys(rows).has(job.key)&&!controller.signal.aborted&&!ledger.paused&&ledger.epoch===ownerEpoch&&this.store.selectionEpoch===selectionEpoch&&this.contextEpoch(job.site)===accountEpoch&&this.store.features().entry&&this.store.entrySites().includes(job.site)&&!['cancelled','manual_clicked','clicked','unknown','not_registered','stopped'].includes(current.status)&&job.date===kstDate(this.now())&&!this.store.failed;
   };
   const allowed=()=>sameScope()&&!this.isManualOpen(job.site);
-  const canRecover=()=>!prepare&&!dispatched&&this.now()-began<45000&&this.now()>=job.due&&this.now()<=job.deadline&&sameScope();
+  // Apply the original inspection window at each navigation and document
+  // boundary. Settling a dispatched ticket still uses its own evidence rules.
+  const windowFailure=()=>{
+   const now=this.now();
+   if(prepare?now>=job.start:now>job.deadline)return 'expired';
+   return now-began>=45000?'time_limit':'';
+  };
+  const canInspect=()=>allowed()&&!windowFailure();
+  const checkRead=()=>{
+   if(!allowed())throw Error('scope_changed');
+   const failure=windowFailure();
+   if(failure)throw Error(failure);
+   return true;
+  };
+  const canRecover=()=>!prepare&&!dispatched&&this.now()>=job.due&&sameScope()&&!windowFailure();
   let medigateDetail;
   const medigateDetailChanged=page=>medigateDetail&&parseOfficialIdentity('medigate',page.url)?.id!==medigateDetail.lectureIdentity.id;
   const nativeJob=()=>({...job,...medigateDetail,due:prepare&&job.site!=='hmp'?job.prepAt:job.due,deadline:prepare&&job.site!=='hmp'?job.start-1:job.deadline,...(liveCatalogRead?{requireDoctorDetail:true}:{}),...(job.site==='hmp'?{hmpRepeatSchema:2,hmpSlot:job.slot,...(prepare?{hmpPreparation:true}:{})}:{})});
@@ -371,7 +409,12 @@ export class EntryRunner{
    emit('start',{startedAt:began,delayMs:Math.max(0,began-job.due),readOnly:prepare});
    if(this.isManualOpen(job.site)){receipt={status:'busy',reason:'manual_view_open'};return false;}
    if(!prepare)this.store.updateEntry(job.key,{status:'running'});
-   run.page=await this.createPage(job.site,controller.signal,{purpose:'entry',canRecover,onDiagnostic:(phase,detail)=>{if(this.active===run&&!controller.signal.aborted)trace.event(phase,detail);}});const page=run.page;await page.load(siteById(job.site).url);let navigations=0,detailOpened=false,pcDetailRead=false,changeSignature='';
+   checkRead();
+   run.page=await this.createPage(job.site,controller.signal,{purpose:'entry',canRecover,onDiagnostic:(phase,detail)=>{if(this.active===run&&!controller.signal.aborted)trace.event(phase,detail);}});
+   const page=run.page;
+   const load=async url=>{checkRead();await page.load(url);checkRead();};
+   await load(siteById(job.site).url);
+   let navigations=0,detailOpened=false,pcDetailRead=false,changeSignature='';
    let medigateEventUrl;
    if(job.site==='medigate'&&this.medigateCounter&&!this.medigateCounter.page(job.date.slice(0,7))){
     try{medigateEventUrl=await discoverMedigatePage(page,job.date.slice(0,7),controller.signal);}catch{}
@@ -381,26 +424,29 @@ export class EntryRunner{
    if(job.site==='doctorville'&&!prepare&&job.scheduleIdentity){
     const reference=catalogEntryReference(job,this.catalog(job.date));
     if(reference?.status==='navigate'&&detailIdentity(reference.url)===job.scheduleIdentity){
-     const detail=await this.#catalogDetail(job,page,trace,controller.signal,reference);
+     const detail=await this.#catalogDetail(job,page,trace,checkRead,reference);
      if(detail.reply){receipt=detail.reply;return false;}
      if(detail.used){pcDetailRead=true;detailOpened=true;navigations++;}
     }
    }
-   while(allowed()&&this.now()-began<45000&&(prepare?this.now()<job.start:this.now()<=job.deadline)){
+   while(canInspect()){
     if(['login','provider'].includes(page.route)){if(await page.resumeAfterLogin?.())continue;receipt={status:'login',reason:'login_required'};break;}
     if(medigateDetailChanged(page)){receipt={status:'blocked',reason:'detail_required'};break;}
-    let reply=await page.call(pcDetailRead?'pc-entry.js':'auto-entry.js',[{...nativeJob(),detailOpened},'inspect']);if(!allowed()){receipt={status:'cancelled',reason:'scope_changed'};break;}adapter=pcDetailRead?'pc-entry.js':'auto-entry.js';
+    let reply=await page.call(pcDetailRead?'pc-entry.js':'auto-entry.js',[{...nativeJob(),detailOpened},'inspect'],{authorize:checkRead});
+    checkRead();adapter=pcDetailRead?'pc-entry.js':'auto-entry.js';
     const obstacle=page.entryObstacle?.();if(obstacle?.status==='login'&&await page.resumeAfterLogin?.())continue;if(obstacle)reply=obstacle;
     const medigateLink=job.site==='medigate'&&reply.status==='navigate';
     // Doctorville's original reader can find an old clock in a title or end
     // time. Every result, including ready, must cross the strict PC reader.
     if(!pcDetailRead&&(job.site==='doctorville'||medigateLink||['medigate','keymedi','hmp','bluepharm'].includes(job.site)&&['target_missing','button_missing','ambiguous'].includes(reply.status))){
-     const supplement=await page.call('pc-entry.js',[nativeJob(),'inspect']);if(!allowed()){receipt={status:'cancelled',reason:'scope_changed'};break;}
+     checkRead();
+     const supplement=await page.call('pc-entry.js',[nativeJob(),'inspect'],{authorize:checkRead});
+     checkRead();
      emit('inspect',{...cleanReceipt(supplement,this.now()),reader:'pc',dateMatches:supplement.dateMatches,timeMatches:supplement.timeMatches,duplicateEquivalent:supplement.duplicateEquivalent});
      this.store.updateEntry(job.key,{inspection:cleanEntryInspection({...supplement,readOnly:false},this.now())});
      trace.event('inspect',{...supplement,reader:'pc',pageGeneration:page.version});
      if(job.site==='doctorville'&&!prepare&&!liveCatalogRead&&(canonicalIdentity(job)?supplement.identityMatches:supplement.titleMatches)>0&&supplement.dateMissingCards===(canonicalIdentity(job)?supplement.identityMatches:supplement.titleMatches)&&['target_missing','navigate'].includes(supplement.status)){
-      const detail=await this.#catalogDetail(job,page,trace,controller.signal);
+      const detail=await this.#catalogDetail(job,page,trace,checkRead);
       if(detail.reply){receipt=detail.reply;break;}
       if(detail.used){pcDetailRead=true;detailOpened=true;navigations++;continue;}
      }
@@ -425,7 +471,7 @@ export class EntryRunner{
      liveCatalogRead=true;pcDetailRead=false;detailOpened=false;
      if(++navigations>3){receipt={status:'blocked',reason:'policy_rejected'};break;}
      trace.event('target_open_requested',{status:'navigate',reason:'read_only',targetSource:'live_catalog',readOnly:true});
-     await page.load(siteById(job.site).url);
+     await load(siteById(job.site).url);
      trace.event('target_open_response',{status:'detail_opened',targetSource:'live_catalog',readOnly:true});
      continue;
     }
@@ -440,7 +486,7 @@ export class EntryRunner{
       emit('open_detail',cleanReceipt(receipt,this.now()));
      }
      trace.event('target_open_requested',{status:'navigate'});
-     await page.load(reply.url);
+     await load(reply.url);
      if(medigateDetailChanged(page)&&!['login','provider'].includes(page.route)){
       receipt={status:'blocked',reason:'detail_required'};trace.event('target_open_response',receipt);break;
      }
@@ -448,31 +494,34 @@ export class EntryRunner{
     }
     if(reply.status==='open_catalog'){
      if(detailOpened){receipt={status:'button_missing',reason:'no_target'};break;}
-     await page.call('auto-entry.js',[nativeJob(),'open_catalog'],{navigation:true});await this.sleep(500,controller.signal);continue;
+     checkRead();
+     await page.call('auto-entry.js',[nativeJob(),'open_catalog'],{navigation:true,authorize:checkRead});await this.sleep(500,controller.signal);continue;
     }
     if(reply.status==='open_target'){
      emit('open_detail',cleanReceipt(receipt,this.now()));
      if(detailOpened){receipt={status:'button_missing',reason:'no_target'};break;}
-     trace.event('target_open_requested',{status:'open_target'});const opened=await page.call('auto-entry.js',[{...nativeJob(),detailOpened:false},'open_target'],{navigation:true});trace.event('target_open_response',opened);detailOpened=true;if(job.site==='doctorville')pcDetailRead=true;await this.sleep(600,controller.signal);continue;
+     trace.event('target_open_requested',{status:'open_target'});checkRead();
+     const opened=await page.call('auto-entry.js',[{...nativeJob(),detailOpened:false},'open_target'],{navigation:true,authorize:checkRead});
+     trace.event('target_open_response',opened);detailOpened=true;if(job.site==='doctorville')pcDetailRead=true;await this.sleep(600,controller.signal);continue;
     }
     if(reply.status==='ready'){
      if(reply.targetMatched!==true){receipt={status:'ambiguous',reason:'no_target'};break;}
      if(job.entryClosesAt&&(!Number.isSafeInteger(reply.endsAt)||reply.endsAt<=this.now())){receipt={status:'lecture_ended',reason:'lecture_ended'};break;}
      const documentBinding=page.entryBinding?.();
      const baseline=job.site==='medigate'&&this.medigateCounter?
-      await this.#medigateBaseline(job,page,controller.signal,allowed,medigateEventUrl):null;
-     if(!allowed()||this.now()>job.deadline){receipt={status:'cancelled',reason:'scope_changed',attempted:false};break;}
+      await this.#medigateBaseline(job,page,controller.signal,canInspect,medigateEventUrl):null;
+     checkRead();
      if(job.site==='medigate'&&this.medigateCounter&&!this.medigateCounter.allowed()){
       receipt={status:'blocked',reason:'site_wait',attempted:false};break;
      }
      const input={site:job.site,kind:'entry',date:job.date,target:job.key,slot:hmpLedgerSlot(job),dueAt:job.due,deadline:job.deadline};
-     ticket=this.ledger.reserve(input,this.now());if(!ticket||!allowed()||!this.ledger.beginDispatch(ticket,this.now())){receipt={status:'unknown',reason:'duplicate_prevented'};break;}
+     ticket=this.ledger.reserve(input,this.now());if(!ticket||!canInspect()||!this.ledger.beginDispatch(ticket,this.now())){receipt={status:'unknown',reason:'duplicate_prevented'};break;}
      this.store.updateEntry(job.key,{status:'attempting',entryAttempted:true});page.allowPopups(true);const before=page.version,beforeUrl=page.url;dispatched=true;
      page.armEntryDispatch?.({providerOnly:job.site==='medigate'&&!!this.medigateCounter});
      resourceCount('entryDispatches');emit('dispatch',{attempted:true,targetMatched:true});
      trace.event('click_requested',{attempted:true,targetMatched:true});
      let executed;
-     try{executed=await page.call(adapter,[nativeJob(),'click'],{navigation:true,expectedDocument:documentBinding,authorize:()=>allowed()&&this.ledger.snapshot().jobs[ticket.key]?.state==='attempting'&&this.ledger.snapshot().epoch===ticket.epoch});}
+     try{executed=await page.call(adapter,[nativeJob(),'click'],{navigation:true,expectedDocument:documentBinding,authorize:()=>canInspect()&&this.ledger.snapshot().jobs[ticket.key]?.state==='attempting'&&this.ledger.snapshot().epoch===ticket.epoch});}
      catch(error){if(!baseline||!allowed())throw error;executed={status:'unknown'};}
      trace.event('click_response',executed);
      receipt={...reply,status:executed.status==='clicked'?'clicked':'unknown',reason:executed.status==='clicked'?'clicked':'navigation_unconfirmed',attempted:true};
@@ -526,7 +575,11 @@ export class EntryRunner{
     if(['login','blocked','ambiguous','invalid','lecture_ended','not_registered'].includes(reply.status))break;
     if(this.now()-began>=8000)break;await this.sleep(900,controller.signal);
    }
-  }catch(error){const code=error.code??error.message;receipt={status:dispatched?'unknown':controller.signal.aborted?'cancelled':['policy_rejected','site_wait'].includes(code)?'blocked':'network',reason:safeReason(controller.signal.aborted?'cancelled':code),attempted:dispatched};}
+  }catch(error){
+   const code=error.code??error.message;
+   const status=dispatched?'unknown':controller.signal.aborted?'cancelled':code==='expired'?'expired':code==='scope_changed'?'unknown':['policy_rejected','site_wait'].includes(code)?'blocked':'network';
+   receipt={status,reason:safeReason(controller.signal.aborted?'cancelled':code),attempted:dispatched};
+  }
   finally{
    if(!detached)finalize();
   }

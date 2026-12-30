@@ -118,6 +118,142 @@ test('global cancellation leaves an unchanged future proposal pending without ap
  const s=setup(t);s.propose();let deliver,entered;const waiting=new Promise(resolve=>{entered=resolve;});s.page.load=async function(u){this.url=u;if(u===url){entered();await new Promise(resolve=>{deliver=resolve;});}};
  const pending=s.runner.reviseSchedule(s.key);await waiting;s.runner.cancel();deliver();await pending;assert.equal(s.store.entries()[0].time,'12:20');assert.ok(s.runner.revisionDue(s.key));assert.equal(s.calls.length,0);
 });
+test('schedule verification checks its owner before the first load, detail navigation and document read',async t=>{
+ for(const stage of ['create','open_detail','ready','inject']){
+  const s=setup(t),before=s.store.entries(),read=s.page.call.bind(s.page);s.propose();
+  const revoke=()=>{s.store.setEntrySites([]);s.store.setEntrySites(['doctorville']);};
+  s.runner.createInspectionPage=async()=>{if(stage==='create')revoke();return s.page;};
+  s.runner.onEvent=({phase})=>{if(stage==='open_detail'&&phase===stage)revoke();};
+  s.page.ready=async()=>{if(stage==='ready'&&s.page.url===url)revoke();};
+  s.page.call=async(name,args,options)=>{
+   if(stage==='inject')revoke();
+   if(options?.authorize&&!options.authorize())throw Error('scope_changed');
+   return read(name,args);
+  };
+  assert.deepEqual(await s.runner.reviseSchedule(s.key),{ok:false,reason:'scope_changed'});
+  assert.equal(s.loads.length,stage==='create'?0:stage==='open_detail'?1:2);
+  assert.equal(s.calls.length,0);assert.ok(s.page.closed);assert.equal(s.actionPages,0);
+  assert.deepEqual(new WorkflowStore(s.file).entries(),before);assert.deepEqual(s.ledger.snapshot().jobs,{});
+ }
+});
+test('a late second schedule response cannot retime the reservation or spend an entry attempt',async t=>{
+ const s=setup(t),before=s.store.entries(),read=s.page.call.bind(s.page);s.propose();
+ s.page.call=async(...args)=>{
+  const result=await read(...args);
+  if(s.calls.length===2)s.clock.set(s.clock.now()+7601);
+  return result;
+ };
+ assert.deepEqual(await s.runner.reviseSchedule(s.key),{ok:false,reason:'time_limit'});
+ assert.equal(s.calls.length,2);assert.equal(s.runner.revisionDue(),null);
+ assert.deepEqual(new WorkflowStore(s.file).entries(),before);assert.deepEqual(s.ledger.snapshot().jobs,{});
+});
+test('entry stops before opening a cached detail when the list response loses its original authority',async t=>{
+ for(const change of ['selection','account','deadline']){
+  const s=setup(t,{now:'12:29:59'}),load=s.page.load.bind(s.page);
+  let account=0;
+  s.runner.contextEpoch=()=>account;
+  const prior=cleanReceipt({status:'login',attempted:false},s.clock.now()-1000);
+  s.store.updateEntry(s.key,{preflight:prior});
+  s.runner.createPage=async()=>s.page;
+  s.page.load=async target=>{
+   await load(target);
+   if(target===url)return;
+   if(change==='account')account++;
+   if(change==='selection'){s.store.setEntrySites([]);s.store.setEntrySites(['doctorville']);}
+   if(change==='deadline')s.clock.set(s.clock.now()+1001);
+  };
+  await s.runner.run(s.runner.due());
+  assert.equal(s.loads.length,1);assert.equal(s.calls.length,0);assert.ok(s.page.closed);assert.equal(s.runner.busy,false);
+  const store=new WorkflowStore(s.file);new EntryRunner({...s.options,store}).recover();
+  const [row]=store.entries();
+  assert.deepEqual(row.preflight,prior);assert.equal(row.entryAttempted,false);
+  if(change==='deadline')assert.equal(row.receipt.status,'expired');
+  assert.equal(row.receipt.attempted,false);assert.deepEqual(s.ledger.snapshot().jobs,{});
+ }
+});
+test('the original entry inspection budget covers detail fallback, list return and the first dispatch',async t=>{
+ for(const response of ['missing-date','wrong-title','ready']){
+  const s=setup(t,{now:'11:30'}),load=s.page.load.bind(s.page),listOnly=response==='missing-date';
+  if(listOnly)s.store.updateEntry(s.key,{scheduleIdentity:undefined});
+  s.runner.createPage=async()=>s.page;
+  s.page.load=async target=>{await load(target);s.clock.set(s.clock.now()+(listOnly?40000:22000));};
+  s.page.call=async(name,[,mode])=>{
+   s.calls.push(mode);
+   if(name==='auto-entry.js')return {status:'target_missing'};
+   s.clock.set(s.clock.now()+(listOnly?5000:1000));
+   if(response==='wrong-title')return {status:'target_missing',reason:'title_unmatched',titleMatches:0};
+   if(listOnly)return {status:'target_missing',identityMatches:1,titleMatches:1,dateMissingCards:1};
+   return exact;
+  };
+  await s.runner.run(s.runner.due());
+  assert.equal(s.loads.length,listOnly?1:2);assert.deepEqual(s.calls,listOnly?['inspect','inspect']:['inspect']);
+  const [row]=s.store.entries();
+  assert.equal(row.receipt.reason,'time_limit');assert.equal(row.receipt.attempted,false);
+  assert.equal(row.status,'reserved');assert.equal(row.retries,1);assert.equal(row.nextAt,at('12:15'));
+  assert.equal(row.entryAttempted,false);assert.deepEqual(s.ledger.snapshot().jobs,{});
+ }
+});
+test('an inspection timeout cannot extend a deadline or restore exhausted retries',async t=>{
+ for(const [now,retries] of [['12:28',0],['11:30',4]]){
+  const s=setup(t,{now});s.store.updateEntry(s.key,{retries});
+  s.runner.createPage=async()=>s.page;
+  s.page.load=async target=>{s.loads.push(target);s.clock.set(s.clock.now()+45000);};
+  await s.runner.run(s.runner.due());
+  const [row]=new WorkflowStore(s.file).entries();
+  assert.equal(s.loads.length,1);assert.equal(s.calls.length,0);
+  assert.equal(row.receipt.reason,'time_limit');assert.equal(row.status,'network');assert.equal(row.nextAt,0);
+  assert.equal(row.retries,retries);assert.equal(row.deadline,at('12:30'));assert.deepEqual(s.ledger.snapshot().jobs,{});
+ }
+});
+test('Hanmi keeps independent checkpoints after an unexecuted timeout and stops after an uncertain dispatch',async t=>{
+ for(const [now,phase,next] of [['13:00','inspect','13:25'],['13:25','inspect','13:35'],['13:25','click',null]]){
+  const s=setup(t,{now});s.store.setEntrySites(['hmp']);
+  const event={site:'hmp',date,time:'13:00',title:'합성 한미 시간 확인',registrationStatus:'registered',lectureIdentity:{schemaVersion:1,kind:'schedule',id:'731',source:'hmp_go_detail'}};
+  s.runner.reserveCatalog(date,{hmp:{status:'review',stale:false,checkedAt:s.clock.now(),events:[event]}});
+  let clicks=0;
+  s.runner.createPage=async()=>({route:'catalog',version:1,close(){},allowPopups(){},
+   load:async()=>s.clock.set(s.clock.now()+44500),
+   call:async(_,[,mode],{authorize})=>{
+    if(mode===phase)s.clock.set(s.clock.now()+500);
+    if(!authorize())throw Error('scope_changed');
+    if(mode==='click')clicks++;
+    return exact;
+   }
+  });
+  const job=s.runner.due();await s.runner.run(job);
+  const row=new WorkflowStore(s.file).entries().find(r=>r.key===job.key);
+  assert.equal(clicks,0);assert.equal(row.attempts.length,1);
+  if(next){
+   assert.equal(row.receipt.reason,'time_limit');assert.equal(row.receipt.attempted,false);
+   assert.equal(row.status,'reserved');assert.equal(row.nextAt,at(next));assert.equal(row.deadline,at(next)+90000);
+   assert.deepEqual(s.ledger.snapshot().jobs,{});
+  }else{
+   assert.equal(row.status,'unknown');assert.equal(row.entryAttempted,true);assert.equal(row.nextAt,0);
+   assert.equal(s.runner.retryJob(row.key),false);assert.equal(s.runner.due(at('13:35')),null);
+   assert.deepEqual(Object.values(s.ledger.snapshot().jobs).map(job=>job.state),['unknown']);
+  }
+ }
+});
+test('the last click authorization respects the read budget without releasing a recorded attempt',async t=>{
+ for(const expires of ['before-injection','after-click']){
+  const s=setup(t,{now:'11:30'}),load=s.page.load.bind(s.page);
+  let clicks=0;
+  s.runner.createPage=async()=>s.page;s.page.allowPopups=()=>{};
+  s.page.load=async target=>{await load(target);s.clock.set(s.clock.now()+22000);};
+  s.page.call=async(_,[,mode],{authorize})=>{
+   if(mode==='inspect')return exact;
+   if(expires==='before-injection')s.clock.set(s.clock.now()+1000);
+   if(!authorize())throw Error('scope_changed');
+   clicks++;s.clock.set(s.clock.now()+1000);return {status:'clicked'};
+  };
+  await s.runner.run(s.runner.due());
+  const row=new WorkflowStore(s.file).entries()[0];
+  assert.equal(clicks,expires==='before-injection'?0:1);
+  assert.equal(row.status,clicks?'clicked':'unknown');assert.equal(row.entryAttempted,true);assert.equal(row.attempts.length,1);
+  assert.equal(s.runner.retryJob(s.key),false);assert.equal(s.runner.due(),null);
+  assert.deepEqual(Object.values(s.ledger.snapshot().jobs).map(job=>job.state),['unknown']);
+ }
+});
 test('the controller verifies an old due reservation first, then dispatches only on its revised timer',async t=>{
  const s=setup(t,{now:'11:40'});s.results=s.catalog('12:45');let clicks=0,inspectionSignal,deliver,entered;const waiting=new Promise(resolve=>{entered=resolve;});
  const load=s.page.load.bind(s.page);s.page.load=async function(u){await load(u);if(u===url){entered();await new Promise(resolve=>{deliver=resolve;});}};
