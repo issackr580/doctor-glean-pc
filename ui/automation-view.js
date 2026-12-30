@@ -71,7 +71,9 @@ function openResume({epoch,choices},api,perform){
   if(!sameChoices(latest.resume.choices)){sync(latest.resume.choices);return;}
   phase='submitting';update();
   const result=await perform(()=>api.setPaused(false,[...selected],epoch),reply=>reply?.ok?'선택한 작업만 재개했어요.':
-   reply?.reason==='cancelled'?'재개를 취소했어요.':'재개하지 못했어요. 설정과 저장 공간을 확인한 뒤 다시 선택해 주세요.');
+   reply?.reason==='cancelled'?'재개를 취소했어요.':
+   reply?.reason==='stop_marker_error'?'중지 표시를 해제할 수 없어 재개하지 않았어요. 앱 데이터 폴더의 상태와 권한을 확인해 주세요.':
+   '재개하지 못했어요. 설정과 저장 공간을 확인한 뒤 다시 선택해 주세요.');
   if(!current())return;
   phase='';
   if(result?.ok){dialog.close();return;}

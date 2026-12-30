@@ -304,3 +304,53 @@ test('a retried stop clears the previous selection even when the ledger remains 
  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).keys,[]);
  assert.equal(restart().allows('hmp:entry'),false);
 });
+
+test('a restart after two locked stop files cannot restore old approvals or erase an attempt',async t=>{
+ const {state,file,scope,ledger,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ const date='2026-12-28',now=kstInstant(date,'13:10');
+ const job={site:'hmp',kind:'entry',date,target:'b'.repeat(64),slot:0,dueAt:now,deadline:now+90000};
+ const ticket=ledger.reserve(job,now);
+ assert.ok(ledger.beginDispatch(ticket,now));assert.ok(ledger.finish(ticket,'unknown',now));
+ const attempts=ledger.snapshot().jobs;
+ for(const path of [state,file]){renameSync(path,path+'.old');mkdirSync(path);}
+ assert.throws(()=>ledger.setPaused(true),/pause_not_saved/);
+ for(const path of [state,file]){rmSync(path,{recursive:true});renameSync(path+'.old',path);}
+ const one=restart();
+ assert.equal(one.ledger.snapshot().paused,true);
+ assert.deepEqual(one.snapshot().active,[]);
+ assert.equal(one.ledger.reserve({...job,slot:1},now),null);
+ const two=restart();
+ assert.equal(two.allows('hmp:entry'),false);
+ assert.deepEqual(two.ledger.snapshot().jobs,attempts);
+ assert.ok((await two.resume(['hmp:catalog'],two.snapshot().epoch,yes,yes)).ok);
+ const fresh=restart();
+ assert.deepEqual(fresh.snapshot().active,['hmp:catalog']);
+ assert.equal(fresh.ledger.reserve(job,now),null);
+});
+
+test('unrecognized stop markers are never erased or treated as permission to resume',async t=>{
+ const {file,scope,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ const marker=file+'.paused';
+ writeFileSync(marker,'unexpected');
+ const stopped=restart();
+ assert.equal(stopped.ledger.snapshot().paused,true);
+ assert.equal((await stopped.resume(['hmp:entry'],stopped.snapshot().epoch,yes,yes)).reason,'stop_marker_error');
+ assert.deepEqual(restart().snapshot().active,[]);
+ assert.equal(readFileSync(marker,'utf8'),'unexpected');
+});
+
+test('a stop marker survives another failed write at startup until the stop can be saved',async t=>{
+ const {state,file,scope,choices,restart}=fixture(t);
+ assert.ok((await scope.resume(['hmp:entry'],0,yes,yes)).ok);
+ writeFileSync(file+'.paused','');
+ renameSync(file,file+'.old');mkdirSync(file);
+ const blocked=new LocalState(state,{commit:()=>{throw Error('locked');}});
+ const restored=new ResumeSelection(file,blocked,choices);
+ assert.ok(blocked.snapshot().paused);
+ assert.equal(restored.snapshot().pauseSaveError,'pause_not_saved');
+ assert.deepEqual(restored.snapshot().active,[]);
+ rmSync(file,{recursive:true});renameSync(file+'.old',file);
+ assert.deepEqual(restart().snapshot().active,[]);
+});

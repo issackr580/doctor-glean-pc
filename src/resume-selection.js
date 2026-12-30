@@ -1,4 +1,5 @@
 import {atomicJson,readJson} from './atomic-json.js';
+import {lstatSync,unlinkSync,writeFileSync} from 'node:fs';
 import {SITES} from './sites.js';
 import {automaticEntrySite} from './entry-support.js';
 import {DAILY_TASKS,dailyTaskEnabled} from './automation-policy.js';
@@ -45,20 +46,41 @@ function warningFor(rows){
   '선택한 작업 · '+rows.filter(row=>row.warning).map(row=>row.name+' '+row.label).join(', ')].join('\n\n');
 }
 
+// A locked JSON destination can still leave its directory writable. Never
+// follow or remove an unexpected object at the edition's stop marker path.
+function stopMarker(path){
+ try{
+  const info=lstatSync(path,{throwIfNoEntry:false});
+  return !info?'absent':info.isFile()&&info.size===0?'paused':'unavailable';
+ }catch{return 'unavailable';}
+}
+
 export class ResumeSelection {
+ #marker;
  #keys=new Set();
  #pending=false;
  #epoch;
  constructor(file,ledger,choices){
-  this.file=file;this.ledger=ledger;this.choices=choices;
+  this.file=file;this.ledger=ledger;this.choices=choices;this.#marker=file+'.paused';
   // A restart needs both records to agree. Invalidate the selection independently
   // of the ledger, including stops issued by the tray and background workers.
   ledger.onPause(epoch=>{
    this.#keys.clear();this.#epoch=undefined;
-   atomicJson(this.file,{policy,epoch,keys:[],warned:false},8192);
+   try{atomicJson(this.file,{policy,epoch,keys:[],warned:false},8192);}
+   catch(error){
+    try{writeFileSync(this.#marker,'',{flag:'wx',mode:0o600,flush:true});}catch{}
+    // The marker is additional protection. Older versions only read the two
+    // JSON files, so keep reporting failure to invalidate the selection.
+    throw error;
+   }
   });
   const {paused,epoch}=ledger.snapshot();
   if(paused)return;
+  if(stopMarker(this.#marker)!=='absent'){
+   try{ledger.setPaused(true);}
+   catch(error){if(!ledger.pauseSaveError||!ledger.snapshot().paused)throw error;}
+   return;
+  }
   // Legacy unpaused state and a stale/missing decision must not run old jobs.
   try{
    const row=readJson(file,null,r=>r?.policy===policy&&r.epoch===epoch,8192);
@@ -112,8 +134,13 @@ export class ResumeSelection {
   try{
    if(warning&&(await confirm(warning))!==true)return {ok:false,reason:'cancelled'};
    if(!valid()||!selection(selected,this.choices()))return {ok:false,reason:'scope_changed'};
+   const marker=stopMarker(this.#marker);
+   if(marker==='unavailable')return {ok:false,reason:'stop_marker_error'};
    // Commit scope first. A failed or interrupted second write leaves the ledger paused.
    atomicJson(this.file,{policy,epoch:epoch+1,keys:selected,warned:!!warning},8192);
+   if(marker==='paused'){
+    try{unlinkSync(this.#marker);}catch{return {ok:false,reason:'stop_marker_error'};}
+   }
    this.ledger.setPaused(false);
    this.#keys=new Set(selected);this.#epoch=epoch+1;
    return {ok:true};

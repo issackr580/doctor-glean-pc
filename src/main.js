@@ -910,7 +910,12 @@ else{
    openControlOnStart=true;
    if(tray&&!quitting)showControl();
   });
-  app.on('before-quit',()=>{quitting=true;try{flushUsage();developerTools?.event({area:'process',phase:'quit',site:''});registration?.cancel();catalogQueue?.close();automation?.close();credentials?.cancel();collector?.cancel('application_exit');developerTools?.close();}catch{}});
+  app.on('before-quit',()=>{
+    quitting=true;
+    // A temporary write lock may have cleared since the last full stop.
+    if(state?.pauseSaveError)try{state.setPaused(true);}catch{}
+    try{flushUsage();developerTools?.event({area:'process',phase:'quit',site:''});registration?.cancel();catalogQueue?.close();automation?.close();credentials?.cancel();collector?.cancel('application_exit');developerTools?.close();}catch{}
+  });
   app.on('window-all-closed',()=>{});
   app.on('quit',()=>runtimeFaults.close());
   app.whenReady().then(()=>{
@@ -1054,6 +1059,6 @@ else{
     tray=new Tray(nativeImage.createFromPath(fileURLToPath(new URL('../ui/tray.png',import.meta.url))));
     tray.setToolTip(EDITION.name);tray.on('double-click',showControl);updateTray();
     if(dataAccess.failed&&!state.snapshot().paused)stopAutomation();
-    if(!terms.accepted||openControlOnStart||updater.guarded||dataAccess.failed)showControl();
+    if(!terms.accepted||openControlOnStart||updater.guarded||dataAccess.failed||state.pauseSaveError)showControl();
   }).catch(()=>app.quit());
 }

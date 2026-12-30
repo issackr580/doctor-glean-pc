@@ -679,6 +679,7 @@ try{
   dialog.showMessageBox=async options=>{warnings.push(options);return {response:0};};
   for(const fromTray of [false,true]){
    check('HMP selection allowed without a risk prompt '+fromTray,(await resumeHmp()).ok&&warnings.length===0);
+   check('an explicit new approval clears the previous stop marker '+fromTray,!existsSync(decision+'.paused'));
    const epoch=(await state()).resume.epoch;
    const files=[ledgerPath,decision];
    for(const path of files){renameSync(path,path+'.saved');mkdirSync(path);}
@@ -686,6 +687,8 @@ try{
     if(fromTray)trayStop();
     else check('management IPC reports both failed writes',(await evaluate('window.doctorGlean.setPaused(true)')).reason==='pause_not_saved');
     const stopped=await state();
+    check('locked stop files leave an independent empty stop marker '+fromTray,
+     readFileSync(decision+'.paused').length===0);
     check('dual failure stops active work and warns of restart risk '+fromTray,stopped.paused&&!stopped.resume.active.length&&
      stopped.resume.epoch!==epoch&&warnings.length===1&&warnings.pop().detail.includes('다시 시작하면'));
     await until(()=>evaluate("document.querySelector('#pause-warning').getClientRects().length>0"));
@@ -701,7 +704,8 @@ try{
    check('retry persists full stop and retires the old approval '+fromTray,
     JSON.parse(readFileSync(ledgerPath,'utf8')).paused&&JSON.parse(readFileSync(decision,'utf8')).keys.length===0);
    await until(()=>evaluate("document.querySelector('#pause-warning').hidden&&!document.querySelector('#resume').disabled"));
-   check('successful stop retry clears the restart warning '+fromTray,!(await state()).resume.pauseSaveError);
+   check('successful stop retry clears the restart warning and leaves the marker until resume '+fromTray,
+    !(await state()).resume.pauseSaveError&&existsSync(decision+'.paused'));
   }
   await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
   check('an enabled daily task can be selected alongside a catalog query',
