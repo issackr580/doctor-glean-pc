@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {allowedNavigation} from './security.js';
 import {pcEntrySource} from './entry-page.js';
-import {officialIdentity} from './entry-identity.js';
+import {officialIdentity,entryActionScope} from './entry-identity.js';
 import {randomUUID} from 'node:crypto';
 import {doctorvilleSurveySource} from './doctorville-survey-page.js';
 import {doctorvilleSurveyId} from './survey-policy.js';
@@ -10,13 +10,16 @@ const identityEngine=readFileSync(new URL('../vendor/identity/auto-entry.js',imp
 // This isolated world has no preload, IPC or Node. The website cannot write its
 // click queue. Only trusted user input is inspected, using the original engine.
 const WORLD=1001;
-export function watchManualEntry(window,site,{jobs,onClick,onSurvey=()=>{},surveyScope=()=>null,interval=700}){
+export function watchManualEntry(window,site,{jobs,onClick,accountEpoch=()=>0,onSurvey=()=>{},surveyScope=()=>null,interval=700}){
  let running=false,closed=false,generation=0,lastSurvey=0,surveyGeneration=-1;
  const contents=window.webContents,debuggerWire=contents.debugger,token=randomUUID().replaceAll('-',''),binding='__doctorGleanManualNotify',contexts=new Set(),candidates=new Set(),seen=new Set();let ownDebugger=false,mainFrame='';
  const report=(item,tag)=>{
   if(closed||window.isDestroyed()||!item||!Number.isSafeInteger(item.sequence)||item.sequence<1||item.sequence>1000000||typeof tag!=='string'||!/^[a-f0-9]{32}$/.test(tag)||typeof item.key!=='string'||!/^[a-f0-9]{64}$/.test(item.key))return;
-  const id=tag+':'+item.sequence;if(seen.has(id)||!jobs().some(job=>job.site===site&&job.key===item.key&&!['manual_clicked','cancelled','lecture_ended','expired'].includes(job.status)))return;
-  seen.add(id);if(seen.size>128)seen.delete(seen.values().next().value);onClick(item.key);
+  const id=tag+':'+item.sequence;if(seen.has(id))return;
+  seen.add(id);if(seen.size>128)seen.delete(seen.values().next().value);
+  const job=jobs().find(row=>row.site===site&&row.key===item.key);
+  if(!job||['manual_clicked','cancelled','lecture_ended','expired'].includes(job.status)||entryActionScope(job,accountEpoch())!==item.scope)return;
+  onClick(item.key,item.scope);
  };
  const messages=(_event,method,params)=>{
   if(closed)return;
@@ -47,7 +50,11 @@ export function watchManualEntry(window,site,{jobs,onClick,onSurvey=()=>{},surve
  const tick=async()=>{
   if(closed||running||window.isDestroyed())return;const contents=window.webContents,url=contents.getURL();
   if(contents.isLoadingMainFrame()||!allowedNavigation(site,url))return;
-  const eligible=jobs().filter(job=>job.site===site&&!['manual_clicked','cancelled','lecture_ended','expired'].includes(job.status)).map(job=>({...job,...(officialIdentity(job)?{lectureIdentity:officialIdentity(job)}:{}),...(site==='hmp'?{hmpRepeatSchema:job.hmpRepeatSchema??1,hmpSlot:job.slot}:job.repeatSchema===1?{repeatSlot:job.slot}:{})}));
+  const eligible=jobs().filter(job=>job.site===site&&!['manual_clicked','cancelled','lecture_ended','expired'].includes(job.status)).map(job=>{
+   const identity=officialIdentity(job);
+   return {...job,manualScope:entryActionScope(job,accountEpoch()),...(identity?{lectureIdentity:identity}:{}),
+    ...(site==='hmp'?{hmpRepeatSchema:job.hmpRepeatSchema??1,hmpSlot:job.slot}:job.repeatSchema===1?{repeatSlot:job.slot}:{})};
+  });
   const scope=site==='doctorville'&&(surveyGeneration!==generation||Date.now()-lastSurvey>=15000)&&surveyScope(url);
   const surveyId=scope&&doctorvilleSurveyId(url);
   if(!eligible.length&&!surveyId)return;
@@ -76,7 +83,7 @@ export function watchManualEntry(window,site,{jobs,onClick,onSurvey=()=>{},surve
      };
      document.addEventListener('click',event=>{
       if(!event.isTrusted)return;
-      for(const job of state.jobs)try{if(manual(job,event.target)&&state.clicks.length<20){const click={key:job.key,sequence:++state.sequence};state.clicks.push(click);try{globalThis.${binding}(JSON.stringify({...click,tag:state.tag,token:state.token}));}catch{}}}catch{}
+      for(const job of state.jobs)try{if(manual(job,event.target)&&state.clicks.length<20){const click={key:job.key,scope:job.manualScope,sequence:++state.sequence};state.clicks.push(click);try{globalThis.${binding}(JSON.stringify({...click,tag:state.tag,token:state.token}));}catch{}}}catch{}
      },true);
     }
     return [];

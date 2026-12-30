@@ -8,14 +8,14 @@ import {entrySchedule,safeReason,doctorvilleDetailNavigation} from './automation
 import {cleanReceipt,cleanEntryInspection} from './workflow-store.js';
 import {kstDate,kstInstant} from './schedule.js';
 import {waitFor} from './async-work.js';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {BUILD_INFO,executionEvent} from './build-info.js';
 import {catalogEntryReference} from './entry-reference.js';
 import {canPreflightEntry} from './execution-presentation.js';
 import {catalogScheduleRevision,confirmedRevisionTiming,detailIdentity} from './entry-revision.js';
 import {createEntryJob} from './entry-job.js';
 import {registrationKey} from './registration.js';
-import {canonicalIdentity,officialIdentity,parseOfficialIdentity,identityRunnable,duplicateIdentityKeys,sameWorker,sameReceiptOwner,sameEntryTarget,priorIdentityKeys,rebookIdentity,nextIdentityEntry} from './entry-identity.js';
+import {canonicalIdentity,entryActionScope,officialIdentity,parseOfficialIdentity,identityRunnable,duplicateIdentityKeys,sameWorker,sameReceiptOwner,sameEntryTarget,priorIdentityKeys,rebookIdentity,nextIdentityEntry} from './entry-identity.js';
 const navigable=(site,raw)=>{try{const u=new URL(raw);return allowedNavigation(site,raw)&&!/(?:login|logout|regist|apply|enroll|payment|order|cart|token|auth|session|password|email|ticket|delete|withdraw)/i.test(decodeURIComponent(u.pathname+u.search));}catch{return false;}};
 function hasDispatch(site,row){
  return !!row&&(row.attempted===true||row.entryAttempted===true||['clicked','manual_clicked'].includes(row.status)||medigateCountConfirmed(site,row));
@@ -266,9 +266,7 @@ export class EntryRunner{
  }
  #actions(job){
   if(!job||['cancelled','expired','lecture_ended'].includes(job.status)||this.#attempted(job))return;
-  const scope=createHash('sha256').update(JSON.stringify([job.key,job.date,job.time,job.slot,job.start,job.due,job.deadline,
-   job.scheduleRevision,job.status,job.entryOwner,job.receipt?.checkedAt,job.retries,this.contextEpoch(job.site),
-   registrationKey(job),canonicalIdentity(job)])).digest('hex');
+  const scope=entryActionScope(job,this.contextEpoch(job.site));
   const retry=automaticEntrySite(job.site)&&['login','busy','network','target_missing','button_missing','not_open','unknown'].includes(job.status)&&this.now()<=job.deadline;
   return {scope,manual:job.status!=='unknown',retry};
  }

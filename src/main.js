@@ -532,10 +532,12 @@ function hardenSiteWindow(window,id){
   if(id==='doctorville')collector?.doctorvilleRefresh.invalidate();
   remoteWindows.add(window);manualOwners.set(window,id);notify();
   const contents=window.webContents;
-  if(automaticEntrySite(id))watchManualEntry(window,id,{jobs:()=>automation?.store.entries()??[],surveyScope:url=>{
+  if(automaticEntrySite(id))watchManualEntry(window,id,{jobs:()=>automation?.store.entries()??[],accountEpoch:()=>credentials.vault.epoch(id),surveyScope:url=>{
    const key=manualSurveyKeys.get(window)??null;
    return dataAccess.allowed()&&automation?.survey.wantsObservation(url,key)?surveyContext()+'/'+(key??''):null;
-  },onSurvey:(url,raw)=>automation?.survey.observe(url,raw,manualSurveyKeys.get(window)??null),onClick:key=>{automation?.entry.cancelJob(key,true);browserEvent(id,'manual_entry_observed');}});
+  },onSurvey:(url,raw)=>automation?.survey.observe(url,raw,manualSurveyKeys.get(window)??null),onClick:(key,scope)=>{
+   if(automation?.entry.controlAction(key,scope,'manual'))browserEvent(id,'manual_entry_observed');
+  }});
   window.setTitle(siteById(id).name+' · 로그인 후 상단의 「로그인 마침」을 눌러 주세요');
   contents.on('page-title-updated',event=>event.preventDefault());
   window.setAutoHideMenuBar(false);

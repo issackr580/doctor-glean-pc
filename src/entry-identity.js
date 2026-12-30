@@ -21,6 +21,13 @@ export function identityInvalid(row){
  try{const p=new URL(row.url).pathname,official=row.site==='doctorville'?/^\/seminar\/(?:seminarDetail|seminarVodReplayDetail)\/?$/.test(p):row.site==='whodadoc'?p==='/webinar/webi/view':row.site==='keymedi'?/^\/meditv\/live\/[A-Za-z0-9_-]{1,80}\/?$/.test(p):row.site==='medigate'?/^\/symposium\/[1-9]\d{0,15}\/?$/.test(p):row.site==='docple'?/^\/webinar\/[1-9]\d{0,15}\/?$/.test(p):false;return official&&!officialIdentity(row);}catch{return false;}
 }
 export function canonicalIdentity(row){const id=officialIdentity(row);return id?row.site+'|'+id.kind+':'+id.id:'';}
+// Reservation keys can survive a schedule correction or another account.
+// Keep the control and isolated manual observer bound to the same occurrence.
+export function entryActionScope(job,accountEpoch){
+ return hash(JSON.stringify([job.key,job.site,job.date,job.time,job.slot,job.start,job.due,job.deadline,
+  job.scheduleRevision,job.status,job.entryOwner,job.receipt?.checkedAt,job.retries,accountEpoch,
+  norm(job.title),canonicalIdentity(job)]));
+}
 export function sameEntryTarget(a,b){
  if(identityInvalid(a)||identityInvalid(b))return false;
  const x=canonicalIdentity(a),y=canonicalIdentity(b);return x||y?!!x&&x===y:norm(a?.title)===norm(b?.title);

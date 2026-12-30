@@ -93,9 +93,19 @@ export async function id148Cases({root,date,title,clock,check,inspect,job,catalo
  await inspect('medigate',cards.medigate,{work:async(page,posts)=>{
   const dir=join(root,'id148-manual'),store=new WorkflowStore(join(dir,'workflows.json')),ledger=new LocalState(join(dir,'state.json'));const old=createEntryJob({site:'medigate',date,time:clock,title:changed,url:''},now);store.putEntry(old);store.bindIdentities('medigate',date,[{site:'medigate',date,time:clock,title:changed,url:urls.medigate}]);let aborted=false;
   const runner=new EntryRunner({ledger,store,now:()=>now});const worker=new AbortController();worker.signal.addEventListener('abort',()=>{aborted=true;});runner.active={job:store.entries()[0],controller:worker,page:{close(){}}};page.root.show();page.root.focus();
-  const stop=watchManualEntry(page.root,'medigate',{jobs:()=>store.entries(),onClick:key=>runner.cancelJob(key,true),interval:20});await sleep(180);const point=await page.current.webContents.executeJavaScript('(()=>{const r=document.querySelector("button").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
+  const otherAccount=new EntryRunner({ledger,store,now:()=>now,contextEpoch:()=>1});
+  let rejected=false;
+  const stop=watchManualEntry(page.root,'medigate',{jobs:()=>store.entries(),onClick:(key,scope)=>{
+   rejected=!otherAccount.controlAction(key,scope,'manual')&&store.entries()[0].status==='reserved';
+   runner.controlAction(key,scope,'manual');
+  },interval:20});
+  const ready=()=>page.current.webContents.executeJavaScriptInIsolatedWorld(1001,[{code:'!!window.__doctorGleanManualObserver&&typeof globalThis.__doctorGleanManualNotify==="function"'}]);
+  for(let i=0;i<100&&!await ready();i++)await sleep(25);
+  check('the manual observer is installed before the native input',await ready());
+  const point=await page.current.webContents.executeJavaScript('(()=>{const r=document.querySelector("button").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
   for(const type of ['mousePressed','mouseReleased'])await page.current.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   for(let i=0;i<60&&(store.entries()[0].status!=='manual_clicked'||posts()<1);i++)await sleep(25);
+  check('the same trusted observation cannot mark the other account as entered',rejected);
   check('v148 trusted manual ID alias notifies and cancels the original worker',store.entries()[0].key===old.key&&store.entries()[0].status==='manual_clicked'&&aborted&&posts()===1);stop();
  }});
 }
