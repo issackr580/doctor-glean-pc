@@ -83,6 +83,10 @@ function setupNavigation(){
 }
 const dateLabel=new Intl.DateTimeFormat('ko-KR',{month:'long',day:'numeric',weekday:'long',timeZone:'UTC'});
 const datePicker=document.getElementById('query-date'),copyButton=document.getElementById('copy');
+const cancelButton=document.getElementById('cancel');
+cancelButton.textContent='조회 모두 중지';
+cancelButton.title='모든 날짜와 사이트에서 진행 중이거나 대기 중인 강의 조회를 중지해요.';
+cancelButton.setAttribute('aria-description',cancelButton.title);
 copyButton.disabled=true;
 function selectDate(date,notice){
  copyButton.disabled=true;
@@ -254,8 +258,10 @@ async function refresh(){
   document.getElementById('edition').textContent=state.edition==='developer'?'PC 개발자용 · 검증판':'PC 배포용 · 검증판';
   document.getElementById('version').textContent='PC '+state.version;
   datePicker.min=state.today;datePicker.max=state.maxDate;datePicker.value=state.date;
+  // Cancel clears the entire queue, including sites and dates outside this agenda.
+  const collecting=state.collection.running||!!state.pendingQueries?.length;
   document.getElementById('collect').disabled=state.collection.running;
-  document.getElementById('cancel').hidden=!state.collection.running;
+  cancelButton.hidden=!collecting;
   const runState=document.getElementById('run-state');
   runState.textContent=state.automation.storageUnavailable?(state.paused?'자동 실행 중지 · 저장 오류':'저장 오류 · 전체 중지 필요'):!state.dataAccess.allowed?'데이터 접속 보류':state.siteWaitUntrusted?'자동 요청 보류':state.paused?'자동 실행 중지':'자동 실행 허용';
   runState.classList.toggle('enabled',state.dataAccess.allowed&&!state.siteWaitUntrusted&&!state.paused&&!state.automation.storageUnavailable);
@@ -310,7 +316,6 @@ async function refresh(){
   renderCredentials(state);
   if(!updateReadySent){updateReadySent=true;api.updateReady().catch(()=>{updateReadySent=false;});}
   lounge.render(state);
-  const collecting=state.collection.running||state.pendingQueries?.length;
   const checking=state.automation.daily.running||state.automation.queuedDaily.length;
   // Retire only the original progress message. Preserve later errors and stop warnings.
   if(message.textContent===progressMessages.quick&&(state.paused||!collecting&&!checking))say('');
@@ -320,7 +325,7 @@ async function refresh(){
 }
 datePicker.addEventListener('change',event=>selectDate(event.target.value,'조회 날짜를 바꿨어요.'));
 document.getElementById('collect').addEventListener('click',()=>perform(()=>api.collect(),progressMessages.collect));
-document.getElementById('cancel').addEventListener('click',()=>perform(()=>api.cancelCollection(),'조회를 중지했어요.'));
+cancelButton.addEventListener('click',()=>perform(()=>api.cancelCollection(),'강의 조회를 모두 중지했어요.'));
 document.getElementById('stop').addEventListener('click',()=>perform(()=>api.setPaused(true),'전체 작업을 중지했어요.'));
 document.getElementById('quick').addEventListener('click',()=>perform(()=>api.quickRun(),progressMessages.quick));
 document.getElementById('daily-check').addEventListener('click',()=>perform(()=>api.checkDaily(true),progressMessages.daily));

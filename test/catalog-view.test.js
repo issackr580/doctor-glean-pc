@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as turn} from 'node:timers/promises';
+import {CatalogQueue} from '../src/catalog-queue.js';
 
 const today='2026-12-29',tomorrow='2026-12-30';
 const children=node=>[node,...node.children.flatMap(child=>typeof child==='string'?[]:children(child))];
@@ -238,14 +239,47 @@ test('changing sites or dates cannot transfer completion and storage errors to a
  assert.match(message(),/조회 날짜를 바꿨어요/);
 });
 
+test('one stop clears queued queries across dates before a busy worker becomes available',async t=>{
+ const {state,api,field,refresh,progress,message}=await agenda(t);
+ const cancel=field('cancel'),starts=[],stops=[];
+ let busy=true;
+ const queue=new CatalogQueue({busy:()=>busy,validDate:()=>true,start:(...args)=>starts.push(args),
+  onChange:()=>{state.pendingQueries=queue.snapshot();}});
+ t.after(()=>queue.close());
+ api.collect=()=>({ok:queue.request(state.date,['docple'])});
+ api.cancelCollection=(...args)=>{stops.push(args);queue.clear();return {ok:true};};
+ assert.equal(cancel.hidden,true);
+ await field('collect').onclick();
+ assert.match(progress(),/강의 조회 대기 1곳/);
+ assert.equal(cancel.hidden,false);
+ assert.equal(field('collect').disabled,false);
+ cancel.focus();
+ queue.request(tomorrow,['hmp']);await refresh();
+ assert.equal(document.activeElement,cancel);
+ assert.match(progress(),/2026-12-30.*대기/);
+ assert.match(cancel.textContent,/조회 모두 중지/);
+ assert.match(cancel.title,/모든 날짜.*사이트.*진행.*대기/);
+ assert.equal(cancel.getAttribute('aria-description'),cancel.title);
+ assert.deepEqual(stops,[]);
+ await cancel.onclick();
+ busy=false;queue.pump();await turn();
+ assert.deepEqual(stops,[[]]);assert.deepEqual(starts,[]);
+ assert.equal(cancel.hidden,true);
+ assert.doesNotMatch(progress(),/대기/);
+ assert.match(message(),/조회.*모두 중지/);
+});
+
 test('a background registration refresh shows its date without replacing the selected day or unlocking controls',async t=>{
  const {state,refresh,field,progress}=await agenda(t);
  state.date=tomorrow;state.results={};
  state.pendingQueries=[{date:today,site:'docple'}];
  await refresh();
  assert.match(progress(),/미조회 1곳/);assert.match(progress(),/2026-12-29.*대기/);
+ assert.equal(field('cancel').hidden,false);
+ field('cancel').focus();
  state.pendingQueries=[];state.collection={date:today,site:'docple',running:true,completed:0,total:1};
  await refresh();
+ assert.equal(document.activeElement,field('cancel'));
  assert.match(progress(),/미조회 1곳/);assert.match(progress(),/2026-12-29.*0\/1.*닥플/);
  assert.match(children(field('sites')).find(n=>n.className==='site-status').textContent,/아직 조회하지/);
  assert.ok(children(field('lectures')).some(n=>n.textContent==='확인된 강의가 없어요.'));

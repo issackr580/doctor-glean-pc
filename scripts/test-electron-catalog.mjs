@@ -1,5 +1,5 @@
 // Executed by Electron with synthetic HTTPS handlers. Never uses real accounts.
-import {app,BrowserWindow,Tray,Notification,session,dialog,clipboard,shell as desktopShell} from 'electron';
+import {app,BrowserWindow,Tray,Notification,session,dialog,clipboard,powerMonitor,shell as desktopShell} from 'electron';
 import {mkdtempSync,mkdirSync,renameSync,rmdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -192,6 +192,22 @@ try{
  check('agenda is the only panel visible when the app opens',await evaluate(`!document.querySelector('#panel-agenda').hidden &&
   ['automation','sites','settings'].every(name=>document.getElementById('panel-'+name).hidden) &&
   document.querySelector('#schedule-title').textContent==='오늘 강의'`));
+ // Hold the real queue without starting a collector or a second worker.
+ const beforePending=requests.length;
+ powerMonitor.emit('suspend');
+ try{
+  await evaluate("document.querySelector('#collect').click()");
+  await until(async()=>(await state()).pendingQueries.length===2);
+  await until(()=>evaluate("document.querySelector('#cancel').getClientRects().length>0"));
+  check('pending-only queries expose the stop-all control before any traffic',
+   !(await state()).collection.running&&requests.length===beforePending&&
+   await evaluate("document.querySelector('#cancel').getAttribute('aria-description').includes('모든 날짜와 사이트')"));
+  await evaluate("document.querySelector('#cancel').click()");
+  await until(async()=>!(await state()).pendingQueries.length&&await evaluate("document.querySelector('#cancel').hidden"));
+ }finally{powerMonitor.emit('resume');}
+ const resumed=await state();
+ check('resuming after cancelling the entire queue starts no query',
+  !resumed.pendingQueries.length&&!resumed.collection.running&&!Object.keys(resumed.results).length&&requests.length===beforePending);
  await loungeSettingsCases({control,evaluate,state,check,until,requests});
  await evaluate(`document.getElementById('tab-agenda').focus();
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
