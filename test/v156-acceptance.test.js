@@ -152,11 +152,35 @@ test('v156 actual store migration preserves opaque snapshot, old history and con
  const s=setup(t),fresh=createEntryJob(event,start),old={...fresh,key,status:'reserved',slot:1,due:start+600000,deadline:start+690000,nextAt:start+600000,hmpRepeatSchema:1,hmpAttempts:[{slot:0,due:start,entryAttempted:true,status:'clicked'}]};delete old.hmpTiming;
  const file=join(s.root,'migration','workflows-v1.json'),dt={...old,key:'b'.repeat(64),site:'dtalks',repeatSchema:1,entryAttempted:true,status:'attempting'};delete dt.hmpRepeatSchema;delete dt.hmpAttempts;
  const data={schemaVersion:1,features:s.store.features(),entrySites:['hmp','dtalks'],days:{},entries:{[key]:old,[dt.key]:dt}};atomicJson(file,data);const before=readFileSync(file,'utf8');
- const migrated=new WorkflowStore(file,{now:()=>start+900000,policyConsumed:r=>r.key===key});
+ const consulted=[];
+ const migrated=new WorkflowStore(file,{now:()=>start+900000,policyConsumed:r=>{consulted.push(r.key);return r.key===key;}});
+ migrated.migrateEntryPolicies();
+ assert.deepEqual(consulted,[key]);
  assert.equal(JSON.parse(readFileSync(file)).schemaVersion,2);assert.equal(readFileSync(join(s.root,'migration','identity-state-snapshots','before-entry-policy-v156','workflows-v1.json'),'utf8'),before);
  const h=migrated.entries(date).find(r=>r.key===key),d=migrated.entries(date).find(r=>r.site==='dtalks');assert.equal(h.status,'unknown');assert.equal(h.hmpRepeatSchema,1);assert.equal(h.due,old.due);assert.deepEqual(h.hmpAttempts,old.hmpAttempts);assert.equal(d.status,'cancelled');assert.equal(d.entryAttempted,true);assert.equal(d.slot,1);assert.deepEqual(migrated.entrySites(),['hmp','dtalks']);
  const restarted=new WorkflowStore(file,{now:()=>start+1500000});assert.deepEqual(restarted.entries(date),migrated.entries(date));assert.equal(s.posts,0);
 });
+test('checking upcoming lectures consults legacy attempts only when a pending HMP row becomes current',t=>{
+ const s=setup(t);
+ const tomorrow='2026-11-13',nextDay=kstInstant(tomorrow,'13:00');
+ const legacy={...createEntryJob({...event,date:tomorrow},nextDay),key,hmpRepeatSchema:1};
+ delete legacy.hmpTiming;
+ s.store.putEntry(legacy);
+ s.store.putEntry(createEntryJob(event,start));
+ s.store.putEntry(createEntryJob({site:'doctorville',date,time:'13:30',title:'합성 강의'},start));
+ const queried=[];
+ const original=s.store.policyConsumed;
+ s.store.policyConsumed=row=>{queried.push(row.key);return original(row);};
+ assert.equal(s.runner.due()?.site,'hmp');
+ assert.deepEqual(queried,[]);
+ s.set(nextDay);
+ assert.equal(s.runner.due()?.key,key);
+ assert.deepEqual(queried,[key]);
+ assert.equal(s.runner.due()?.hmpRepeatSchema,2);
+ assert.deepEqual(queried,[key]);
+ assert.deepEqual(s.ledger.snapshot().jobs,{});
+});
+
 test('v156 HMP permission and pause stop signals never become a continuation',()=>{
  const job=createEntryJob(event,start);
  for(const status of ['permissions','automation_paused','login','blocked','not_registered','ambiguous','cancelled','manual_clicked','lecture_ended'])assert.equal(nextHmpCheckpoint(job,{status},start+1000,[]),null);

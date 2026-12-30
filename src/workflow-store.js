@@ -91,7 +91,7 @@ export class WorkflowStore{
     day.morning=cleanReceipt({...old,status:'cancelled',reason:'cancelled'},old.checkedAt);
   }
   for(const [key,row] of Object.entries(next.entries)){
-   const migrated=migrateEntryPolicy(row,this.now(),this.policyConsumed(row));
+   const migrated=migrateEntryPolicy(row,this.now(),this.policyConsumed);
    retired||=migrated.policyClosed==='automatic_entry_retired'&&row.policyClosed!==migrated.policyClosed;
    next.entries[key]=migrated;
   }
