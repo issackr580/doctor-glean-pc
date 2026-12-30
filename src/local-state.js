@@ -48,7 +48,7 @@ function atomicCommit(file,state){
 
 /** One application process owns this file. External actions are never done here. */
 export class LocalState{
-  #data;#file;#commit;#failed=false;#invalidateSelection;
+  #data;#file;#commit;#failed=false;#invalidateSelection;#pauseSaveError='';
   constructor(file,{commit=atomicCommit}={}){
     this.#file=file;this.#commit=commit;
     let state={schemaVersion:1,paused:true,epoch:0,jobs:{}};
@@ -68,6 +68,7 @@ export class LocalState{
   }
   get activeEpoch(){return this.#failed||this.#data.paused?null:this.#data.epoch;}
   get storageUnavailable(){return this.#failed;}
+  get pauseSaveError(){return this.#pauseSaveError;}
   snapshot(){const out=copy(this.#data);if(this.#failed)out.paused=true;return out;}
   onPause(invalidateSelection){this.#invalidateSelection=invalidateSelection;}
   setPaused(value){
@@ -81,9 +82,13 @@ export class LocalState{
         try{this.#invalidateSelection(next.epoch);invalidated=true;}catch{}
       }
     }
-    try{this.#save(next);this.#failed=false;}
+    try{this.#save(next);this.#failed=false;this.#pauseSaveError='';}
     catch(error){
-      if(value&&this.#invalidateSelection&&!invalidated)throw Error('pause_not_saved');
+      if(value){
+        // Only a failure of both records can leave a prior approval intact.
+        this.#pauseSaveError=this.#invalidateSelection&&!invalidated?'pause_not_saved':'state_unavailable';
+        if(this.#pauseSaveError==='pause_not_saved')throw Error(this.#pauseSaveError);
+      }
       throw error;
     }
   }

@@ -279,10 +279,16 @@ test('a settings retry persists a previous in-memory stop as soon as either reco
  assert.ok((await scope.resume(['keymedi:login'],0,yes,yes)).ok);
  for(const path of [state,file]){renameSync(path,path+'.old');mkdirSync(path);}
  assert.throws(()=>ledger.setPaused(true),/pause_not_saved/);
+ assert.equal(scope.snapshot().pauseSaveError,'pause_not_saved');
  assert.deepEqual(scope.snapshot().active,[]);
  rmSync(file,{recursive:true});renameSync(file+'.old',file);
  assert.throws(()=>scope.reconcile(),/state_unavailable/);
+ assert.equal(scope.snapshot().pauseSaveError,'state_unavailable');
  rmSync(state,{recursive:true});renameSync(state+'.old',state);
+ assert.deepEqual(restart().snapshot().active,[]);
+ ledger.setPaused(true);
+ assert.equal(scope.snapshot().pauseSaveError,'');
+ assert.equal(ledger.storageUnavailable,false);
  assert.deepEqual(restart().snapshot().active,[]);
 });
 

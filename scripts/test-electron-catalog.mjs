@@ -688,6 +688,11 @@ try{
     const stopped=await state();
     check('dual failure stops active work and warns of restart risk '+fromTray,stopped.paused&&!stopped.resume.active.length&&
      stopped.resume.epoch!==epoch&&warnings.length===1&&warnings.pop().detail.includes('다시 시작하면'));
+    await until(()=>evaluate("document.querySelector('#pause-warning').getClientRects().length>0"));
+    check('the stop warning persists outside the native dialog and blocks a fresh resume '+fromTray,
+     stopped.resume.pauseSaveError==='pause_not_saved'&&(await resumeHmp()).reason==='pause_not_saved'&&
+     await evaluate(`document.querySelector('#pause-warning').textContent.includes('다시 시작하면')&&
+      document.querySelector('#resume').disabled&&document.querySelector('#run-state').textContent.includes('저장 오류')`));
    }finally{
     for(const path of files){rmdirSync(path);renameSync(path+'.saved',path);}
    }
@@ -695,6 +700,8 @@ try{
    else await evaluate('window.doctorGlean.setPaused(true)');
    check('retry persists full stop and retires the old approval '+fromTray,
     JSON.parse(readFileSync(ledgerPath,'utf8')).paused&&JSON.parse(readFileSync(decision,'utf8')).keys.length===0);
+   await until(()=>evaluate("document.querySelector('#pause-warning').hidden&&!document.querySelector('#resume').disabled"));
+   check('successful stop retry clears the restart warning '+fromTray,!(await state()).resume.pauseSaveError);
   }
   await evaluate('window.doctorGlean.setFeature("dailyClaim",true)');
   check('an enabled daily task can be selected alongside a catalog query',

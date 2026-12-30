@@ -263,7 +263,8 @@ async function refresh(){
   document.getElementById('collect').disabled=state.collection.running;
   cancelButton.hidden=!collecting;
   const runState=document.getElementById('run-state');
-  runState.textContent=state.automation.storageUnavailable?(state.paused?'자동 실행 중지 · 저장 오류':'저장 오류 · 전체 중지 필요'):!state.dataAccess.allowed?'데이터 접속 보류':state.siteWaitUntrusted?'자동 요청 보류':state.paused?'자동 실행 중지':'자동 실행 허용';
+  runState.textContent=state.resume.pauseSaveError?'자동 실행 중지 · 저장 오류':
+   state.automation.storageUnavailable?(state.paused?'자동 실행 중지 · 저장 오류':'저장 오류 · 전체 중지 필요'):!state.dataAccess.allowed?'데이터 접속 보류':state.siteWaitUntrusted?'자동 요청 보류':state.paused?'자동 실행 중지':'자동 실행 허용';
   runState.classList.toggle('enabled',state.dataAccess.allowed&&!state.siteWaitUntrusted&&!state.paused&&!state.automation.storageUnavailable);
   const siteList=document.getElementById('sites'),catalogIds=state.sites.filter(site=>site.catalog).map(site=>site.id);
   const selection=checkboxSelection(siteList,state.sites.filter(site=>site.catalog&&site.selected).map(site=>site.id),

@@ -768,6 +768,7 @@ function ipc(){
   registerIPC('pc:pause',async(value,keys,epoch)=>{
     if(value===true)return {...stopAutomation(),state:buildState()};
     if(value!==false)return {ok:false,reason:'invalid_setting'};
+    if(state.pauseSaveError)return {ok:false,reason:state.pauseSaveError};
     if(dataAccess.failed)return {ok:false,reason:'data_storage_error'};
     if(automation.storageUnavailable)return {ok:false,reason:'automation_storage_error'};
     const generation=controlGeneration;

@@ -69,6 +69,31 @@ test('quick scope follows the actual resumed tasks and only names logins for the
  assert.match(field('automation-state').textContent,/저장하지 못/);
 });
 
+test('a late login reply cannot remove the persistent stop warning or enable resume',async t=>{
+ const {state,field,api,refresh}=await agenda(t);
+ const warning=field('pause-warning'),pending=Promise.withResolvers();
+ state.sites[0].open=true;state.paused=false;
+ api.finishLogin=()=>pending.promise;
+ api.setPaused=()=>{state.paused=true;state.resume.pauseSaveError='pause_not_saved';return {ok:false,reason:'pause_not_saved'};};
+ await refresh();
+ assert.equal(warning.hidden,true);
+ const finish=children(field('sites')).find(row=>row.textContent==='로그인 마침 · 조회');
+ const work=finish.onclick();
+ await field('stop').onclick();
+ pending.resolve({ok:false,reason:'login_context_changed'});await work;
+ assert.equal(warning.hidden,false);
+ assert.match(warning.textContent,/다시 시작하면.*자동 실행.*전체 중지/);
+ assert.match(field('run-state').textContent,/저장 오류/);
+ assert.equal(field('resume').disabled,true);
+ state.resume.pauseSaveError='state_unavailable';await refresh();
+ assert.match(warning.textContent,/재개 선택을 해제/);
+ assert.doesNotMatch(warning.textContent,/다시 시작하면/);
+ assert.equal(field('resume').disabled,true);
+ state.resume.pauseSaveError='';await refresh();
+ assert.equal(warning.hidden,true);assert.equal(warning.textContent,'');
+ assert.equal(field('resume').disabled,false);
+});
+
 async function resumeForm(t){
  const view=await agenda(t),{state,api,field,refresh}=view;
  const capsule={key:'hmp:capsule',site:'hmp',name:'한미',label:'캡슐',warning:false};

@@ -66,7 +66,7 @@ function openResume({epoch,choices},api,perform){
   if(!current())return;
   phase='';
   if(!latest?.automation||!Array.isArray(latest.resume?.choices)){update('재개 목록을 확인하지 못했어요. 다시 시도해 주세요. ');return;}
-  if(!latest.paused||latest.resume.epoch!==epoch||latest.automation.storageUnavailable||latest.dataAccess?.reason==='storage_error'){dialog.close();return;}
+  if(!latest.paused||latest.resume.epoch!==epoch||latest.resume.pauseSaveError||latest.automation.storageUnavailable||latest.dataAccess?.reason==='storage_error'){dialog.close();return;}
   if(rows!==before){update('설정이 바뀌었어요. 선택을 다시 확인해 주세요. ');return;}
   if(!sameChoices(latest.resume.choices)){sync(latest.resume.choices);return;}
   phase='submitting';update();
@@ -84,14 +84,25 @@ function openResume({epoch,choices},api,perform){
 
 function renderResume(state,api,perform){
  const dialog=document.getElementById('resume-dialog'),button=document.getElementById('resume');
- const {epoch,choices,active}=state.resume;
+ const {epoch,choices,active,pauseSaveError}=state.resume;
  const dataError=state.dataAccess?.reason==='storage_error';
- const unavailable=state.automation.storageUnavailable||dataError;
+ const unavailable=state.automation.storageUnavailable||dataError||!!pauseSaveError;
+ // A tray stop has no renderer reply. Keep the warning across all tabs and late IPC replies.
+ const warning=document.getElementById('pause-warning');
+ const notice=pauseSaveError==='pause_not_saved'?
+  '현재는 중지했지만 다시 시작하면 이전 작업이 자동 실행될 수 있어요. 앱을 닫기 전에 저장 공간과 폴더 권한을 확인하고 자동 실행 탭에서 「전체 중지」를 다시 눌러 주세요.':
+  pauseSaveError?'재개 선택을 해제했지만 실행 기록을 저장하지 못했어요. 저장 공간과 폴더 권한을 확인하고 자동 실행 탭에서 「전체 중지」를 다시 눌러 주세요.':'';
+ if(warning.textContent!==notice)warning.textContent=notice;
+ warning.hidden=!notice;
  if(dialog.open&&(unavailable||!state.paused||String(epoch)!==dialog.dataset.epoch))dialog.close();
  else if(dialog.open)resumeDialogs.get(dialog)?.(choices);
  button.disabled=state.paused&&!!unavailable;
  button.textContent=state.paused?'선택 재개':'자동 실행 중지';
  button.onclick=state.paused?()=>openResume(state.resume,api,perform):()=>perform(()=>api.setPaused(true),'자동 실행을 중지했어요.');
+ if(pauseSaveError){
+  document.getElementById('resume-summary').textContent='전체 중지 저장을 마친 뒤 재개할 수 있어요.';
+  return;
+ }
  if(dataError){
   document.getElementById('resume-summary').textContent='앱 데이터 설정을 저장할 수 없어 재개할 수 없어요. 설정·도움말에서 「모두 끄기 다시 저장」을 눌러 주세요.';
   return;
@@ -109,6 +120,7 @@ function renderResume(state,api,perform){
 const waitWarning='PC 시계 또는 사이트 대기 기록을 확인할 수 없어 자동 요청을 보류했어요.';
 // Resume choices already reflect the current feature and site settings.
 function quickScope(state){
+ if(state.resume.pauseSaveError)return '전체 중지 저장을 마친 뒤 재개할 수 있어요.';
  if(state.automation.storageUnavailable)return '저장 오류로 한 번에 실행할 수 없어요. 자동 실행 탭에서 복구 방법을 확인해 주세요.';
  if(state.dataAccess?.allowed===false)return '앱 데이터 사용이 제한되어 한 번에 실행할 수 없어요.';
  if(state.siteWaitUntrusted)return waitWarning;
@@ -148,7 +160,8 @@ export function renderAutomation(state,api,perform){
   if(!check.disabled)check.onchange=()=>perform(()=>sites.change(site.id,check.checked),'자동 입장 사이트를 저장했어요.');
   label.append(check,document.createTextNode(site.name+(check.disabled?' · 자동 입장 중단 · 직접 이용 가능':'')+(site.id==='hmp'?' · 시작·25분, 실패 확인 시 35분':'')+(check.checked&&!site.selected?' · 강의 조회 선택·갱신 필요':'')));return label;
  }));
- document.getElementById('automation-state').textContent=a.storageUnavailable?'설정을 저장하지 못했어요. 위의 복구 안내를 확인해 주세요.':
+ document.getElementById('automation-state').textContent=state.resume.pauseSaveError?'자동 실행 중지됨 · 전체 중지를 다시 저장해 주세요.':
+  a.storageUnavailable?'설정을 저장하지 못했어요. 위의 복구 안내를 확인해 주세요.':
   state.dataAccess?.allowed===false?'앱 데이터 사용이 제한되어 예약·수동 조회·업데이트를 보류하고 있어요.':
   state.siteWaitUntrusted?waitWarning:state.paused?'자동 실행 중지됨 · 상태 확인과 수동 조회는 사용할 수 있어요.':
   a.active?'작업 중 · '+({daily:'출석·퀴즈·브랜드관',entry:'자동 입장',prepare:'한미 입장 준비',lounge:'닥터라운지',preflight:'예약 사전 검사 · 클릭 없음',survey:'설문 개시 확인',survey_reminder:'설문 마감 알림 확인',schedule:'예약 일정 확인 · 클릭 없음'})[a.active]:'자동 실행 허용됨 · 체크한 기능만 실행해요.';

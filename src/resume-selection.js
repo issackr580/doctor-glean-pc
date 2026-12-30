@@ -97,7 +97,7 @@ export class ResumeSelection {
  allows(key){return this.ledger.activeEpoch===this.#epoch&&this.#keys.has(key);}
  snapshot(){
   const {paused,epoch}=this.ledger.snapshot();
-  return {epoch,choices:this.choices(),active:paused||epoch!==this.#epoch?[]:[...this.#keys]};
+  return {epoch,choices:this.choices(),active:paused||epoch!==this.#epoch?[]:[...this.#keys],pauseSaveError:this.ledger.pauseSaveError};
  }
  async resume(keys,epoch,current,confirm){
   const valid=()=>{
